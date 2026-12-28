@@ -20,7 +20,7 @@ use openscreen_core::document::AxcutDocument;
 use openscreen_core::level_lane::{LevelDrag, LevelEdit, LevelSound, LevelStretch, LevelTarget};
 use openscreen_core::markers::{project_timeline_markers, ProjectedTimelineMarker};
 
-use crate::i18n::LocaleCatalog;
+use crate::i18n::{LocaleCatalog, LocaleRegistry};
 use crate::icons::{lucide_image, svg_to_texture};
 use crate::theme::{
     apply_interactive_cursors, mark_custom_cursor, set_interactive_cursor, RgbaColorGtkExt,
@@ -354,10 +354,12 @@ pub struct V4TimelineWidget {
     scroll_frac: Rc<Cell<f64>>,
     apply_viewport: Rc<dyn Fn(f64, Option<f64>)>,
     doc: Rc<RefCell<AxcutDocument>>,
+    timeline_sec: Rc<RefCell<f64>>,
     doc_rev: Rc<Cell<u64>>,
     model_cache: Rc<RefCell<TimelineModelCache>>,
     backdrop_cache: Rc<RefCell<Option<StaticTimelineBackdrop>>>,
     last_timecode: Rc<RefCell<(String, TransportClockMode, String)>>,
+    locale_reg: LocaleRegistry,
 }
 
 impl V4TimelineWidget {
@@ -417,9 +419,16 @@ impl V4TimelineWidget {
         let on_toggle_transport_clock = callbacks.on_toggle_transport_clock;
         let on_toast = callbacks.on_toast;
 
+        // Chronological time ALWAYS runs left-to-right (`0:00 -> duration`) even in RTL locales
+        // (`I18N-RTL-FA`, matching macOS `.environment(\.layoutDirection, .leftToRight)`).
+        let _ = rtl;
+        let locale_reg = LocaleRegistry::new();
+        let init_cat = catalog();
+
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.add_css_class("openscreen-timeline");
         root.set_height_request(200);
+        root.set_direction(gtk4::TextDirection::Ltr);
 
         // Transport & editing toolbar matching 02_editor_dark.png (exact 50px height)
         let transport = gtk4::CenterBox::new();
@@ -427,45 +436,56 @@ impl V4TimelineWidget {
         transport.add_css_class("openscreen-timeline-toolbar");
         transport.set_margin_start(14);
         transport.set_margin_end(14);
+        transport.set_direction(gtk4::TextDirection::Ltr);
 
         let left_tools = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
         left_tools.set_valign(gtk4::Align::Center);
+        left_tools.set_direction(gtk4::TextDirection::Ltr);
 
-        let make_tool_btn = |icon: VectorIcon, fallback: &str, tip: &str| {
-            let b = gtk4::Button::new();
-            b.add_css_class("openscreen-timeline-btn");
-            b.set_child(Some(&lucide_image(icon, 16, "#8b95a3", fallback)));
-            b.set_tooltip_text(Some(tip));
-            set_interactive_cursor(&b);
-            b
-        };
-
-        let make_menu_item =
-            |icon: VectorIcon, fallback: &str, title: &str, subtitle: &str| -> gtk4::Button {
-                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-                row.set_margin_top(4);
-                row.set_margin_bottom(4);
-                row.set_margin_start(4);
-                row.set_margin_end(4);
-                row.append(&lucide_image(icon, 15, "#8b95a3", fallback));
-                let text_col = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
-                let title_lbl = gtk4::Label::new(Some(title));
-                title_lbl.set_xalign(0.0);
-                title_lbl.add_css_class("heading");
-                let sub_lbl = gtk4::Label::new(Some(subtitle));
-                sub_lbl.set_xalign(0.0);
-                sub_lbl.add_css_class("caption");
-                sub_lbl.add_css_class("openscreen-muted");
-                text_col.append(&title_lbl);
-                text_col.append(&sub_lbl);
-                row.append(&text_col);
-
-                let btn = gtk4::Button::new();
-                btn.add_css_class("flat");
-                btn.set_child(Some(&row));
-                set_interactive_cursor(&btn);
-                btn
+        let make_tool_btn =
+            |icon: VectorIcon, fallback: &str, tip_key: &'static str, tip_fallback: &'static str| {
+                let b = gtk4::Button::new();
+                b.add_css_class("openscreen-timeline-btn");
+                b.set_child(Some(&lucide_image(icon, 16, "#8b95a3", fallback)));
+                b.set_tooltip_text(Some(&init_cat.t_or(tip_key, tip_fallback)));
+                locale_reg.bind_tooltip(&b, tip_key, tip_fallback);
+                set_interactive_cursor(&b);
+                b
             };
+
+        let make_menu_item = |icon: VectorIcon,
+                              fallback: &str,
+                              title_key: &'static str,
+                              title_fallback: &'static str,
+                              sub_key: &'static str,
+                              sub_fallback: &'static str|
+         -> gtk4::Button {
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+            row.set_margin_top(4);
+            row.set_margin_bottom(4);
+            row.set_margin_start(4);
+            row.set_margin_end(4);
+            row.append(&lucide_image(icon, 15, "#8b95a3", fallback));
+            let text_col = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
+            let title_lbl = gtk4::Label::new(Some(&init_cat.t_or(title_key, title_fallback)));
+            title_lbl.set_xalign(0.0);
+            title_lbl.add_css_class("heading");
+            locale_reg.bind_label(&title_lbl, title_key, title_fallback);
+            let sub_lbl = gtk4::Label::new(Some(&init_cat.t_or(sub_key, sub_fallback)));
+            sub_lbl.set_xalign(0.0);
+            sub_lbl.add_css_class("caption");
+            sub_lbl.add_css_class("openscreen-muted");
+            locale_reg.bind_label(&sub_lbl, sub_key, sub_fallback);
+            text_col.append(&title_lbl);
+            text_col.append(&sub_lbl);
+            row.append(&text_col);
+
+            let btn = gtk4::Button::new();
+            btn.add_css_class("flat");
+            btn.set_child(Some(&row));
+            set_interactive_cursor(&btn);
+            btn
+        };
 
         // 1. Auto-enhance MenuButton/Popover (`tl.auto_enhance_menu`: Auto-zoom + Smart cuts)
         let auto_enhance_btn = gtk4::MenuButton::new();
@@ -478,7 +498,14 @@ impl V4TimelineWidget {
             "#8b95a3",
             "tools-wizard-symbolic",
         )));
-        auto_enhance_btn.set_tooltip_text(Some("Auto-enhance (Auto-zoom & Smart cuts)"));
+        auto_enhance_btn.set_tooltip_text(Some(
+            &init_cat.t_or("timeline.toolbar.autoEnhance", "Auto-enhance"),
+        ));
+        locale_reg.bind_tooltip(
+            &auto_enhance_btn,
+            "timeline.toolbar.autoEnhance",
+            "Auto-enhance",
+        );
         let auto_enhance_popover = gtk4::Popover::new();
         let auto_enhance_list = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         auto_enhance_list.set_margin_top(8);
@@ -486,18 +513,23 @@ impl V4TimelineWidget {
         auto_enhance_list.set_margin_start(8);
         auto_enhance_list.set_margin_end(8);
         auto_enhance_list.set_width_request(242);
-        let ae_hdr = gtk4::Label::new(Some("Auto-enhance"));
+        let ae_hdr = gtk4::Label::new(Some(
+            &init_cat.t_or("timeline.toolbar.autoEnhance", "Auto-enhance"),
+        ));
         ae_hdr.add_css_class("caption");
         ae_hdr.add_css_class("openscreen-muted");
         ae_hdr.set_xalign(0.0);
         ae_hdr.set_margin_start(4);
+        locale_reg.bind_label(&ae_hdr, "timeline.toolbar.autoEnhance", "Auto-enhance");
         auto_enhance_list.append(&ae_hdr);
 
         let auto_zoom_item = make_menu_item(
             VectorIcon::ZoomIn,
             "zoom-in-symbolic",
-            "Auto-zoom (clicks)",
-            "Add zooms from recorded cursor clicks",
+            "timeline.toolbar.automaticZooms",
+            "Automatic zooms",
+            "timeline.toolbar.automaticZoomsHint",
+            "From recorded clicks",
         );
         {
             let sec_ref = Rc::clone(&timeline_sec);
@@ -513,8 +545,10 @@ impl V4TimelineWidget {
         let smart_cuts_item = make_menu_item(
             VectorIcon::Scissors,
             "edit-cut-symbolic",
-            "Smart cuts (silences/fillers)",
-            "Trim pauses & filler words from transcript",
+            "timeline.toolbar.smartZoomsAndCuts",
+            "Smart cuts",
+            "timeline.toolbar.smartZoomsAndCutsHint",
+            "With AI",
         );
         {
             let sec_ref = Rc::clone(&timeline_sec);
@@ -529,14 +563,13 @@ impl V4TimelineWidget {
         }
 
         // #1721: Pure-audio "Cut silences" (works WITHOUT Whisper transcript!)
-        let cut_silences_cat = catalog();
         let cut_silences_title_lbl = gtk4::Label::new(Some(
-            &cut_silences_cat.t_or("timeline.toolbar.cutSilences", "Cut silences"),
+            &init_cat.t_or("timeline.toolbar.cutSilences", "Cut silences"),
         ));
         cut_silences_title_lbl.set_xalign(0.0);
         cut_silences_title_lbl.add_css_class("heading");
         let cut_silences_sub_lbl = gtk4::Label::new(Some(
-            &cut_silences_cat.t_or("timeline.toolbar.cutSilencesHint", "From recorded audio"),
+            &init_cat.t_or("timeline.toolbar.cutSilencesHint", "From recorded audio"),
         ));
         cut_silences_sub_lbl.set_xalign(0.0);
         cut_silences_sub_lbl.add_css_class("caption");
@@ -583,6 +616,7 @@ impl V4TimelineWidget {
         let trim_btn = make_tool_btn(
             VectorIcon::Scissors,
             "edit-cut-symbolic",
+            "timeline.buttons.addTrim",
             "Add trim cut (T)",
         );
         {
@@ -594,6 +628,7 @@ impl V4TimelineWidget {
         let annotate_btn = make_tool_btn(
             VectorIcon::MessageSquare,
             "insert-text-symbolic",
+            "timeline.buttons.addAnnotation",
             "Add annotation (A)",
         );
         {
@@ -606,6 +641,7 @@ impl V4TimelineWidget {
         let add_audio_btn = make_tool_btn(
             VectorIcon::AudioLines,
             "audio-x-generic-symbolic",
+            "timeline.audio.importFile",
             "Import audio file",
         );
         {
@@ -619,12 +655,14 @@ impl V4TimelineWidget {
         let speed_btn = make_tool_btn(
             VectorIcon::Clock,
             "preferences-system-time-symbolic",
+            "timeline.buttons.addSpeed",
             "Add speed (S)",
         );
 
         let zoom_btn = make_tool_btn(
             VectorIcon::ZoomIn,
             "zoom-in-symbolic",
+            "timeline.buttons.addZoom",
             "Add zoom region (Z)",
         );
         {
@@ -636,11 +674,13 @@ impl V4TimelineWidget {
         let focus_btn = make_tool_btn(
             VectorIcon::Crosshair,
             "find-location-symbolic",
+            "timeline.buttons.autoFocusAll",
             "Auto-focus all zooms",
         );
         let layout_btn = make_tool_btn(
             VectorIcon::PanelsTopLeft,
             "view-grid-symbolic",
+            "timeline.buttons.addCameraFullscreen",
             "Change layout here (C)",
         );
 
@@ -648,6 +688,7 @@ impl V4TimelineWidget {
         let split_btn = make_tool_btn(
             VectorIcon::SlidersVertical,
             "view-dual-symbolic",
+            "timeline.toolbar.splitAtPlayhead",
             "Split clip at playhead",
         );
         split_btn.set_child(Some(&split_clip_image(16, "#8b95a3")));
@@ -664,6 +705,7 @@ impl V4TimelineWidget {
         let clear_timeline_btn = make_tool_btn(
             VectorIcon::Eraser,
             "edit-clear-all-symbolic",
+            "timeline.buttons.clearTimeline",
             "Clear timeline — remove all zooms, trims, speeds, annotations and layout changes",
         );
         clear_timeline_btn.set_sensitive(tools::has_clearable_timeline_regions(&doc.borrow()));
@@ -691,7 +733,10 @@ impl V4TimelineWidget {
             "#8b95a3",
             "audio-volume-muted-symbolic",
         )));
-        mute_btn.set_tooltip_text(Some("Mute Recording"));
+        mute_btn.set_tooltip_text(Some(
+            &init_cat.t_or("settings.audio.muteRecording", "Mute recording"),
+        ));
+        locale_reg.bind_tooltip(&mute_btn, "settings.audio.muteRecording", "Mute recording");
         mute_btn.set_visible(false);
         {
             let cb = Rc::clone(&on_toggle_mute);
@@ -731,6 +776,7 @@ impl V4TimelineWidget {
         // Center: circular Play/Pause + clickable Timecode / Output duration toggle (#1806)
         let center_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         center_box.set_valign(gtk4::Align::Center);
+        center_box.set_direction(gtk4::TextDirection::Ltr);
         let play_btn = gtk4::Button::new();
         play_btn.add_css_class("openscreen-play-circle");
         set_interactive_cursor(&play_btn);
@@ -740,18 +786,28 @@ impl V4TimelineWidget {
             "#0a0d12",
             "media-playback-start-symbolic",
         )));
-        play_btn.set_tooltip_text(Some("Play / Pause (Space)"));
+        play_btn.set_tooltip_text(Some(
+            &init_cat.t_or("shortcuts.actions.playPause", "Play / Pause (Space)"),
+        ));
+        locale_reg.bind_tooltip(
+            &play_btn,
+            "shortcuts.actions.playPause",
+            "Play / Pause (Space)",
+        );
         {
             let cb = Rc::clone(&on_toggle_play);
             play_btn.connect_clicked(move |_| cb());
         }
         let transport_clock = Rc::new(Cell::new(initial_transport_clock));
-        let init_cat = catalog();
         let (init_tc_text, init_tc_tip) =
             format_transport_clock_display(&doc.borrow(), 0.0, initial_transport_clock, &init_cat);
         let timecode_label = gtk4::Label::new(Some(&init_tc_text));
         timecode_label.add_css_class("monospace");
         timecode_label.add_css_class("openscreen-timecode");
+        timecode_label.set_direction(gtk4::TextDirection::Ltr);
+        timecode_label
+            .pango_context()
+            .set_base_dir(gtk4::pango::Direction::Ltr);
 
         let clock_output_badge = gtk4::Label::new(Some(
             &init_cat.t_or("editor.transport.output", "Output"),
@@ -762,6 +818,7 @@ impl V4TimelineWidget {
 
         let timecode_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         timecode_box.set_valign(gtk4::Align::Center);
+        timecode_box.set_direction(gtk4::TextDirection::Ltr);
         timecode_box.append(&timecode_label);
         timecode_box.append(&clock_output_badge);
 
@@ -769,6 +826,7 @@ impl V4TimelineWidget {
         timecode_btn.set_widget_name("timeline-transport-clock");
         timecode_btn.add_css_class("flat");
         timecode_btn.add_css_class("openscreen-timecode-btn");
+        timecode_btn.set_direction(gtk4::TextDirection::Ltr);
         timecode_btn.set_focus_on_click(false);
         timecode_btn.set_tooltip_text(Some(&init_tc_tip));
         timecode_btn.set_child(Some(&timecode_box));
@@ -811,10 +869,12 @@ impl V4TimelineWidget {
         // 5. Right: Interactive timeline zoom controls (`-` / slider / `+` / scale / Fit)
         let zoom_controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         zoom_controls.set_valign(gtk4::Align::Center);
+        zoom_controls.set_direction(gtk4::TextDirection::Ltr);
 
         let zoom_out_btn = make_tool_btn(
             VectorIcon::Minus,
             "zoom-out-symbolic",
+            "common.actions.zoomOut",
             "Zoom out timeline (Ctrl+Scroll)",
         );
         let zoom_scale =
@@ -822,11 +882,20 @@ impl V4TimelineWidget {
         zoom_scale.set_value(ZOOM_MIN);
         zoom_scale.set_draw_value(false);
         zoom_scale.set_width_request(92);
-        zoom_scale.set_tooltip_text(Some("Timeline zoom (1× – 12×)"));
+        zoom_scale.set_direction(gtk4::TextDirection::Ltr);
+        zoom_scale.set_tooltip_text(Some(
+            &init_cat.t_or("timeline.labels.zoomTip", "Timeline zoom (1× – 12×)"),
+        ));
+        locale_reg.bind_tooltip(
+            &zoom_scale,
+            "timeline.labels.zoomTip",
+            "Timeline zoom (1× – 12×)",
+        );
         set_interactive_cursor(&zoom_scale);
         let zoom_in_btn = make_tool_btn(
             VectorIcon::Plus,
             "zoom-in-symbolic",
+            "common.actions.zoomIn",
             "Zoom in timeline (Ctrl+Scroll)",
         );
         let zoom_label = gtk4::Label::new(Some("1.0×"));
@@ -834,6 +903,10 @@ impl V4TimelineWidget {
         zoom_label.add_css_class("monospace");
         zoom_label.add_css_class("openscreen-muted");
         zoom_label.set_width_chars(5);
+        zoom_label.set_direction(gtk4::TextDirection::Ltr);
+        zoom_label
+            .pango_context()
+            .set_base_dir(gtk4::pango::Direction::Ltr);
         let init_locale = ACTIVE_TIMELINE_LOCALE.with(|loc| {
             let cur = loc.borrow();
             if cur.is_empty() {
@@ -877,6 +950,7 @@ impl V4TimelineWidget {
         drawing_area.set_content_height(230);
         drawing_area.set_focusable(true);
         drawing_area.set_has_tooltip(true);
+        drawing_area.set_direction(gtk4::TextDirection::Ltr);
         mark_custom_cursor(&drawing_area);
 
         let timeline_scroll = gtk4::ScrolledWindow::new();
@@ -886,6 +960,7 @@ impl V4TimelineWidget {
         timeline_scroll.set_propagate_natural_width(false);
         timeline_scroll.set_hscrollbar_policy(gtk4::PolicyType::External);
         timeline_scroll.set_vscrollbar_policy(gtk4::PolicyType::Never);
+        timeline_scroll.set_direction(gtk4::TextDirection::Ltr);
         timeline_scroll.set_child(Some(&drawing_area));
 
         let navigator_area = gtk4::DrawingArea::new();
@@ -894,9 +969,16 @@ impl V4TimelineWidget {
         navigator_area.set_content_height(24);
         navigator_area.set_margin_top(2);
         navigator_area.set_margin_bottom(2);
-        navigator_area.set_tooltip_text(Some(
+        navigator_area.set_direction(gtk4::TextDirection::Ltr);
+        navigator_area.set_tooltip_text(Some(&init_cat.t_or(
+            "timeline.labels.panTip",
             "Drag thumb to pan · Drag edges to zoom · Double-click to fit",
-        ));
+        )));
+        locale_reg.bind_tooltip(
+            &navigator_area,
+            "timeline.labels.panTip",
+            "Drag thumb to pan · Drag edges to zoom · Double-click to fit",
+        );
         mark_custom_cursor(&navigator_area);
 
         let apply_viewport: Rc<dyn Fn(f64, Option<f64>)> = {
@@ -1183,7 +1265,6 @@ impl V4TimelineWidget {
             let rev_ref = Rc::clone(&doc_rev);
             let cache_ref = Rc::clone(&model_cache);
             let sec_ref = Rc::clone(&timeline_sec);
-            let rtl_ref = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
             let stretch_ref = Rc::clone(&level_stretch);
             let menu_ref = Rc::clone(&level_menu_target);
@@ -1204,7 +1285,7 @@ impl V4TimelineWidget {
                     rev_ref.get(),
                     *sec_ref.borrow(),
                     (width, height),
-                    *rtl_ref.borrow(),
+                    false,
                     zoom_ref.get(),
                 );
                 let view = (shown_ref.value(), shown_ref.page_size());
@@ -1240,11 +1321,10 @@ impl V4TimelineWidget {
         };
 
         {
-            let (doc, cache, backdrop, rtl_ref) = (
+            let (doc, cache, backdrop) = (
                 Rc::clone(&doc),
                 Rc::clone(&model_cache),
                 Rc::clone(&backdrop_cache),
-                Rc::clone(&rtl),
             );
             let hadj_ref = timeline_scroll.hadjustment();
             let area = drawing_area.downgrade();
@@ -1259,7 +1339,7 @@ impl V4TimelineWidget {
                         canvas_w,
                         hadj_ref.value(),
                         hadj_ref.page_size(),
-                        *rtl_ref.borrow(),
+                        false,
                     );
                     if cache.waves.poll_viewport(&doc, viewport) {
                         cache.invalidate();
@@ -1277,7 +1357,6 @@ impl V4TimelineWidget {
             let cache_ref = Rc::clone(&model_cache);
             let bg_cache_ref = Rc::clone(&backdrop_cache);
             let sec_ref = Rc::clone(&timeline_sec);
-            let rtl_ref = Rc::clone(&rtl);
             let tok_ref = Rc::clone(&tokens);
             let zoom_ref = Rc::clone(&zoom_level);
             let movement = Rc::clone(&movement);
@@ -1302,7 +1381,7 @@ impl V4TimelineWidget {
                     rev_ref.get(),
                     *sec_ref.borrow(),
                     (w, h),
-                    *rtl_ref.borrow(),
+                    false,
                     zoom_ref.get(),
                 );
 
@@ -1499,7 +1578,6 @@ impl V4TimelineWidget {
             let rev_ref = Rc::clone(&doc_rev);
             let cache_ref = Rc::clone(&model_cache);
             let sec_ref = Rc::clone(&timeline_sec);
-            let rtl_ref = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
             let area_ref = drawing_area.clone();
             let nav_ref = navigator_area.clone();
@@ -1539,7 +1617,7 @@ impl V4TimelineWidget {
                         rev_ref.get(),
                         *sec_ref.borrow(),
                         (width, height),
-                        *rtl_ref.borrow(),
+                        false,
                         zoom_ref.get(),
                     );
                     classify_timeline_press(model, width, n_press, x, y)
@@ -2134,7 +2212,6 @@ impl V4TimelineWidget {
             let sx = Rc::clone(&drag_start_x);
             let doc_ref = Rc::clone(&doc);
             let sec_ref = Rc::clone(&timeline_sec);
-            let rtl_ref = Rc::clone(&rtl);
             let area_ref = drawing_area.clone();
             let seek_cb = Rc::clone(&on_seek);
             let movement_ref = Rc::clone(&movement);
@@ -2172,7 +2249,7 @@ impl V4TimelineWidget {
                             let d = doc_ref.borrow();
                             timeline_sec_from_x(
                                 timeline_span_duration_sec(&d),
-                                *rtl_ref.borrow(),
+                                false,
                                 cur_x,
                                 width,
                             )
@@ -2316,7 +2393,6 @@ impl V4TimelineWidget {
             let rev_ref = Rc::clone(&doc_rev);
             let cache_ref = Rc::clone(&model_cache);
             let sec_ref = Rc::clone(&timeline_sec);
-            let rtl_ref = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
             drawing_area.connect_query_tooltip(move |area, x, y, _, tip| {
                 let width = f64::from(area.width().max(1));
@@ -2328,7 +2404,7 @@ impl V4TimelineWidget {
                     rev_ref.get(),
                     *sec_ref.borrow(),
                     (width, height),
-                    *rtl_ref.borrow(),
+                    false,
                     zoom_ref.get(),
                 );
                 let fr = ACTIVE_TIMELINE_LOCALE.with(|loc| {
@@ -2395,7 +2471,6 @@ impl V4TimelineWidget {
         {
             let doc_ref = Rc::clone(&doc);
             let sec_ref = Rc::clone(&timeline_sec);
-            let rtl_ref = Rc::clone(&rtl);
             let tok_ref = Rc::clone(&tokens);
             let zoom_ref = Rc::clone(&zoom_level);
             let scroll_ref = Rc::clone(&scroll_frac);
@@ -2406,7 +2481,7 @@ impl V4TimelineWidget {
                     f64::from(height),
                     &doc_ref.borrow(),
                     *sec_ref.borrow(),
-                    *rtl_ref.borrow(),
+                    false,
                     zoom_ref.get(),
                     scroll_ref.get(),
                     &tok_ref.borrow(),
@@ -2615,10 +2690,12 @@ impl V4TimelineWidget {
             scroll_frac,
             apply_viewport,
             doc,
+            timeline_sec,
             doc_rev,
             model_cache,
             backdrop_cache,
             last_timecode,
+            locale_reg,
         }
     }
 
@@ -2658,6 +2735,18 @@ impl V4TimelineWidget {
 
     pub fn apply_locale(&self, catalog: &LocaleCatalog) {
         sync_locale_from_catalog(catalog);
+        // Chronological timeline & transport clock remain strictly LTR across RTL locales (`I18N-RTL-FA`).
+        self.root.set_direction(gtk4::TextDirection::Ltr);
+        self.transport.set_direction(gtk4::TextDirection::Ltr);
+        self.timeline_scroll.set_direction(gtk4::TextDirection::Ltr);
+        self.drawing_area.set_direction(gtk4::TextDirection::Ltr);
+        self.navigator_area.set_direction(gtk4::TextDirection::Ltr);
+        self.timecode_btn.set_direction(gtk4::TextDirection::Ltr);
+        self.timecode_label.set_direction(gtk4::TextDirection::Ltr);
+        self.timecode_label
+            .pango_context()
+            .set_base_dir(gtk4::pango::Direction::Ltr);
+        self.locale_reg.apply(catalog);
         let (label, tip) = fit_button_strings(&catalog.locale);
         self.zoom_fit_btn.set_label(label);
         self.zoom_fit_btn.set_tooltip_text(Some(tip));
@@ -2668,8 +2757,10 @@ impl V4TimelineWidget {
         self.cut_silences_sub_lbl
             .set_text(&catalog.t_or("timeline.toolbar.cutSilencesHint", "From recorded audio"));
         self.last_timecode.borrow_mut().2.clear();
+        self.update_timecode_if_changed(&self.doc.borrow(), *self.timeline_sec.borrow());
         *self.backdrop_cache.borrow_mut() = None;
         self.drawing_area.queue_draw();
+        self.navigator_area.queue_draw();
     }
 
     pub fn set_play_button_icon(&self, playing: bool, dark: bool) {

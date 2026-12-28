@@ -418,6 +418,7 @@ fn gtk4_interactive_behaviors_under_xvfb() {
     check_acp_chat_reopen_with_persisted_harness_never_panics(&app);
     check_camera_layout_webcam_crop_preview_state(&app);
     check_restart_keeps_the_take_until_the_next_one_records(&app);
+    check_rc15_precut_defect_regressions(&app);
 }
 
 fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
@@ -2036,4 +2037,487 @@ fn check_review_controls(root: &gtk4::Box) {
         .downcast::<gtk4::Button>()
         .unwrap()
         .emit_clicked();
+}
+
+fn pump_glib_ms(ms: u64) {
+    let ctx = gtk4::glib::MainContext::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while std::time::Instant::now() < deadline {
+        while ctx.iteration(false) {}
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    while ctx.iteration(false) {}
+}
+
+#[cfg(target_os = "linux")]
+fn x11_send_keys_to_window(
+    win: &impl IsA<gtk4::Native>,
+    combos: &[(&[&str], &str)],
+) -> bool {
+    use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CString};
+
+    let Some(surface) = win.surface() else {
+        return false;
+    };
+    if !surface.type_().name().starts_with("GdkX11") {
+        return false;
+    }
+
+    type GetXidFn = unsafe extern "C" fn(*mut c_void) -> c_ulong;
+    type XOpenDisplayFn = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+    type XCloseDisplayFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type XSetInputFocusFn = unsafe extern "C" fn(*mut c_void, c_ulong, c_int, c_ulong) -> c_int;
+    type XSyncFn = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+    type XFlushFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type XStringToKeysymFn = unsafe extern "C" fn(*const c_char) -> c_ulong;
+    type XKeysymToKeycodeFn = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_uint;
+    type XTestFakeKeyEventFn = unsafe extern "C" fn(*mut c_void, c_uint, c_int, c_ulong) -> c_int;
+
+    unsafe {
+        let p_xid = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr());
+        let lib_x11 = libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+        let lib_xtst = libc::dlopen(c"libXtst.so.6".as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+        if p_xid.is_null() || lib_x11.is_null() || lib_xtst.is_null() {
+            return false;
+        }
+        let get_xid: GetXidFn = std::mem::transmute(p_xid);
+        let xopen: XOpenDisplayFn =
+            std::mem::transmute(libc::dlsym(lib_x11, c"XOpenDisplay".as_ptr()));
+        let xclose: XCloseDisplayFn =
+            std::mem::transmute(libc::dlsym(lib_x11, c"XCloseDisplay".as_ptr()));
+        let xfocus: XSetInputFocusFn =
+            std::mem::transmute(libc::dlsym(lib_x11, c"XSetInputFocus".as_ptr()));
+        let xsync: XSyncFn = std::mem::transmute(libc::dlsym(lib_x11, c"XSync".as_ptr()));
+        let xflush: XFlushFn = std::mem::transmute(libc::dlsym(lib_x11, c"XFlush".as_ptr()));
+        let str_to_sym: XStringToKeysymFn =
+            std::mem::transmute(libc::dlsym(lib_x11, c"XStringToKeysym".as_ptr()));
+        let sym_to_kc: XKeysymToKeycodeFn =
+            std::mem::transmute(libc::dlsym(lib_x11, c"XKeysymToKeycode".as_ptr()));
+        let xtest_key: XTestFakeKeyEventFn =
+            std::mem::transmute(libc::dlsym(lib_xtst, c"XTestFakeKeyEvent".as_ptr()));
+
+        let xid = get_xid(gtk4::glib::object::ObjectType::as_ptr(&surface).cast::<c_void>());
+        let dpy = xopen(std::ptr::null());
+        if xid == 0 || dpy.is_null() {
+            return false;
+        }
+        // RevertToPointerRoot = 1, CurrentTime = 0
+        xfocus(dpy, xid, 1, 0);
+        xsync(dpy, 0);
+
+        for &(mods, key) in combos {
+            let mut mod_kcs = Vec::new();
+            for &m in mods {
+                let c_m = CString::new(m).unwrap();
+                let kc = sym_to_kc(dpy, str_to_sym(c_m.as_ptr()));
+                if kc != 0 {
+                    xtest_key(dpy, kc, 1, 0);
+                    mod_kcs.push(kc);
+                }
+            }
+            let c_k = CString::new(key).unwrap();
+            let kc = sym_to_kc(dpy, str_to_sym(c_k.as_ptr()));
+            if kc != 0 {
+                xtest_key(dpy, kc, 1, 0);
+                xtest_key(dpy, kc, 0, 0);
+            }
+            for &mkc in mod_kcs.iter().rev() {
+                xtest_key(dpy, mkc, 0, 0);
+            }
+            xflush(dpy);
+        }
+        xclose(dpy);
+    }
+    true
+}
+
+/// Regression suite covering all 6 Linux RC15 pre-cut defects (#198/#202):
+/// 1. HUD hide / Device Settings stream release never double-borrows `runtime`.
+/// 2. Keyboard Shortcuts capture (`k`, `F9`, `Ctrl+Alt+R`, `Ctrl+Shift+K`) + `Save`
+///    (and `Save` while still capturing) never panics/aborts and persists cleanly.
+/// 3. Countdown overlay window is resizable with transparent `.openscreen-countdown-window` styling.
+/// 4. Editor timeline stays chronologically LTR (`TextDirection::Ltr`, `rtl == false`) in `fa` RTL.
+/// 5. Live locale switch `EN -> FA -> EN` updates HUD tooltips/Device Settings, Editor Transcript,
+///    Cursor `Show keystrokes`, timeline toolbar tooltips, and `OpenScreen menu`/`Style presets`.
+/// 6. Cursor keystrokes theme label reads `Theme`/`پوسته` (never `Cursor style`), and Export
+///    dialog output path entry stays unclipped with explicit height.
+fn check_rc15_precut_defect_regressions(app: &adw::Application) {
+    use openscreen_app::shortcuts_store::ShortcutActionId;
+    use openscreen_linux::desktop::are_global_shortcuts_suspended;
+    use openscreen_linux::i18n::apply_gtk_locale_direction;
+
+    let root = std::env::temp_dir().join(format!("os_gtk_rc15_{}", next_unique_id("rc15")));
+    let cfg = root.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let en = LocaleCatalog::load_default("en");
+    let fa = LocaleCatalog::load_default("fa");
+
+    // --- Defects #1, #3, #5 (HUD) ---
+    let hud = HudWindowWidget::new(app, &en, Rc::new(|| {}), Rc::new(|_| {}));
+    assert!(
+        hud.countdown_win.is_resizable(),
+        "countdown_win must be resizable so Wayland compositors do not clamp it to 240x256"
+    );
+    assert!(
+        hud.countdown_win.has_css_class("openscreen-countdown-window"),
+        "countdown_win must carry .openscreen-countdown-window for transparent background styling"
+    );
+    hud.window.present();
+    pump_glib_ms(40);
+    hud.window.set_visible(false);
+    pump_glib_ms(30);
+
+    // Live locale switch on HUD: EN -> FA -> EN updates every HUD tooltip & Device Settings label.
+    let en_studio_tip = hud.studio_btn.tooltip_text().unwrap_or_default().to_string();
+    let en_hide_tip = hud.hide_btn.tooltip_text().unwrap_or_default().to_string();
+    let en_quit_tip = hud.quit_btn.tooltip_text().unwrap_or_default().to_string();
+    let en_rec_tip = hud.record_btn.tooltip_text().unwrap_or_default().to_string();
+    let en_settings_tip = hud
+        .settings_btn
+        .tooltip_text()
+        .unwrap_or_default()
+        .to_string();
+    hud.apply_locale(&fa);
+    assert_ne!(
+        hud.studio_btn.tooltip_text().unwrap_or_default().as_str(),
+        en_studio_tip
+    );
+    assert_ne!(
+        hud.hide_btn.tooltip_text().unwrap_or_default().as_str(),
+        en_hide_tip
+    );
+    assert_ne!(
+        hud.quit_btn.tooltip_text().unwrap_or_default().as_str(),
+        en_quit_tip
+    );
+    assert_ne!(
+        hud.record_btn.tooltip_text().unwrap_or_default().as_str(),
+        en_rec_tip
+    );
+    assert_ne!(
+        hud.settings_btn.tooltip_text().unwrap_or_default().as_str(),
+        en_settings_tip
+    );
+    assert_eq!(
+        hud.marker_btn.tooltip_text().as_deref(),
+        Some(fa.t("shortcuts.actions.addMarker").as_str())
+    );
+    if let Some(pop) = hud.settings_btn.popover() {
+        let mut pop_widgets = Vec::new();
+        collect_widgets(&pop, &mut pop_widgets);
+        let pop_labels: Vec<String> = pop_widgets
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk4::Label>().map(|l| l.text().to_string()))
+            .collect();
+        assert!(
+            pop_labels.iter().any(|l| l == "نمایش کلیدها"),
+            "HUD Device Settings must localize `Show keystrokes` to Persian, got {pop_labels:?}"
+        );
+        assert!(
+            pop_labels
+                .iter()
+                .any(|l| l == fa.t("launch.deviceSettings.title").as_str()),
+            "HUD Device Settings title must localize to Persian, got {pop_labels:?}"
+        );
+        assert!(
+            pop_labels
+                .iter()
+                .any(|l| l == fa.t("editor.rec.autoZoom").as_str()),
+            "HUD Device Settings Auto-zoom label must localize to Persian, got {pop_labels:?}"
+        );
+    }
+    hud.apply_locale(&en);
+    assert_eq!(
+        hud.studio_btn.tooltip_text().as_deref(),
+        Some(en_studio_tip.as_str())
+    );
+    hud.close_without_prompt();
+
+    // --- Defects #2, #4, #5, #6 (Editor + Dialogs) ---
+    let doc = make_two_clip_transcribed_doc();
+    let win = OpenScreenAppWindow::build(app, Some(doc), root.clone());
+    win.window.present();
+    pump_glib_ms(80);
+
+    // Defect #6 (Cursor keystrokes theme label reads `Theme`, never `Cursor style`).
+    let collect_labels = |w: &gtk4::Widget| -> Vec<String> {
+        let mut all = Vec::new();
+        collect_widgets(w, &mut all);
+        all.into_iter()
+            .filter_map(|item| {
+                item.downcast_ref::<gtk4::Label>()
+                    .map(|l| l.text().to_string())
+            })
+            .collect()
+    };
+    let mut insp_all = Vec::new();
+    collect_widgets(win.inspector.root.upcast_ref::<gtk4::Widget>(), &mut insp_all);
+    let keystrokes_card = insp_all
+        .iter()
+        .find(|w| w.widget_name() == "cur.keystrokes")
+        .cloned()
+        .expect("Cursor inspector must contain `cur.keystrokes` card");
+    let en_ks_labels = collect_labels(&keystrokes_card);
+    assert!(
+        en_ks_labels.iter().any(|l| l == "Show keystrokes"),
+        "Cursor keystrokes card must show `Show keystrokes`, got {en_ks_labels:?}"
+    );
+    assert!(
+        en_ks_labels.iter().any(|l| l == "Theme"),
+        "Cursor keystrokes theme row must be labeled `Theme`, got {en_ks_labels:?}"
+    );
+    assert!(
+        !en_ks_labels.iter().any(|l| l == "Cursor style"),
+        "Cursor keystrokes theme row must NOT be mislabeled `Cursor style`, got {en_ks_labels:?}"
+    );
+
+    // Defect #4 & #5 (Switch Editor live EN -> FA -> EN).
+    apply_gtk_locale_direction(&fa);
+    win.apply_locale(&fa);
+    assert_eq!(
+        gtk4::Widget::default_direction(),
+        gtk4::TextDirection::Rtl,
+        "Persian locale must set GTK default direction to RTL"
+    );
+    // Timeline & transport clock stay strictly LTR!
+    assert_eq!(win.timeline.root.direction(), gtk4::TextDirection::Ltr);
+    assert_eq!(
+        win.timeline.drawing_area.direction(),
+        gtk4::TextDirection::Ltr
+    );
+    assert_eq!(
+        win.timeline.navigator_area.direction(),
+        gtk4::TextDirection::Ltr
+    );
+    assert_eq!(
+        win.timeline.timecode_btn.direction(),
+        gtk4::TextDirection::Ltr
+    );
+    assert_eq!(
+        win.timeline.timecode_label.direction(),
+        gtk4::TextDirection::Ltr
+    );
+    assert_eq!(
+        win.timeline.timecode_label.pango_context().base_dir(),
+        gtk4::pango::Direction::Ltr
+    );
+    // Header tooltips localized to Persian.
+    assert_eq!(
+        win.header.wordmark_btn.tooltip_text().as_deref(),
+        Some(fa.t_or("editor.topbar.openScreenMenu", "OpenScreen menu").as_str())
+    );
+    assert_eq!(
+        win.header.presets_btn.tooltip_text().as_deref(),
+        Some(fa.t_or("settings.stylePresets.menuLabel", "Style presets").as_str())
+    );
+    // Timeline toolbar tooltips localized to Persian.
+    assert_eq!(
+        win.timeline.auto_enhance_btn.tooltip_text().as_deref(),
+        Some(fa.t("timeline.toolbar.autoEnhance").as_str())
+    );
+    assert_eq!(
+        win.timeline.trim_btn.tooltip_text().as_deref(),
+        Some(fa.t("timeline.buttons.addTrim").as_str())
+    );
+    assert_eq!(
+        win.timeline.add_audio_btn.tooltip_text().as_deref(),
+        Some(fa.t("timeline.audio.importFile").as_str())
+    );
+    assert_eq!(
+        win.timeline.zoom_btn.tooltip_text().as_deref(),
+        Some(fa.t("timeline.buttons.addZoom").as_str())
+    );
+    // Inspector Cursor keystrokes + Transcript labels localized to Persian.
+    let fa_insp_labels = collect_labels(win.inspector.root.upcast_ref());
+    assert!(
+        fa_insp_labels.iter().any(|l| l == "نمایش کلیدها"),
+        "Cursor `Show keystrokes` must localize to Persian, got sample: {:?}",
+        &fa_insp_labels[..fa_insp_labels.len().min(30)]
+    );
+    assert!(
+        fa_insp_labels.iter().any(|l| l == "پوسته"),
+        "Cursor keystrokes `Theme` must localize to Persian `پوسته`"
+    );
+    assert!(
+        fa_insp_labels
+            .iter()
+            .any(|l| l == fa.t("settings.transcript.title").as_str()),
+        "Transcript heading must localize to Persian"
+    );
+    assert!(
+        fa_insp_labels
+            .iter()
+            .any(|l| l == fa.t_or("editor.transcript.generate", "Generate…").as_str()),
+        "Transcript `Generate…` button must localize to Persian"
+    );
+
+    // Revert cleanly back to EN + LTR.
+    apply_gtk_locale_direction(&en);
+    win.apply_locale(&en);
+    assert_eq!(gtk4::Widget::default_direction(), gtk4::TextDirection::Ltr);
+    assert_eq!(
+        win.timeline.add_audio_btn.tooltip_text().as_deref(),
+        Some("Import audio file")
+    );
+
+    // Defect #6 (Export dialog output path Entry unclipped at 1320x790).
+    let export_dlg = build_export_dialog(
+        Rc::clone(&win.doc),
+        Rc::new(RefCell::new(ExportDialogState::default())),
+        &en,
+    );
+    assert!(
+        export_dlg.content_height() >= 600 && export_dlg.content_height() <= 624,
+        "Export dialog content_height ({}) should give output path full room while fitting 1024x680",
+        export_dlg.content_height()
+    );
+    let mut exp_widgets = Vec::new();
+    collect_widgets(&export_dlg.child().unwrap(), &mut exp_widgets);
+    let dest_entry = exp_widgets
+        .iter()
+        .find_map(|w| w.downcast_ref::<gtk4::Entry>().cloned())
+        .expect("Export dialog must contain output path Entry");
+    assert!(
+        dest_entry.height_request() >= 36 && !dest_entry.vexpands(),
+        "Export output path Entry must have explicit >=36px height and non-expanding vertical layout"
+    );
+    finish_unpresented_dialog(export_dlg);
+
+    // Defect #2 (Keyboard Shortcuts live capture + Save under Xvfb with real XTest key events).
+    let sc_map = Rc::new(RefCell::new(ShortcutMap::default()));
+    let sc_dlg = build_shortcuts_dialog(Rc::clone(&sc_map), cfg.clone(), &en);
+    sc_dlg.present(Some(&win.window));
+    pump_glib_ms(120);
+
+    let mut sc_widgets = Vec::new();
+    collect_widgets(&sc_dlg.child().unwrap(), &mut sc_widgets);
+    let start_rec_btn = sc_widgets
+        .iter()
+        .find_map(|w| {
+            let b = w.downcast_ref::<gtk4::Button>()?;
+            (b.label().as_deref() == Some("Shift + Alt + R")).then(|| b.clone())
+        })
+        .expect("Start Recording shortcut button (`Shift + Alt + R`)");
+    let save_btn = sc_widgets
+        .iter()
+        .find_map(|w| {
+            let b = w.downcast_ref::<gtk4::Button>()?;
+            (b.label().as_deref() == Some("Save")).then(|| b.clone())
+        })
+        .expect("Shortcuts dialog Save button");
+
+    start_rec_btn.emit_clicked();
+    start_rec_btn.grab_focus();
+    pump_glib_ms(40);
+    assert_eq!(start_rec_btn.label().as_deref(), Some("Press keys…"));
+    assert!(are_global_shortcuts_suspended());
+
+    #[cfg(target_os = "linux")]
+    let xtest_ran = x11_send_keys_to_window(&win.window, &[(&[], "k")]);
+    #[cfg(not(target_os = "linux"))]
+    let xtest_ran = false;
+
+    if xtest_ran {
+        pump_glib_ms(80);
+        // Bare 'k' must be rejected for global hotkeys and restore the previous binding.
+        assert_eq!(start_rec_btn.label().as_deref(), Some("Shift + Alt + R"));
+        assert!(!are_global_shortcuts_suspended());
+
+        // Capture F9 -> exits `Press keys…` cleanly without BorrowMutError!
+        start_rec_btn.emit_clicked();
+        start_rec_btn.grab_focus();
+        pump_glib_ms(40);
+        assert_eq!(start_rec_btn.label().as_deref(), Some("Press keys…"));
+        assert!(x11_send_keys_to_window(&win.window, &[(&[], "F9")]));
+        pump_glib_ms(80);
+        assert_eq!(
+            start_rec_btn.label().as_deref(),
+            Some("F9"),
+            "F9 must exit `Press keys…` and bind cleanly"
+        );
+
+        // Capture Ctrl+Alt+R -> exits `Press keys…` cleanly!
+        start_rec_btn.emit_clicked();
+        start_rec_btn.grab_focus();
+        pump_glib_ms(40);
+        assert!(x11_send_keys_to_window(
+            &win.window,
+            &[(&["Control_L", "Alt_L"], "r")]
+        ));
+        pump_glib_ms(80);
+        assert_eq!(
+            start_rec_btn.label().as_deref(),
+            Some("Ctrl + Alt + R"),
+            "Ctrl+Alt+R must exit `Press keys…` and bind cleanly"
+        );
+
+        // Capture Ctrl+Shift+K -> exits `Press keys…` cleanly!
+        start_rec_btn.emit_clicked();
+        start_rec_btn.grab_focus();
+        pump_glib_ms(40);
+        assert!(x11_send_keys_to_window(
+            &win.window,
+            &[(&["Control_L", "Shift_L"], "k")]
+        ));
+        pump_glib_ms(80);
+        assert_eq!(
+            start_rec_btn.label().as_deref(),
+            Some("Ctrl + Shift + K"),
+            "Ctrl+Shift+K must exit `Press keys…` and bind cleanly"
+        );
+    }
+
+    // Click Save -> must persist cleanly without crashing or leaving global shortcuts suspended.
+    save_btn.emit_clicked();
+    pump_glib_ms(80);
+    assert!(!are_global_shortcuts_suspended());
+    let expected_saved = if xtest_ran {
+        "Ctrl + Shift + K"
+    } else {
+        "Shift + Alt + R"
+    };
+    assert_eq!(
+        sc_map
+            .borrow()
+            .binding_for(ShortcutActionId::StartRecording)
+            .format_keycap(),
+        expected_saved
+    );
+    assert_eq!(
+        ShortcutMap::load(&cfg)
+            .binding_for(ShortcutActionId::StartRecording)
+            .format_keycap(),
+        expected_saved
+    );
+
+    // Also verify clicking Save while STILL in `Press keys…` mode never aborts.
+    let sc_dlg2 = build_shortcuts_dialog(Rc::clone(&sc_map), cfg.clone(), &en);
+    sc_dlg2.present(Some(&win.window));
+    pump_glib_ms(80);
+    let mut sc_widgets2 = Vec::new();
+    collect_widgets(&sc_dlg2.child().unwrap(), &mut sc_widgets2);
+    let start_rec_btn2 = sc_widgets2
+        .iter()
+        .find_map(|w| {
+            let b = w.downcast_ref::<gtk4::Button>()?;
+            (b.label().as_deref() == Some(expected_saved)).then(|| b.clone())
+        })
+        .expect("rebound Start Recording button");
+    let save_btn2 = sc_widgets2
+        .iter()
+        .find_map(|w| {
+            let b = w.downcast_ref::<gtk4::Button>()?;
+            (b.label().as_deref() == Some("Save")).then(|| b.clone())
+        })
+        .expect("second Shortcuts dialog Save button");
+    start_rec_btn2.emit_clicked();
+    pump_glib_ms(30);
+    assert_eq!(start_rec_btn2.label().as_deref(), Some("Press keys…"));
+    assert!(are_global_shortcuts_suspended());
+    save_btn2.emit_clicked();
+    pump_glib_ms(80);
+    assert!(!are_global_shortcuts_suspended());
+
+    win.window.close();
+    let _ = std::fs::remove_dir_all(&root);
 }

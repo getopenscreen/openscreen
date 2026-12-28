@@ -454,6 +454,14 @@ fn main() -> glib::ExitCode {
                         );
                         true
                     }));
+                    if let Some(hud) = h_slot.borrow().as_ref() {
+                        let hud_locale = hud.current_locale();
+                        if hud_locale != win.catalog.borrow().locale {
+                            let next = LocaleCatalog::load_default(&hud_locale);
+                            openscreen_linux::i18n::apply_gtk_locale_direction(&next);
+                            win.apply_locale(&next);
+                        }
+                    }
                     win.window.present();
                     *ed_slot.borrow_mut() = Some(win);
                 },
@@ -563,11 +571,7 @@ fn main() -> glib::ExitCode {
                         let next = LocaleCatalog::load_default(&code);
                         openscreen_linux::i18n::apply_gtk_locale_direction(&next);
                         if let Some(ed) = ed_slot.borrow().as_ref() {
-                            *ed.catalog.borrow_mut() = next.clone();
-                            ed.inspector.apply_locale(&next);
-                            ed.header.apply_locale(&next, false);
-                            ed.timeline.apply_locale(&next);
-                            ed.chat.refresh(&next);
+                            ed.apply_locale(&next);
                         }
                     })
                 },

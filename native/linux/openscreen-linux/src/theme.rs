@@ -995,6 +995,25 @@ window.openscreen-hud-window {{
     background-color: transparent;
     box-shadow: none;
 }}
+window.openscreen-countdown-window,
+window.openscreen-countdown-window.background,
+window.openscreen-countdown-window.maximized,
+window.openscreen-countdown-window.tiled-top,
+window.openscreen-countdown-window.tiled-left,
+window.openscreen-countdown-window.tiled-right,
+window.openscreen-countdown-window.tiled-bottom,
+window.openscreen-countdown-window.fullscreen,
+window.openscreen-countdown-window.csd,
+window.openscreen-countdown-window.solid-csd,
+window.openscreen-countdown-window overlay,
+window.openscreen-countdown-window drawingarea {{
+    background: transparent;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    outline: none;
+    box-shadow: none;
+}}
 window.openscreen-hud-panel {{
     background-color: {osd_popover_bg};
     color: #e6e9ef;

@@ -44,7 +44,7 @@ use crate::desktop::{
 };
 use crate::i18n::{
     apply_gtk_locale_direction, locale_display_name, locale_short_code, LocaleCatalog,
-    SUPPORTED_LOCALES,
+    LocaleRegistry, SUPPORTED_LOCALES,
 };
 use crate::icons::{lucide_image, svg_to_texture};
 use crate::theme::{apply_interactive_cursors, mark_custom_cursor};
@@ -446,6 +446,50 @@ fn release_device_settings_streams(st: &mut HudRuntimeState) {
     st.cam_stream = None;
 }
 
+/// Re-entrancy-safe stream release for GTK `hide` / `closed` signals: if `runtime` is already
+/// mutably borrowed by an outer call (e.g. recording start hiding the HUD), defer cleanup onto
+/// the next GLib idle turn instead of panicking with `RefCell already borrowed`.
+fn release_device_settings_streams_safe<F>(
+    rt_ref: &Rc<RefCell<HudRuntimeState>>,
+    on_released: F,
+) where
+    F: Fn() + 'static,
+{
+    release_device_settings_streams_with_scheduler(
+        rt_ref,
+        |task| {
+            glib::idle_add_local_once(task);
+        },
+        on_released,
+    );
+}
+
+fn release_device_settings_streams_with_scheduler<S, F>(
+    rt_ref: &Rc<RefCell<HudRuntimeState>>,
+    schedule_idle: S,
+    on_released: F,
+) where
+    S: FnOnce(Box<dyn FnOnce()>),
+    F: Fn() + 'static,
+{
+    match rt_ref.try_borrow_mut() {
+        Ok(mut st) => {
+            release_device_settings_streams(&mut st);
+            drop(st);
+            on_released();
+        }
+        Err(_) => {
+            let rt_idle = Rc::clone(rt_ref);
+            schedule_idle(Box::new(move || {
+                if let Ok(mut st) = rt_idle.try_borrow_mut() {
+                    release_device_settings_streams(&mut st);
+                }
+                on_released();
+            }));
+        }
+    }
+}
+
 fn measure_hyprland_size(widget: &impl IsA<gtk4::Widget>) -> crate::hyprland::Size {
     let (_, nat_w, _, _) = widget.measure(gtk4::Orientation::Horizontal, -1);
     let (_, nat_h, _, _) = widget.measure(gtk4::Orientation::Vertical, -1);
@@ -549,6 +593,10 @@ pub struct HudWindowWidget {
     toggle_pause_fn: Rc<dyn Fn() -> Option<bool>>,
     add_marker_fn: Rc<dyn Fn() -> Option<usize>>,
     runtime: Rc<RefCell<HudRuntimeState>>,
+    hud_catalog: Rc<RefCell<LocaleCatalog>>,
+    locale_reg: Rc<LocaleRegistry>,
+    lang_code_lbl: gtk4::Label,
+    lang_checks: Rc<Vec<(&'static str, gtk4::Label, gtk4::Button)>>,
     quit_guard: Rc<RefCell<RecordingQuitGuard>>,
     close_hud_fn: Rc<dyn Fn()>,
     guard_quit_fn: GuardQuitFn,
@@ -635,6 +683,8 @@ impl HudWindowWidget {
             cam_stream: None,
         }));
         let live_keystroke_pill = Rc::new(LiveKeystrokePillOverlay::new(app));
+        let hud_catalog = Rc::new(RefCell::new(catalog.clone()));
+        let locale_reg = Rc::new(LocaleRegistry::new());
 
         let hyprland_active = crate::hyprland::runs_under_hyprland();
         let hud_title = if hyprland_active {
@@ -681,7 +731,8 @@ impl HudWindowWidget {
         drag_handle.set_valign(gtk4::Align::Center);
         drag_handle.set_margin_start(4);
         drag_handle.set_margin_end(2);
-        drag_handle.set_tooltip_text(Some("Drag HUD bar"));
+        drag_handle.set_tooltip_text(Some(&catalog.t_or("launch.tooltips.dragBar", "Drag HUD bar")));
+        locale_reg.bind_tooltip(&drag_handle, "launch.tooltips.dragBar", "Drag HUD bar");
         mark_custom_cursor(&drag_handle);
         drag_handle.set_cursor_from_name(Some("grab"));
         let drag_click = gtk4::GestureClick::new();
@@ -722,7 +773,24 @@ impl HudWindowWidget {
         let orient_btn = gtk4::Button::new();
         orient_btn.set_child(Some(&hud_orientation_image(false, 16, "#828c99")));
         orient_btn.add_css_class("openscreen-hud-btn");
-        orient_btn.set_tooltip_text(Some("Switch horizontal / vertical bar"));
+        orient_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.useVerticalTray", "Switch to vertical bar"),
+        ));
+        {
+            let ob = orient_btn.downgrade();
+            let rt_o = Rc::clone(&runtime);
+            locale_reg.bind_custom(move |cat| {
+                if let Some(b) = ob.upgrade() {
+                    let vert = rt_o.borrow().vertical;
+                    let tip = if vert {
+                        cat.t_or("launch.tooltips.useHorizontalTray", "Switch to horizontal bar")
+                    } else {
+                        cat.t_or("launch.tooltips.useVerticalTray", "Switch to vertical bar")
+                    };
+                    b.set_tooltip_text(Some(&tip));
+                }
+            });
+        }
 
         // 3. Source indicator ("Screen" — on Linux Wayland, ScreenCast portal opens on record)
         let source_btn = gtk4::Button::new();
@@ -736,15 +804,30 @@ impl HudWindowWidget {
             "#f5f7fa",
             "video-display-symbolic",
         ));
-        let source_lbl = gtk4::Label::new(Some(&catalog.t_or("editor.rec.entireScreen", "Screen")));
+        let source_lbl = gtk4::Label::new(Some(
+            &catalog.t_or("launch.sourceSelector.defaultSourceName", "Screen"),
+        ));
         source_lbl.add_css_class("heading");
+        locale_reg.bind_label(
+            &source_lbl,
+            "launch.sourceSelector.defaultSourceName",
+            "Screen",
+        );
         source_inner.append(&source_lbl);
         source_btn.set_child(Some(&source_inner));
         let x11 = detect_session_kind() == DesktopSessionKind::X11;
         // On Linux, the HUD omits the inert Source button (Wayland uses the ScreenCast portal on record;
         // X11 captures the monitor containing the HUD without a pre-record picker).
         source_btn.set_visible(false);
-        source_btn.set_tooltip_text(Some("Record the screen containing this toolbar"));
+        source_btn.set_tooltip_text(Some(&catalog.t_or(
+            "launch.tooltips.changeSource",
+            "Choose another screen or window",
+        )));
+        locale_reg.bind_tooltip(
+            &source_btn,
+            "launch.tooltips.changeSource",
+            "Choose another screen or window",
+        );
 
         // 4. System audio toggle
         let sys_audio_btn = gtk4::ToggleButton::new();
@@ -764,7 +847,10 @@ impl HudWindowWidget {
             },
             "audio-volume-high-symbolic",
         )));
-        sys_audio_btn.set_tooltip_text(Some("System audio"));
+        sys_audio_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.systemAudio", "System audio"),
+        ));
+        locale_reg.bind_tooltip(&sys_audio_btn, "launch.tooltips.systemAudio", "System audio");
 
         // 5. Device Capsule: [Mic, Camera, Eye (visible when Cam On), Gear (Device Settings)]
         let capsule = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
@@ -787,7 +873,10 @@ impl HudWindowWidget {
             },
             "audio-input-microphone-symbolic",
         )));
-        mic_btn.set_tooltip_text(Some("Microphone"));
+        mic_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.microphone", "Microphone"),
+        ));
+        locale_reg.bind_tooltip(&mic_btn, "launch.tooltips.microphone", "Microphone");
 
         let camera_toggle_btn = gtk4::ToggleButton::new();
         camera_toggle_btn.add_css_class("openscreen-hud-btn");
@@ -797,7 +886,8 @@ impl HudWindowWidget {
             "#828c99",
             "camera-web-symbolic",
         )));
-        camera_toggle_btn.set_tooltip_text(Some("Camera"));
+        camera_toggle_btn.set_tooltip_text(Some(&catalog.t_or("launch.tooltips.camera", "Camera")));
+        locale_reg.bind_tooltip(&camera_toggle_btn, "launch.tooltips.camera", "Camera");
 
         let cam_eye_btn = gtk4::ToggleButton::new();
         cam_eye_btn.add_css_class("openscreen-hud-btn");
@@ -811,7 +901,14 @@ impl HudWindowWidget {
             crate::theme::BRAND_HEX,
             "view-reveal-symbolic",
         )));
-        cam_eye_btn.set_tooltip_text(Some("Show / hide floating camera preview"));
+        cam_eye_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.floatingCamera.show", "Show camera preview"),
+        ));
+        locale_reg.bind_tooltip(
+            &cam_eye_btn,
+            "launch.floatingCamera.show",
+            "Show camera preview",
+        );
 
         // Device Settings Popover (real mics + live VU meter + real V4L2 cams + live 16:9 preview + 3s countdown)
         let settings_btn = gtk4::MenuButton::new();
@@ -823,7 +920,14 @@ impl HudWindowWidget {
             "#828c99",
             "emblem-system-symbolic",
         )));
-        settings_btn.set_tooltip_text(Some("Device settings"));
+        settings_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.deviceSettings.title", "Device settings"),
+        ));
+        locale_reg.bind_tooltip(
+            &settings_btn,
+            "launch.deviceSettings.title",
+            "Device settings",
+        );
 
         let settings_popover = gtk4::Popover::new();
         settings_popover.add_css_class("openscreen-hud-popover");
@@ -875,9 +979,11 @@ impl HudWindowWidget {
         pop_title.add_css_class("title-4");
         pop_title.set_xalign(0.0);
         pop_title.set_hexpand(true);
+        locale_reg.bind_label(&pop_title, "launch.deviceSettings.title", "Device settings");
         let pop_close = gtk4::Button::new();
         pop_close.add_css_class("flat");
-        pop_close.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
+        pop_close.set_tooltip_text(Some(&catalog.t_or("launch.deviceSettings.close", "Close")));
+        locale_reg.bind_tooltip(&pop_close, "launch.deviceSettings.close", "Close");
         pop_close.set_child(Some(&lucide_image(
             VectorIcon::Close,
             15,
@@ -897,6 +1003,7 @@ impl HudWindowWidget {
         let mic_hdr = gtk4::Label::new(Some(&catalog.t_or("editor.rec.microphone", "Microphone")));
         mic_hdr.add_css_class("heading");
         mic_hdr.set_xalign(0.0);
+        locale_reg.bind_label(&mic_hdr, "editor.rec.microphone", "Microphone");
         pop_box.append(&mic_hdr);
 
         let mic_labels: Vec<String> = if real_mics.is_empty() {
@@ -910,17 +1017,22 @@ impl HudWindowWidget {
 
         // OS-level mute warning + quick Unmute button when the selected mic is muted in PipeWire/PulseAudio
         let hud_mic_muted_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let hud_mic_muted_lbl = gtk4::Label::new(Some(if is_fr_init {
-            "Coupé dans le système"
-        } else {
-            "Muted in system audio"
-        }));
+        let hud_mic_muted_lbl = gtk4::Label::new(Some(&catalog.t_or(
+            "launch.deviceSettings.mutedInSystem",
+            "Muted in system audio",
+        )));
         hud_mic_muted_lbl.add_css_class("openscreen-badge-warn");
         hud_mic_muted_lbl.set_hexpand(true);
         hud_mic_muted_lbl.set_xalign(0.0);
+        locale_reg.bind_label(
+            &hud_mic_muted_lbl,
+            "launch.deviceSettings.mutedInSystem",
+            "Muted in system audio",
+        );
         let hud_mic_unmute_btn =
-            gtk4::Button::with_label(if is_fr_init { "Réactiver" } else { "Unmute" });
+            gtk4::Button::with_label(&catalog.t_or("editor.contextMenu.unmute", "Unmute"));
         hud_mic_unmute_btn.add_css_class("openscreen-rec-picker-btn");
+        locale_reg.bind_button(&hud_mic_unmute_btn, "editor.contextMenu.unmute", "Unmute");
         hud_mic_muted_row.append(&hud_mic_muted_lbl);
         hud_mic_muted_row.append(&hud_mic_unmute_btn);
         hud_mic_muted_row.set_visible(real_mics.first().is_some_and(|m| m.muted));
@@ -980,6 +1092,11 @@ impl HudWindowWidget {
         vu_hint.add_css_class("caption");
         vu_hint.add_css_class("openscreen-muted");
         vu_hint.set_xalign(0.0);
+        locale_reg.bind_label(
+            &vu_hint,
+            "launch.deviceSettings.micHint",
+            "Live microphone input level",
+        );
         pop_box.append(&vu_row);
         pop_box.append(&vu_hint);
 
@@ -987,6 +1104,7 @@ impl HudWindowWidget {
         let cam_hdr = gtk4::Label::new(Some(&catalog.t_or("editor.rec.camera", "Camera")));
         cam_hdr.add_css_class("heading");
         cam_hdr.set_xalign(0.0);
+        locale_reg.bind_label(&cam_hdr, "editor.rec.camera", "Camera");
         pop_box.append(&cam_hdr);
 
         let cam_labels: Vec<String> = if real_cams.is_empty() {
@@ -1019,10 +1137,11 @@ impl HudWindowWidget {
         // Camera quality selector (`hud.dev.cam_quality`: 1080p / 1440p / 4K)
         let cam_q_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let cam_q_lbl = gtk4::Label::new(Some(
-            &catalog.t_or("launch.deviceSettings.cameraQuality", "Camera quality"),
+            &catalog.t_or("launch.webcam.quality", "Camera quality"),
         ));
         cam_q_lbl.set_hexpand(true);
         cam_q_lbl.set_xalign(0.0);
+        locale_reg.bind_label(&cam_q_lbl, "launch.webcam.quality", "Camera quality");
         let cam_quality_dropdown = gtk4::DropDown::from_strings(&["1080p", "1440p", "4K"]);
         cam_quality_dropdown.set_selected(camera_quality_to_index(&initial_cam_quality));
         cam_quality_dropdown.set_sensitive(!real_cams.is_empty());
@@ -1064,6 +1183,14 @@ impl HudWindowWidget {
         )));
         countdown_lbl.set_hexpand(true);
         countdown_lbl.set_xalign(0.0);
+        {
+            let cd_w = countdown_lbl.downgrade();
+            locale_reg.bind_custom(move |cat| {
+                if let Some(l) = cd_w.upgrade() {
+                    l.set_text(&format!("{} · 3 s", cat.t_or("editor.rec.countdown", "Countdown")));
+                }
+            });
+        }
         let countdown_switch = gtk4::Switch::new();
         countdown_switch.set_active(initial_countdown);
         {
@@ -1090,6 +1217,7 @@ impl HudWindowWidget {
         az_lbl.set_hexpand(true);
         az_lbl.set_wrap(true);
         az_lbl.set_xalign(0.0);
+        locale_reg.bind_label(&az_lbl, "editor.rec.autoZoom", "Auto-zoom after recording");
         let az_switch = gtk4::Switch::new();
         az_switch.set_active(true);
         {
@@ -1105,16 +1233,17 @@ impl HudWindowWidget {
         // Opt-in Keystroke Overlay toggle (`hud.dev.keystrokes_toggle`, PR #1633 — default OFF)
         let ks_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let ks_lbl = gtk4::Label::new(Some(&catalog.t_or(
-            "editor.rec.keystrokeOverlay",
-            if is_fr_init {
-                "Afficher les touches"
-            } else {
-                "Show keystrokes"
-            },
+            "editor.inspector.keystrokes.show",
+            "Show keystrokes",
         )));
         ks_lbl.set_hexpand(true);
         ks_lbl.set_wrap(true);
         ks_lbl.set_xalign(0.0);
+        locale_reg.bind_label(
+            &ks_lbl,
+            "editor.inspector.keystrokes.show",
+            "Show keystrokes",
+        );
         let keystrokes_switch = gtk4::Switch::new();
         keystrokes_switch.set_widget_name("hud.dev.keystrokes_toggle");
         keystrokes_switch.set_active(initial_keystrokes);
@@ -1141,6 +1270,11 @@ impl HudWindowWidget {
         aec_lbl.set_hexpand(true);
         aec_lbl.set_wrap(true);
         aec_lbl.set_xalign(0.0);
+        locale_reg.bind_label(
+            &aec_lbl,
+            "settings.audio.echoCancellation",
+            "Speaker echo cancellation",
+        );
         let aec_switch = gtk4::Switch::new();
         aec_switch.set_widget_name("hud.device.echo_cancellation");
         aec_switch.set_active(persisted.recording_prefs.echo_cancellation);
@@ -1164,13 +1298,33 @@ impl HudWindowWidget {
             .clone()
             .unwrap_or_else(|| default_recordings_dir(&opts.config_dir));
         let rec_dir_lbl = gtk4::Label::new(Some(&format!(
-            "Recordings: {}",
+            "{}: {}",
+            catalog.t_or("editor.rec.recordingsFolder", "Recordings"),
             initial_effective_rec_dir.display()
         )));
         rec_dir_lbl.add_css_class("caption");
         rec_dir_lbl.add_css_class("openscreen-muted");
         rec_dir_lbl.set_xalign(0.0);
         rec_dir_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+        {
+            let rw = rec_dir_lbl.downgrade();
+            let rt_r = Rc::clone(&runtime);
+            let cfg_r = opts.config_dir.clone();
+            locale_reg.bind_custom(move |cat| {
+                if let Some(l) = rw.upgrade() {
+                    let dir = rt_r
+                        .borrow()
+                        .recordings_dir
+                        .clone()
+                        .unwrap_or_else(|| default_recordings_dir(&cfg_r));
+                    l.set_text(&format!(
+                        "{}: {}",
+                        cat.t_or("editor.rec.recordingsFolder", "Recordings"),
+                        dir.display()
+                    ));
+                }
+            });
+        }
         pop_box.append(&rec_dir_lbl);
 
         // Check for Updates button (`hud.dev.check_updates_btn`: hidden on managed channels & while recording)
@@ -1185,9 +1339,15 @@ impl HudWindowWidget {
             "#8b95a3",
             "software-update-available-symbolic",
         ));
-        upd_inner.append(&gtk4::Label::new(Some(
+        let check_updates_lbl = gtk4::Label::new(Some(
             &catalog.t_or("common.actions.checkForUpdates", "Check for Updates"),
-        )));
+        ));
+        locale_reg.bind_label(
+            &check_updates_lbl,
+            "common.actions.checkForUpdates",
+            "Check for Updates",
+        );
+        upd_inner.append(&check_updates_lbl);
         check_updates_btn.set_child(Some(&upd_inner));
         let show_update_check = !hud_install_channel.platform_owns_updates();
         check_updates_sep.set_visible(show_update_check);
@@ -1221,9 +1381,8 @@ impl HudWindowWidget {
         // Tracks a single `popover_poll_source` so reopening never leaks duplicate 50 ms timers.
         let on_device_settings_opened: Rc<dyn Fn()> = {
             let rt_ref = Rc::clone(&runtime);
+            let cat_ref = Rc::clone(&hud_catalog);
             let vu_ref = mic_vu_area.clone();
-            let mic_hint = vu_hint.text();
-            let no_signal = if is_fr_init { "Aucun signal" } else { "No signal" };
             let cam_area_ref = popover_cam_area.clone();
             let pop_scroll_ref = pop_scroll.clone();
             let vu_hint_ref = vu_hint.clone();
@@ -1247,9 +1406,9 @@ impl HudWindowWidget {
                     }
                 }
                 let rt_poll = Rc::clone(&rt_ref);
+                let cat_poll = Rc::clone(&cat_ref);
                 let vu_poll = vu_ref.clone();
                 let hint = vu_hint_ref.clone();
-                let active_text = mic_hint.clone();
                 let cam_poll = cam_area_ref.clone();
                 let src_id = glib::timeout_add_local(Duration::from_millis(50), move || {
                     {
@@ -1263,13 +1422,17 @@ impl HudWindowWidget {
                             .as_ref()
                             .map(LiveMicLevelMeter::current_level)
                             .unwrap_or(0.0);
+                        let cat = cat_poll.borrow();
                         let label = if mic_segments(st.mic_level) == 0 {
-                            no_signal
+                            cat.t_or("launch.deviceSettings.noSignal", "No signal")
                         } else {
-                            active_text.as_str()
+                            cat.t_or(
+                                "launch.deviceSettings.micHint",
+                                "Live microphone input level",
+                            )
                         };
                         if hint.text().as_str() != label {
-                            hint.set_text(label);
+                            hint.set_text(&label);
                         }
                     }
                     vu_poll.queue_draw();
@@ -1284,11 +1447,10 @@ impl HudWindowWidget {
             let rt_ref = Rc::clone(&runtime);
             let vu_ref = mic_vu_area.clone();
             Rc::new(move || {
-                {
-                    let mut st = rt_ref.borrow_mut();
-                    release_device_settings_streams(&mut st);
-                }
-                vu_ref.queue_draw();
+                let vu = vu_ref.clone();
+                release_device_settings_streams_safe(&rt_ref, move || {
+                    vu.queue_draw();
+                });
             })
         };
 
@@ -1385,9 +1547,27 @@ impl HudWindowWidget {
             "#08090d",
             "input-mouse-symbolic",
         )));
-        cursor_btn.set_tooltip_text(Some(
+        cursor_btn.set_tooltip_text(Some(&catalog.t_or(
+            "launch.cursor.editableTip",
             "Editable cursor (hide OS cursor & record cursor sidecar)",
-        ));
+        )));
+        {
+            let cb = cursor_btn.downgrade();
+            let rt_c = Rc::clone(&runtime);
+            locale_reg.bind_custom(move |cat| {
+                if let Some(b) = cb.upgrade() {
+                    let tip = if rt_c.borrow().editable_cursor {
+                        cat.t_or(
+                            "launch.cursor.editableTip",
+                            "Editable cursor (hide OS cursor & record cursor sidecar)",
+                        )
+                    } else {
+                        cat.t_or("launch.cursor.systemTip", "System cursor")
+                    };
+                    b.set_tooltip_text(Some(&tip));
+                }
+            });
+        }
 
         // 7. Record / Stop + Live Timer Pill (exact 36x36 circle when idle)
         let record_btn = gtk4::Button::new();
@@ -1409,7 +1589,21 @@ impl HudWindowWidget {
         rec_inner.append(&rec_icon_box);
         rec_inner.append(&record_label);
         record_btn.set_child(Some(&rec_inner));
-        record_btn.set_tooltip_text(Some(&catalog.t("launch.record")));
+        record_btn.set_tooltip_text(Some(&catalog.t_or("launch.recording.start", "Start recording")));
+        {
+            let rb = record_btn.downgrade();
+            let pol_r = Rc::clone(&policy);
+            locale_reg.bind_custom(move |cat| {
+                if let Some(b) = rb.upgrade() {
+                    let tip = if pol_r.borrow().recording {
+                        cat.t_or("launch.recording.stop", "Stop recording")
+                    } else {
+                        cat.t_or("launch.recording.start", "Start recording")
+                    };
+                    b.set_tooltip_text(Some(&tip));
+                }
+            });
+        }
 
         // 8. Active Recording Controls: Pause/Resume, Add Marker (`hud.marker_btn`), Restart, Cancel
         let pause_btn = gtk4::Button::new();
@@ -1420,20 +1614,24 @@ impl HudWindowWidget {
             "#f5f7fa",
             "media-playback-pause-symbolic",
         )));
-        pause_btn.set_tooltip_text(Some("Pause / Resume recording"));
+        pause_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.pauseRecording", "Pause recording"),
+        ));
+        locale_reg.bind_tooltip(&pause_btn, "launch.tooltips.pauseRecording", "Pause recording");
         pause_btn.set_visible(false);
 
         let marker_btn = gtk4::Button::new();
         marker_btn.set_widget_name("hud.marker_btn");
         marker_btn.add_css_class("openscreen-hud-btn");
         marker_btn.set_tooltip_text(Some(&catalog.t_or(
-            "launch.tooltips.addTimelineMarker",
-            if is_fr_init {
-                "Ajouter un repère sur la timeline"
-            } else {
-                "Add timeline marker"
-            },
+            "shortcuts.actions.addMarker",
+            "Add timeline marker",
         )));
+        locale_reg.bind_tooltip(
+            &marker_btn,
+            "shortcuts.actions.addMarker",
+            "Add timeline marker",
+        );
         let marker_overlay = gtk4::Overlay::new();
         marker_overlay.set_child(Some(&lucide_image(
             VectorIcon::Bookmark,
@@ -1458,7 +1656,14 @@ impl HudWindowWidget {
             "#f5f7fa",
             "view-refresh-symbolic",
         )));
-        restart_btn.set_tooltip_text(Some("Restart take"));
+        restart_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.restartRecording", "Restart recording"),
+        ));
+        locale_reg.bind_tooltip(
+            &restart_btn,
+            "launch.tooltips.restartRecording",
+            "Restart recording",
+        );
         restart_btn.set_visible(false);
 
         let cancel_btn = gtk4::Button::new();
@@ -1470,7 +1675,14 @@ impl HudWindowWidget {
             "#f87171",
             "edit-delete-symbolic",
         )));
-        cancel_btn.set_tooltip_text(Some("Cancel & discard recording"));
+        cancel_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.cancelRecording", "Cancel recording"),
+        ));
+        locale_reg.bind_tooltip(
+            &cancel_btn,
+            "launch.tooltips.cancelRecording",
+            "Cancel recording",
+        );
         cancel_btn.set_visible(false);
 
         // 9. Open Studio clapper
@@ -1482,7 +1694,10 @@ impl HudWindowWidget {
             "#828c99",
             "applications-multimedia-symbolic",
         )));
-        studio_btn.set_tooltip_text(Some(&catalog.t("launch.openStudio")));
+        studio_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.openStudio", "Open Studio"),
+        ));
+        locale_reg.bind_tooltip(&studio_btn, "launch.tooltips.openStudio", "Open Studio");
 
         // 10. Floating Persistent Notes & Teleprompter Window (`notes.txt`)
         let notes_path = opts.config_dir.join("notes.txt");
@@ -1929,7 +2144,10 @@ impl HudWindowWidget {
             "#828c99",
             "document-edit-symbolic",
         )));
-        notes_btn.set_tooltip_text(Some("Speaker notes"));
+        notes_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.openNotes", "Speaker notes"),
+        ));
+        locale_reg.bind_tooltip(&notes_btn, "launch.tooltips.openNotes", "Speaker notes");
         {
             let nw = notes_win.clone();
             notes_btn.connect_clicked(move |_| {
@@ -1955,7 +2173,8 @@ impl HudWindowWidget {
         let lang_code_lbl = gtk4::Label::new(Some(locale_short_code(&catalog.locale)));
         lang_inner.append(&lang_code_lbl);
         lang_btn.set_child(Some(&lang_inner));
-        lang_btn.set_tooltip_text(Some("Language"));
+        lang_btn.set_tooltip_text(Some(&catalog.t_or("launch.language", "Language")));
+        locale_reg.bind_tooltip(&lang_btn, "launch.language", "Language");
 
         let lang_popover = gtk4::Popover::new();
         lang_popover.add_css_class("openscreen-hud-popover");
@@ -2004,6 +2223,8 @@ impl HudWindowWidget {
             let lbl_ref = lang_code_lbl.clone();
             let loc_cb = Rc::clone(&opts.on_locale_changed);
             let rt_lang = Rc::clone(&runtime);
+            let cat_lang = Rc::clone(&hud_catalog);
+            let reg_lang = Rc::clone(&locale_reg);
             let checks_ref = Rc::clone(&lang_checks);
             item.connect_clicked(move |_| {
                 lbl_ref.set_text(locale_short_code(code));
@@ -2019,6 +2240,8 @@ impl HudWindowWidget {
                 }
                 let next_cat = LocaleCatalog::load_default(code);
                 apply_gtk_locale_direction(&next_cat);
+                *cat_lang.borrow_mut() = next_cat.clone();
+                reg_lang.apply(&next_cat);
                 loc_cb(code.to_string());
                 pop_ref.popdown();
             });
@@ -2036,7 +2259,10 @@ impl HudWindowWidget {
             "#828c99",
             "window-minimize-symbolic",
         )));
-        hide_btn.set_tooltip_text(Some(&catalog.t("launch.hideBar")));
+        hide_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.hideHUD", "Hide recording bar"),
+        ));
+        locale_reg.bind_tooltip(&hide_btn, "launch.tooltips.hideHUD", "Hide recording bar");
 
         let quit_btn = gtk4::Button::new();
         quit_btn.add_css_class("openscreen-hud-btn");
@@ -2047,7 +2273,10 @@ impl HudWindowWidget {
             "#828c99",
             "window-close-symbolic",
         )));
-        quit_btn.set_tooltip_text(Some("Quit OpenScreen"));
+        quit_btn.set_tooltip_text(Some(
+            &catalog.t_or("launch.tooltips.closeApp", "Quit OpenScreen"),
+        ));
+        locale_reg.bind_tooltip(&quit_btn, "launch.tooltips.closeApp", "Quit OpenScreen");
 
         // Floating Camera Preview Window (Wayland-safe 1x1 shrink + hover controls + drag move!)
         let camera_preview = gtk4::DrawingArea::new();
@@ -2219,24 +2448,28 @@ impl HudWindowWidget {
             .application(app)
             .title(countdown_title)
             .decorated(false)
-            .resizable(false)
+            // Keep resizable so GTK does not emit fixed min/max xdg_toplevel bounds (240x256)
+            // that clamp fullscreen surfaces to a top-left box on GNOME Wayland (Mutter).
+            .resizable(true)
             .default_width(cd_geom.panel_w)
             .default_height(cd_geom.panel_h)
             .build();
         countdown_win.add_css_class("openscreen-hud-window");
+        countdown_win.add_css_class("openscreen-countdown-window");
         let countdown_ring_area = gtk4::DrawingArea::new();
         countdown_ring_area.set_hexpand(true);
         countdown_ring_area.set_vexpand(true);
-        countdown_ring_area.set_content_width(cd_geom.panel_w);
-        countdown_ring_area.set_content_height(cd_geom.panel_h);
         {
             let rt_ref = Rc::clone(&runtime);
-            let esc_hint = catalog.t_or("launch.countdownEscHint", "Esc to cancel");
+            let cat_ref = Rc::clone(&hud_catalog);
             countdown_ring_area.set_draw_func(move |_area, cr, w, h| {
                 let (phase, progress) = {
                     let st = rt_ref.borrow();
                     (st.countdown_sm.phase, st.countdown_progress)
                 };
+                let esc_hint = cat_ref
+                    .borrow()
+                    .t_or("timeline.volume.help.cancel", "Esc to cancel");
                 draw_countdown_overlay(cr, w as f64, h as f64, phase, progress, &esc_hint);
             });
         }
@@ -2448,6 +2681,7 @@ impl HudWindowWidget {
             ];
             let orient_btn_ref = orient_btn.clone();
             let panel_win_ref = settings_panel_win.clone();
+            let cat_orient = Rc::clone(&hud_catalog);
             orient_btn.connect_clicked(move |_| {
                 let vert = {
                     let mut st = rt_ref.borrow_mut();
@@ -2455,6 +2689,15 @@ impl HudWindowWidget {
                     st.vertical
                 };
                 orient_btn_ref.set_child(Some(&hud_orientation_image(vert, 16, "#828c99")));
+                {
+                    let cat = cat_orient.borrow();
+                    let tip = if vert {
+                        cat.t_or("launch.tooltips.useHorizontalTray", "Switch to horizontal bar")
+                    } else {
+                        cat.t_or("launch.tooltips.useVerticalTray", "Switch to vertical bar")
+                    };
+                    orient_btn_ref.set_tooltip_text(Some(&tip));
+                }
                 let orient = if vert {
                     gtk4::Orientation::Vertical
                 } else {
@@ -2573,9 +2816,22 @@ impl HudWindowWidget {
         }
         {
             let rt_ref = Rc::clone(&runtime);
+            let cat_cur = Rc::clone(&hud_catalog);
             cursor_btn.connect_toggled(move |btn| {
                 let on = btn.is_active();
                 rt_ref.borrow_mut().editable_cursor = on;
+                {
+                    let cat = cat_cur.borrow();
+                    let tip = if on {
+                        cat.t_or(
+                            "launch.cursor.editableTip",
+                            "Editable cursor (hide OS cursor & record cursor sidecar)",
+                        )
+                    } else {
+                        cat.t_or("launch.cursor.systemTip", "System cursor")
+                    };
+                    btn.set_tooltip_text(Some(&tip));
+                }
                 if on {
                     btn.remove_css_class("openscreen-hud-btn");
                     btn.add_css_class("openscreen-hud-cursor-active");
@@ -2718,6 +2974,7 @@ impl HudWindowWidget {
             let marker_ref = marker_btn.clone();
             let marker_badge_ref = marker_badge_label.clone();
             let rt_vis = Rc::clone(&runtime);
+            let cat_vis = Rc::clone(&hud_catalog);
             let restart_ref = restart_btn.clone();
             let cancel_ref = cancel_btn.clone();
             let studio_ref = studio_btn.clone();
@@ -2756,7 +3013,11 @@ impl HudWindowWidget {
                 rec_btn_ref.remove_css_class("openscreen-record-btn");
                 rec_btn_ref.remove_css_class("openscreen-record-btn-recording");
                 rec_btn_ref.remove_css_class("openscreen-record-btn-paused");
+                let cat = cat_vis.borrow();
                 if recording {
+                    rec_btn_ref.set_tooltip_text(Some(
+                        &cat.t_or("launch.recording.stop", "Stop recording"),
+                    ));
                     if paused {
                         rec_btn_ref.add_css_class("openscreen-record-btn-paused");
                         rec_icon_ref.append(&lucide_image(
@@ -2765,7 +3026,9 @@ impl HudWindowWidget {
                             "#fbbf24",
                             "media-record-symbolic",
                         ));
-                        pause_ref.set_tooltip_text(Some("Resume recording"));
+                        pause_ref.set_tooltip_text(Some(
+                            &cat.t_or("launch.tooltips.resumeRecording", "Resume recording"),
+                        ));
                         pause_ref.set_child(Some(&lucide_image(
                             VectorIcon::Play,
                             16,
@@ -2780,7 +3043,9 @@ impl HudWindowWidget {
                             "#ef4444",
                             "media-record-symbolic",
                         ));
-                        pause_ref.set_tooltip_text(Some("Pause recording"));
+                        pause_ref.set_tooltip_text(Some(
+                            &cat.t_or("launch.tooltips.pauseRecording", "Pause recording"),
+                        ));
                         pause_ref.set_child(Some(&lucide_image(
                             VectorIcon::Pause,
                             16,
@@ -2790,6 +3055,9 @@ impl HudWindowWidget {
                     }
                 } else {
                     rec_btn_ref.add_css_class("openscreen-record-btn");
+                    rec_btn_ref.set_tooltip_text(Some(
+                        &cat.t_or("launch.recording.start", "Start recording"),
+                    ));
                     rec_icon_ref.append(&lucide_image(
                         VectorIcon::RecordDot,
                         14,
@@ -2797,7 +3065,9 @@ impl HudWindowWidget {
                         "media-record-symbolic",
                     ));
                     rec_lbl_ref.set_text("");
-                    pause_ref.set_tooltip_text(Some("Pause / Resume recording"));
+                    pause_ref.set_tooltip_text(Some(
+                        &cat.t_or("launch.tooltips.pauseRecording", "Pause recording"),
+                    ));
                 }
             })
         };
@@ -3182,19 +3452,29 @@ impl HudWindowWidget {
                                 }
                                 clear_wait_until = None;
                                 hud_hidden_for_start = true;
+                                // Drop `rt_poll` BEFORE hiding the HUD so synchronous `window.connect_hide`
+                                // -> `on_device_settings_closed` never re-enters `runtime.borrow_mut()`.
+                                drop(st_guard);
                                 cd_w.unfullscreen();
+                                cd_w.unmaximize();
                                 cd_w.set_visible(false);
-                                let mut p = pol_poll.borrow_mut();
-                                if p.hide_bar() == HudWindowCommand::Hide {
+                                let (should_hide_bar, delay) = {
+                                    let mut p = pol_poll.borrow_mut();
+                                    (
+                                        p.hide_bar() == HudWindowCommand::Hide,
+                                        capture_delay(p.session),
+                                    )
+                                };
+                                if should_hide_bar {
                                     if let Some(w) = hud_ref.upgrade() {
                                         w.set_visible(false);
                                     }
                                 }
-                                let delay = capture_delay(p.session);
                                 if !delay.is_zero() {
                                     start_after = Some(Instant::now() + delay);
                                     return glib::ControlFlow::Continue;
                                 }
+                                st_guard = rt_poll.borrow_mut();
                             }
                             if let Some(deadline) = start_after {
                                 if Instant::now() < deadline {
@@ -3205,10 +3485,14 @@ impl HudWindowWidget {
 
                             if use_cd && !overlay_started {
                                 overlay_started = true;
-                                let _ = st.countdown_sm.begin(3);
-                                st.countdown_progress = 1.0;
-                                st.marquee_started_at = None;
+                                {
+                                    let st = &mut *st_guard;
+                                    let _ = st.countdown_sm.begin(3);
+                                    st.countdown_progress = 1.0;
+                                    st.marquee_started_at = None;
+                                }
                                 countdown_sec_started = Some(Instant::now());
+                                drop(st_guard);
                                 cd_l.set_text("3");
                                 cd_l.set_visible(true);
                                 if hyprland_active {
@@ -3228,6 +3512,7 @@ impl HudWindowWidget {
                             }
 
                             if use_cd {
+                                let st = &mut *st_guard;
                                 match st.countdown_sm.phase {
                                     CountdownOverlayPhase::Counting { run_id, .. } => {
                                         let elapsed_ms = countdown_sec_started
@@ -3254,6 +3539,7 @@ impl HudWindowWidget {
                                             st.countdown_progress =
                                                 (1.0 - elapsed_ms / 1000.0).clamp(0.0, 1.0);
                                         }
+                                        drop(st_guard);
                                         cd_r.queue_draw();
                                         return glib::ControlFlow::Continue;
                                     }
@@ -3264,6 +3550,7 @@ impl HudWindowWidget {
                                             .unwrap_or(0);
                                         let finished =
                                             st.countdown_sm.tick_marquee(run_id, marquee_ms);
+                                        drop(st_guard);
                                         cd_r.queue_draw();
                                         if finished {
                                             // Atomic surface clear frame before unmapping & arming capture (#1632)
@@ -3277,22 +3564,31 @@ impl HudWindowWidget {
                                     CountdownOverlayPhase::Hidden => {}
                                 }
                             } else if !hud_hidden_for_start {
-                                // Countdown disabled: hide HUD & honor Wayland fade delay before capture arms
+                                // Countdown disabled: drop `runtime` BEFORE hiding HUD so
+                                // `window.connect_hide` never re-enters `runtime.borrow_mut()`.
                                 hud_hidden_for_start = true;
+                                drop(st_guard);
                                 cd_w.set_visible(false);
-                                let mut p = pol_poll.borrow_mut();
-                                if p.hide_bar() == HudWindowCommand::Hide {
+                                let (should_hide_bar, delay) = {
+                                    let mut p = pol_poll.borrow_mut();
+                                    (
+                                        p.hide_bar() == HudWindowCommand::Hide,
+                                        capture_delay(p.session),
+                                    )
+                                };
+                                if should_hide_bar {
                                     if let Some(w) = hud_ref.upgrade() {
                                         w.set_visible(false);
                                     }
                                 }
-                                let delay = capture_delay(p.session);
                                 if !delay.is_zero() {
                                     start_after = Some(Instant::now() + delay);
                                     return glib::ControlFlow::Continue;
                                 }
+                                st_guard = rt_poll.borrow_mut();
                             }
 
+                            let st = &mut *st_guard;
                             st.countdown_active = false;
                             st.marquee_started_at = None;
                             if let Some(cap) = st.capture.as_mut() {
@@ -3664,13 +3960,14 @@ impl HudWindowWidget {
                 pill_ref.hide();
                 sync_badge();
                 hide_countdown_overlay_atomically(&cd_w, &cd_l, &cd_r);
-                {
+                let should_show_bar = {
                     let mut p = pol_ref.borrow_mut();
                     p.recording = false;
-                    if p.show_bar() == HudWindowCommand::ShowAndPresent {
-                        win_ref.set_visible(true);
-                        win_ref.present();
-                    }
+                    p.show_bar() == HudWindowCommand::ShowAndPresent
+                };
+                if should_show_bar {
+                    win_ref.set_visible(true);
+                    win_ref.present();
                 }
                 vis_fn(false, false);
                 toggle_cb(false);
@@ -3763,6 +4060,7 @@ impl HudWindowWidget {
                 cam_w.close();
                 notes_w.close();
                 cd_w.unfullscreen();
+                cd_w.unmaximize();
                 cd_w.close();
                 win_ref.close();
             })
@@ -4108,11 +4406,34 @@ impl HudWindowWidget {
             toggle_pause_fn,
             add_marker_fn,
             runtime,
+            hud_catalog,
+            locale_reg,
+            lang_code_lbl,
+            lang_checks,
             quit_guard,
             close_hud_fn: close_hud,
             guard_quit_fn,
             on_quit_cb: opts.on_quit,
         }
+    }
+
+    /// Apply a live locale update to the floating HUD (bar tooltips, Device Settings labels,
+    /// language indicator, and countdown overlay hint) without rebuilding the window.
+    pub fn apply_locale(&self, catalog: &LocaleCatalog) {
+        self.runtime.borrow_mut().locale = catalog.locale.clone();
+        *self.hud_catalog.borrow_mut() = catalog.clone();
+        self.lang_code_lbl
+            .set_text(locale_short_code(&catalog.locale));
+        for &(c, ref chk, ref btn) in self.lang_checks.iter() {
+            if c == catalog.locale {
+                chk.set_text("✓");
+                btn.add_css_class("openscreen-hud-btn-active");
+            } else {
+                chk.set_text("");
+                btn.remove_css_class("openscreen-hud-btn-active");
+            }
+        }
+        self.locale_reg.apply(catalog);
     }
 
     /// True while a screen recording is actively capturing frames (#1785).
@@ -4224,8 +4545,12 @@ impl HudWindowWidget {
             .recordings_dir
             .clone()
             .unwrap_or_else(|| default_recordings_dir(&self.config_dir));
+        let rec_dir_prefix = self
+            .hud_catalog
+            .borrow()
+            .t_or("editor.rec.recordingsFolder", "Recordings");
         self.rec_dir_label
-            .set_text(&format!("Recordings: {}", effective_dir.display()));
+            .set_text(&format!("{rec_dir_prefix}: {}", effective_dir.display()));
 
         self.sys_audio_btn.set_active(options.system_audio);
         self.mic_btn.set_active(options.microphone);
@@ -4451,7 +4776,34 @@ fn hide_countdown_overlay_atomically(
     cd_label.set_visible(false);
     cd_ring.queue_draw();
     cd_win.unfullscreen();
+    cd_win.unmaximize();
     cd_win.set_visible(false);
+}
+
+fn is_gnome_desktop_env(
+    xdg_current_desktop: Option<&str>,
+    desktop_session: Option<&str>,
+) -> bool {
+    xdg_current_desktop
+        .into_iter()
+        .chain(desktop_session)
+        .any(|v| v.to_ascii_uppercase().contains("GNOME"))
+}
+
+/// On GNOME Wayland (Mutter), `xdg_toplevel.set_fullscreen` engages Mutter's opaque black
+/// fullscreen backdrop/direct-scanout curtain even for ARGB8888 surfaces (Mutter #2520).
+/// Using an undecorated maximized window covers the entire display work area while preserving
+/// true per-pixel alpha transparency over the desktop and underlying windows.
+/// Hyprland, KDE, and other Wayland compositors keep `fullscreen_on_monitor`.
+fn prefers_maximized_transparent_countdown(
+    is_x11_display: bool,
+    hyprland_active: bool,
+    xdg_current_desktop: Option<&str>,
+    desktop_session: Option<&str>,
+) -> bool {
+    !is_x11_display
+        && !hyprland_active
+        && is_gnome_desktop_env(xdg_current_desktop, desktop_session)
 }
 
 fn show_countdown_overlay_on_target_display(
@@ -4478,6 +4830,14 @@ fn show_countdown_overlay_on_target_display(
     let is_x11_display = display
         .as_ref()
         .is_some_and(|d| d.type_().name().starts_with("GdkX11"));
+    let xdg_desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let desktop_session = std::env::var("DESKTOP_SESSION").ok();
+    let use_gnome_maximized = prefers_maximized_transparent_countdown(
+        is_x11_display,
+        crate::hyprland::runs_under_hyprland(),
+        xdg_desktop.as_deref(),
+        desktop_session.as_deref(),
+    );
 
     if let Some(mon) = target_monitor {
         let g = mon.geometry();
@@ -4497,11 +4857,24 @@ fn show_countdown_overlay_on_target_display(
                     let _ = move_and_resize_x11_window(&cw, gx, gy, gw, gh);
                 }
             });
-        } else {
+        } else if use_gnome_maximized {
+            cd_win.unfullscreen();
+            cd_win.set_default_size(g.width().max(240), g.height().max(256));
+            cd_win.maximize();
             cd_win.present();
+        } else {
+            cd_win.unmaximize();
+            cd_win.set_default_size(g.width().max(240), g.height().max(256));
             cd_win.fullscreen_on_monitor(&mon);
+            cd_win.present();
         }
+    } else if use_gnome_maximized {
+        cd_win.unfullscreen();
+        cd_win.maximize();
+        cd_win.present();
     } else {
+        cd_win.unmaximize();
+        cd_win.fullscreen();
         cd_win.present();
     }
 }
@@ -5306,5 +5679,138 @@ mod tests {
             remaining_alpha, 0,
             "Hidden phase must clear Cairo surface to 0 alpha before capture arms"
         );
+    }
+
+    #[test]
+    fn release_device_settings_streams_safe_defers_when_runtime_already_borrowed() {
+        let rt = Rc::new(RefCell::new(HudRuntimeState {
+            vertical: false,
+            is_dragging: false,
+            system_audio: false,
+            mic_enabled: false,
+            selected_mic: None,
+            selected_camera: None,
+            camera_quality: "1080p".to_string(),
+            camera_preview_visible: false,
+            camera_bubble_size_idx: DEFAULT_CAMERA_BUBBLE_SIZE_IDX,
+            editable_cursor: true,
+            countdown_enabled: true,
+            auto_zoom: true,
+            keystroke_overlay_enabled: false,
+            echo_cancellation: false,
+            add_to_current_project: false,
+            recordings_dir: None,
+            locale: "en".to_string(),
+            capture: None,
+            start_guard: RecordingStartGuard::default(),
+            countdown_active: true,
+            countdown_progress: 1.0,
+            countdown_sm: CountdownOverlayStateMachine::default(),
+            marquee_started_at: None,
+            marker_session: RecordingMarkerSession::new(),
+            saving_recording: false,
+            pause_in_flight: false,
+            keystroke_session: RecordingKeystrokeSession::new(),
+            keystroke_monitor: None,
+            popover_open: true,
+            popover_poll_source: None,
+            mic_meter: None,
+            mic_level: 0.75,
+            cam_stream: None,
+        }));
+
+        type DeferredTask = Box<dyn FnOnce()>;
+        let released = Rc::new(Cell::new(0usize));
+        let deferred: Rc<RefCell<Vec<DeferredTask>>> = Rc::new(RefCell::new(Vec::new()));
+        // Simulate `window.connect_hide` firing synchronously while `runtime` is already mutably borrowed.
+        {
+            let _outer_guard = rt.borrow_mut();
+            let rel_cb = Rc::clone(&released);
+            let q = Rc::clone(&deferred);
+            release_device_settings_streams_with_scheduler(
+                &rt,
+                move |task| q.borrow_mut().push(task),
+                move || {
+                    rel_cb.set(rel_cb.get() + 1);
+                },
+            );
+            assert_eq!(
+                released.get(),
+                0,
+                "deferred cleanup must wait until outer mutable borrow is dropped"
+            );
+            assert_eq!(
+                deferred.borrow().len(),
+                1,
+                "re-entrant hide must schedule exactly one deferred idle cleanup"
+            );
+        }
+
+        // Run deferred idle task once outer borrow is dropped: popover/mic state must be cleared.
+        for task in deferred.borrow_mut().drain(..) {
+            task();
+        }
+        assert_eq!(released.get(), 1);
+        assert!(!rt.borrow().popover_open);
+        assert!((rt.borrow().mic_level - 0.0).abs() < 1e-6);
+
+        // Direct non-reentrant call must release synchronously without deferring.
+        rt.borrow_mut().popover_open = true;
+        rt.borrow_mut().mic_level = 0.5;
+        let rel_cb = Rc::clone(&released);
+        let q = Rc::clone(&deferred);
+        release_device_settings_streams_with_scheduler(
+            &rt,
+            move |task| q.borrow_mut().push(task),
+            move || {
+                rel_cb.set(rel_cb.get() + 1);
+            },
+        );
+        assert_eq!(released.get(), 2);
+        assert!(deferred.borrow().is_empty());
+        assert!(!rt.borrow().popover_open);
+        assert!((rt.borrow().mic_level - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gnome_wayland_uses_maximized_transparent_countdown_while_hyprland_and_kde_keep_fullscreen() {
+        assert!(prefers_maximized_transparent_countdown(
+            false,
+            false,
+            Some("ubuntu:GNOME"),
+            Some("ubuntu"),
+        ));
+        assert!(prefers_maximized_transparent_countdown(
+            false,
+            false,
+            Some("GNOME"),
+            None,
+        ));
+        // Hyprland keeps fullscreen_on_monitor + COUNTDOWN_RULE.
+        assert!(!prefers_maximized_transparent_countdown(
+            false,
+            true,
+            Some("Hyprland"),
+            None,
+        ));
+        assert!(!prefers_maximized_transparent_countdown(
+            false,
+            true,
+            Some("GNOME"),
+            None,
+        ));
+        // KDE / Sway keep fullscreen_on_monitor; X11 uses X11 monitor positioning.
+        assert!(!prefers_maximized_transparent_countdown(
+            false,
+            false,
+            Some("KDE"),
+            None,
+        ));
+        assert!(!prefers_maximized_transparent_countdown(
+            true,
+            false,
+            Some("ubuntu:GNOME"),
+            None,
+        ));
     }
 }

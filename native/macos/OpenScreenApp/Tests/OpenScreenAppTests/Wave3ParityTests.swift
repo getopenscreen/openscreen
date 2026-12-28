@@ -337,10 +337,10 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertTrue(frReview.setup?.contains("Voix & Synchro labiale") == true)
     }
 
-    // MARK: - P1-8: AI Settings V3 4 Tabs (MCP | ACP Harness | Transcription | Voice, Lip-Sync & Translation)
+    // MARK: - P1-8: AI Settings Tabs (MCP | ACP Harness | Transcription | Voice, Lip-Sync & Translation | Hotkeys)
 
     func testAiSettingsFourTabsUseAcpHarness() {
-        XCTAssertEqual(SettingsTab.allCases, [.mcp, .acpHarness, .transcription, .voiceLipSync])
+        XCTAssertEqual(SettingsTab.allCases, [.mcp, .acpHarness, .transcription, .voiceLipSync, .hotkeys])
     }
 
     // MARK: - P1-12: ONNX Probe Hides Camera Background When Absent

@@ -2340,6 +2340,7 @@ public final class AppDocumentController: ObservableObject {
         if autoZoom {
             _ = planAndApplyAutoZooms(forClipId: clipId, cursorURLOverride: session.cursorURL)
         }
+        importRecordedSidecarsForTake(session, assetId: assetId)
         saveProject()
         mode = .edit
         seek(to: 0)
@@ -2410,11 +2411,55 @@ public final class AppDocumentController: ObservableObject {
         if autoZoom {
             _ = planAndApplyAutoZooms(forClipId: clipId, cursorURLOverride: session.cursorURL)
         }
+        importRecordedSidecarsForTake(session, assetId: assetId)
         selection = .clip(id: clipId)
         saveProject()
         mode = .edit
         seek(to: startSec)
         autoTranscribeClipIfEnabled(clipId: clipId, overrideEnabled: autoTranscribe)
+    }
+
+    /// Imports `<video>.markers.json` sidecar entries onto `document.markers` (PR #1575) and enables
+    /// non-destructive `showKeystrokes` when the take opted in to keystroke capture (PR #1633).
+    private func importRecordedSidecarsForTake(_ session: CapturedSessionResult, assetId: String) {
+        let sidecarMarkers = (try? OpenScreenAppServices.readMarkers(videoPath: session.videoURL.path)) ?? []
+        let resolvedMarkers = sidecarMarkers.isEmpty ? session.markers : sidecarMarkers
+        let hasKeys = session.keystrokesURL != nil
+            || FileManager.default.fileExists(atPath: session.videoURL.path + ".keys.json")
+        let enableKeystrokes = hasKeys && AppServicesStore.shared.settings.recordingPrefs.keystrokeOverlayEnabled
+
+        guard !resolvedMarkers.isEmpty || enableKeystrokes else { return }
+
+        var existingKeys = Set(
+            (document.markers ?? []).map { "\($0.assetId):\(Int($0.tMs.rounded()))" }
+        )
+        var importedMarkers = document.markers ?? []
+        for entry in resolvedMarkers where entry.tMs.isFinite && entry.tMs >= 0 {
+            let rounded = entry.tMs.rounded()
+            let dedupKey = "\(assetId):\(Int(rounded))"
+            guard existingKeys.insert(dedupKey).inserted else { continue }
+            let id = (entry.id?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? entry.id!
+                : "mkr_\(UUID().uuidString.prefix(8))"
+            importedMarkers.append(
+                AxcutTimelineMarkerModel(
+                    id: id,
+                    assetId: assetId,
+                    tMs: rounded,
+                    label: entry.label,
+                    color: entry.color
+                )
+            )
+        }
+        importedMarkers.sort { $0.tMs < $1.tMs }
+
+        document.markers = importedMarkers.isEmpty ? nil : importedMarkers
+        if enableKeystrokes {
+            var legacy = document.legacyEditor ?? [:]
+            legacy["showKeystrokes"] = .bool(true)
+            document.legacyEditor = legacy
+        }
+        syncCoreDocumentFromModel()
     }
 
     /// Filters out any planned zoom that overlaps an existing zoom region or an earlier accepted planned zoom.
@@ -3645,5 +3690,150 @@ public final class AppDocumentController: ObservableObject {
             }
         }
         self.selection = nil
+    }
+
+    // MARK: - Timeline Markers SSOT (`#1575`) & Keystroke Overlay SSOT (`#1633`)
+
+    /// Projects all document markers onto the active raw timeline ruler via Rust SSOT `os_app_markers_project_json`.
+    public func projectedMarkers() -> [ProjectedTimelineMarkerDTO] {
+        if coreDocument == nil {
+            syncCoreDocumentFromModel()
+        }
+        guard let coreDocument else { return [] }
+        return (try? coreDocument.projectMarkers()) ?? []
+    }
+
+    @discardableResult
+    public func addTimelineMarker(
+        assetId: String,
+        tMs: Double,
+        label: String? = nil,
+        color: String? = nil
+    ) -> String? {
+        var payload: [String: Any] = [
+            "type": "addTimelineMarker",
+            "assetId": assetId,
+            "tMs": tMs,
+        ]
+        if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["label"] = label
+        }
+        if let color, !color.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["color"] = color
+        }
+        return applyCoreCommand(payload)?.createdId
+    }
+
+    @discardableResult
+    public func addTimelineMarkerAtPlayhead(label: String? = nil, color: String? = nil) -> String? {
+        let sec = timelineSec
+        let clip = sortedClips.first(where: { sec >= $0.timelineStartSec && sec <= $0.timelineEndSec })
+            ?? sortedClips.first
+        guard let clip else { return nil }
+        let offsetSec = max(0.0, sec - clip.timelineStartSec)
+        let sourceMs = ((clip.sourceStartSec + offsetSec) * 1000.0).rounded()
+        return addTimelineMarker(assetId: clip.assetId, tMs: sourceMs, label: label, color: color)
+    }
+
+    public func updateTimelineMarker(
+        id: String,
+        tMs: Double? = nil,
+        label: String?? = nil,
+        color: String?? = nil
+    ) {
+        var payload: [String: Any] = [
+            "type": "updateTimelineMarker",
+            "id": id,
+        ]
+        if let tMs {
+            payload["tMs"] = tMs
+        }
+        if let label {
+            if let value = label {
+                payload["label"] = value
+            } else {
+                payload["label"] = NSNull()
+            }
+        }
+        if let color {
+            if let value = color {
+                payload["color"] = value
+            } else {
+                payload["color"] = NSNull()
+            }
+        }
+        _ = applyCoreCommand(payload)
+    }
+
+    public func removeTimelineMarker(id: String) {
+        _ = applyCoreCommand([
+            "type": "removeTimelineMarker",
+            "id": id,
+        ])
+    }
+
+    /// Reads canonical keystroke overlay settings from `document.legacyEditor` (matching Rust `read_keystroke_settings`).
+    public var keystrokeSettings: KeystrokeOverlaySettingsDTO {
+        guard let legacy = document.legacyEditor else {
+            return KeystrokeOverlaySettingsDTO()
+        }
+        let show: Bool = {
+            if case let .bool(v) = legacy["showKeystrokes"] { return v }
+            return false
+        }()
+        let pos: KeystrokePositionDTO = {
+            if case let .string(raw) = legacy["keystrokePosition"],
+               let parsed = KeystrokePositionDTO(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                return parsed
+            }
+            return .bottomCenter
+        }()
+        let size: KeystrokeSizeDTO = {
+            if case let .string(raw) = legacy["keystrokeSize"],
+               let parsed = KeystrokeSizeDTO(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                return parsed
+            }
+            return .medium
+        }()
+        let theme: KeystrokeThemeDTO = {
+            if case let .string(raw) = legacy["keystrokeTheme"],
+               let parsed = KeystrokeThemeDTO(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                return parsed
+            }
+            return .dark
+        }()
+        return KeystrokeOverlaySettingsDTO(
+            showKeystrokes: show,
+            position: pos,
+            size: size,
+            theme: theme
+        )
+    }
+
+    /// True when any video asset in the project carries a recorded `<video>.keys.json` sidecar on disk.
+    public var hasRecordedKeystrokes: Bool {
+        let fm = FileManager.default
+        return document.assets.contains { asset in
+            guard asset.kind == .video, !asset.originalPath.isEmpty else { return false }
+            let primary = asset.originalPath + ".keys.json"
+            let alt = URL(fileURLWithPath: asset.originalPath)
+                .deletingPathExtension()
+                .appendingPathExtension("keys.json").path
+            return fm.fileExists(atPath: primary) || fm.fileExists(atPath: alt)
+        }
+    }
+
+    /// Updates non-destructive keystroke overlay settings via Rust SSOT `DocumentCommand::SetKeystrokeSettings`
+    /// with full Undo/Redo so Metal Preview and Export render bit-for-bit identically (PR #1633).
+    public func setKeystrokeSettings(_ settings: KeystrokeOverlaySettingsDTO) {
+        _ = applyCoreCommand([
+            "type": "setKeystrokeSettings",
+            "settings": [
+                "showKeystrokes": settings.showKeystrokes,
+                "position": settings.position.rawValue,
+                "size": settings.size.rawValue,
+                "theme": settings.theme.rawValue,
+            ],
+        ])
     }
 }

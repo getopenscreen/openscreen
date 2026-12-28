@@ -137,6 +137,10 @@ public struct V4TimelineView: View {
     @State private var canSplitAtPlayhead: Bool = false
     @State private var hasActiveLayoutAtPlayhead: Bool = false
     @State private var hasSyncedPlayheadFlags: Bool = false
+    @State private var rulerMarkers: [ProjectedTimelineMarkerDTO] = []
+    @State private var selectedMarkerId: String?
+    @State private var editingMarkerId: String?
+    @State private var markerLabelDraft: String = ""
 
     private static let timelineCoordSpace = "V4TimelineViewportSpace"
 
@@ -449,10 +453,18 @@ public struct V4TimelineView: View {
         .onAppear {
             controller.narration.reload(controller)
             syncPlayheadBoundaryFlags(at: controller.timelineSec)
+            rulerMarkers = controller.projectedMarkers()
         }
         .onChange(of: controller.document) { _ in
             controller.narration.reload(controller)
             syncPlayheadBoundaryFlags(at: controller.timelineSec)
+            rulerMarkers = controller.projectedMarkers()
+            if let sel = selectedMarkerId, !rulerMarkers.contains(where: { $0.id == sel }) {
+                selectedMarkerId = nil
+            }
+            if let edit = editingMarkerId, !rulerMarkers.contains(where: { $0.id == edit }) {
+                editingMarkerId = nil
+            }
         }
         // After the key event: the import panel runs its own event loop.
         .onReceive(controller.timelineToolRequest.receive(on: DispatchQueue.main)) { tool in
@@ -1113,44 +1125,167 @@ public struct V4TimelineView: View {
         let lastIdx = max(firstIdx, Int(floor(visEnd / step)))
         let minTickX = trackInsetLeft - 2
         let maxTickX = trackInsetLeft + usableTrackWidth + 2
+        let fr = i18n.currentLocale.hasPrefix("fr")
 
-        return Canvas { ctx, _ in
-            for i in firstIdx...lastIdx {
-                let sec = Double(i) * step
-                if sec > timelineDuration + 0.001 { break }
-                let x = trackInsetLeft + trackX(forSec: sec)
+        return ZStack(alignment: .topLeading) {
+            Canvas { ctx, _ in
+                for i in firstIdx...lastIdx {
+                    let sec = Double(i) * step
+                    if sec > timelineDuration + 0.001 { break }
+                    let x = trackInsetLeft + trackX(forSec: sec)
 
-                if x >= minTickX && x <= maxTickX {
-                    var majorPath = Path()
-                    majorPath.move(to: CGPoint(x: x, y: 9))
-                    majorPath.addLine(to: CGPoint(x: x, y: 17))
-                    ctx.stroke(majorPath, with: .color(p.borderHi.opacity(0.8)), lineWidth: 1)
+                    if x >= minTickX && x <= maxTickX {
+                        var majorPath = Path()
+                        majorPath.move(to: CGPoint(x: x, y: 9))
+                        majorPath.addLine(to: CGPoint(x: x, y: 17))
+                        ctx.stroke(majorPath, with: .color(p.borderHi.opacity(0.8)), lineWidth: 1)
 
-                    let label = Text(formatTickLabel(sec, step: step))
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundColor(p.muted)
-                    ctx.draw(label, at: CGPoint(x: x, y: 27), anchor: .center)
-                }
+                        let label = Text(formatTickLabel(sec, step: step))
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundColor(p.muted)
+                        ctx.draw(label, at: CGPoint(x: x, y: 27), anchor: .center)
+                    }
 
-                // 4 minor ticks per major interval
-                if sec + step <= timelineDuration + 0.001 {
-                    for m in 1..<5 {
-                        let offset = CGFloat((Double(m) / 5.0) * step * pixelsPerSecond)
-                        let mx = timelineTracksAreRTL ? (x - offset) : (x + offset)
-                        if mx >= minTickX && mx <= maxTickX {
-                            var minorPath = Path()
-                            minorPath.move(to: CGPoint(x: mx, y: 9))
-                            minorPath.addLine(to: CGPoint(x: mx, y: 13))
-                            ctx.stroke(minorPath, with: .color(p.border.opacity(0.85)), lineWidth: 1)
+                    // 4 minor ticks per major interval
+                    if sec + step <= timelineDuration + 0.001 {
+                        for m in 1..<5 {
+                            let offset = CGFloat((Double(m) / 5.0) * step * pixelsPerSecond)
+                            let mx = timelineTracksAreRTL ? (x - offset) : (x + offset)
+                            if mx >= minTickX && mx <= maxTickX {
+                                var minorPath = Path()
+                                minorPath.move(to: CGPoint(x: mx, y: 9))
+                                minorPath.addLine(to: CGPoint(x: mx, y: 13))
+                                ctx.stroke(minorPath, with: .color(p.border.opacity(0.85)), lineWidth: 1)
+                            }
                         }
                     }
                 }
             }
+            .frame(width: viewportWidth, height: 36)
+            .contentShape(Rectangle())
+            .osInteractiveCursor()
+            .gesture(timelineScrubGesture(clearSelection: false))
+            .contextMenu {
+                if controller.mode == .edit && !controller.isEmptyProject {
+                    Button(fr ? "Ajouter un repère ici" : "Add marker at playhead") {
+                        _ = controller.addTimelineMarkerAtPlayhead()
+                    }
+                }
+            }
+
+            // Projected ruler markers (`tl.markers`, PR #1575)
+            if controller.mode == .edit {
+                ZStack(alignment: .topLeading) {
+                    ForEach(rulerMarkers) { marker in
+                        let mx = trackInsetLeft + trackX(forSec: marker.rawSec)
+                        if mx >= trackInsetLeft - 8 && mx <= trackInsetLeft + usableTrackWidth + 8 {
+                            let isSelected = selectedMarkerId == marker.id
+                            let tint = marker.color.map { Color(hex: $0) } ?? p.warn
+                            let tooltipText: String = {
+                                if let lbl = marker.label, !lbl.isEmpty {
+                                    return "\(lbl) · \(marker.formattedTime)"
+                                }
+                                return fr ? "Repère · \(marker.formattedTime)" : "Marker · \(marker.formattedTime)"
+                            }()
+                            Button {
+                                resignTextFocus()
+                                selectedMarkerId = marker.id
+                                controller.seek(to: marker.rawSec)
+                            } label: {
+                                VStack(spacing: 0) {
+                                    LucideIconView("bookmark", size: 11, strokeWidth: 2.2, fallback: "bookmark.fill")
+                                        .foregroundStyle(isSelected ? Color.white : Color(hex: "#0b1220"))
+                                        .frame(width: 16, height: 16)
+                                        .background(tint, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .stroke(isSelected ? Color.white : Color.black.opacity(0.25), lineWidth: isSelected ? 1.5 : 0.8)
+                                        )
+                                    Rectangle()
+                                        .fill(tint.opacity(0.85))
+                                        .frame(width: 1.5, height: 18)
+                                }
+                                .frame(width: 18, height: 34, alignment: .top)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.osPlain)
+                            .osInteractiveCursor()
+                            .help(osNative: tooltipText)
+                            .popover(
+                                isPresented: Binding(
+                                    get: { editingMarkerId == marker.id },
+                                    set: { open in if !open { editingMarkerId = nil } }
+                                ),
+                                arrowEdge: .top
+                            ) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(fr ? "Modifier le repère (\(marker.formattedTime))" : "Edit marker (\(marker.formattedTime))")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(p.muted)
+                                    TextField(fr ? "Libellé du repère" : "Marker label", text: $markerLabelDraft)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 12))
+                                        .osTextCursor()
+                                        .onSubmit {
+                                            let trimmed = markerLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            controller.updateTimelineMarker(
+                                                id: marker.id,
+                                                label: .some(trimmed.isEmpty ? nil : trimmed)
+                                            )
+                                            editingMarkerId = nil
+                                        }
+                                    HStack(spacing: 8) {
+                                        Button(fr ? "Supprimer" : "Remove", role: .destructive) {
+                                            controller.removeTimelineMarker(id: marker.id)
+                                            editingMarkerId = nil
+                                            if selectedMarkerId == marker.id { selectedMarkerId = nil }
+                                        }
+                                        .buttonStyle(.osBordered)
+                                        .foregroundStyle(p.danger)
+                                        .controlSize(.small)
+                                        Spacer()
+                                        Button(i18n.string("settings.save")) {
+                                            let trimmed = markerLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            controller.updateTimelineMarker(
+                                                id: marker.id,
+                                                label: .some(trimmed.isEmpty ? nil : trimmed)
+                                            )
+                                            editingMarkerId = nil
+                                        }
+                                        .buttonStyle(.osBorderedProminent)
+                                        .tint(p.brand)
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .padding(12)
+                                .frame(width: 224)
+                                .openScreenNativePopoverBackground(solidFill: p.surface1)
+                            }
+                            .contextMenu {
+                                Button(fr ? "Aller au repère (\(marker.formattedTime))" : "Jump to marker (\(marker.formattedTime))") {
+                                    selectedMarkerId = marker.id
+                                    controller.seek(to: marker.rawSec)
+                                }
+                                Button(fr ? "Modifier le libellé…" : "Edit label…") {
+                                    selectedMarkerId = marker.id
+                                    markerLabelDraft = marker.label ?? ""
+                                    editingMarkerId = marker.id
+                                }
+                                Divider()
+                                Button(fr ? "Supprimer le repère" : "Remove marker", role: .destructive) {
+                                    controller.removeTimelineMarker(id: marker.id)
+                                    if selectedMarkerId == marker.id { selectedMarkerId = nil }
+                                }
+                            }
+                            .offset(x: mx - 9, y: 1)
+                        }
+                    }
+                }
+                .frame(width: viewportWidth, height: 36, alignment: .topLeading)
+                .accessibilityIdentifier("tl.markers")
+            }
         }
-        .frame(width: viewportWidth, height: 36)
-        .contentShape(Rectangle())
-        .osInteractiveCursor()
-        .gesture(timelineScrubGesture(clearSelection: false))
+        .frame(width: viewportWidth, height: 36, alignment: .topLeading)
     }
 
     // MARK: - Bottom-Anchored Track Lanes (clipped to `usableTrackWidth`)

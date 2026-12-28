@@ -106,7 +106,10 @@ private struct LaunchArguments {
                     case "voice", "tts", "avatar", "voicelipsync":
                         parsed.settingsTab = .voiceLipSync
                         parsed.modalOverride = .aiSettings
-                    case "shortcuts", "hotkeys":
+                    case "hotkeys":
+                        parsed.settingsTab = .hotkeys
+                        parsed.modalOverride = .aiSettings
+                    case "shortcuts":
                         parsed.modalOverride = .shortcuts
                     default: break
                     }
@@ -282,19 +285,23 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         let notes = NotesWindowController.shared
         let camPreview = FloatingCameraPreviewController.shared
         let countdown = CountdownOverlayController.shared
+        let hotkeyNotice = HotkeyNotificationOverlayController.shared
+        let liveKeystroke = LiveKeystrokeOverlayController.shared
 
         if let theme = launchArgs.themeOverride {
             services.darkMode = (theme != "light")
         }
         services.startMcpAppChannel()
 
-        // Exclude HUD, Notes, FloatingCameraPreview, and Countdown via `SCContentFilter(excludingWindows:)`
-        // rather than `NSWindow.sharingType = .none` (macOS 26+ Tahoe safety).
+        // Exclude HUD, Notes, FloatingCameraPreview, Countdown, HotkeyToast, and LiveKeystroke pill
+        // via `SCContentFilter(excludingWindows:)` rather than `NSWindow.sharingType = .none` (macOS 26+ Tahoe safety).
         capture.ownExcludedWindowIDsProvider = {
             hud.excludedWindowNumbers + [
                 notes.excludedWindowNumber,
                 camPreview.excludedWindowNumber,
                 countdown.excludedWindowNumber,
+                hotkeyNotice.excludedWindowNumber,
+                liveKeystroke.excludedWindowNumber,
             ].compactMap { $0 }
         }
 
@@ -436,7 +443,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             if editor.isVisible {
                 editor.show()
             } else {
-                hud.show(capture: capture, webcam: webcam, services: services)
+                hud.show(capture: capture, webcam: webcam, services: services, moveToCursorDisplay: true)
             }
         }
         menuBar.onToggleRecording = {
@@ -469,14 +476,101 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
         menuBar.install()
 
-        _ = GlobalShortcutManager.shared.registerToggleAppShortcut {
-            if editor.isVisible {
-                editor.show()
-            } else if hud.isVisible {
-                hud.hide()
-            } else {
-                hud.show(capture: capture, webcam: webcam, services: services)
-            }
+        let shortcutLabelFor: (ShortcutActionIdDTO) -> String? = { action in
+            services.shortcuts.binding(for: action)?.macOSKeycap
+        }
+
+        let globalHandlers: [ShortcutActionIdDTO: @MainActor () -> Void] = [
+            .toggleRecording: {
+                if editor.isVisible {
+                    editor.show()
+                } else if hud.isVisible {
+                    if hud.moveToCursorDisplayIfNeeded() {
+                        hud.panel?.orderFrontRegardless()
+                        hotkeyNotice.show(
+                            kind: .toggleHud,
+                            shortcutLabel: shortcutLabelFor(.toggleRecording),
+                            locale: LocalizationManager.shared.currentLocale
+                        )
+                    } else {
+                        hud.hide()
+                    }
+                } else {
+                    hud.show(capture: capture, webcam: webcam, services: services, moveToCursorDisplay: true)
+                    hotkeyNotice.show(
+                        kind: .toggleHud,
+                        shortcutLabel: shortcutLabelFor(.toggleRecording),
+                        locale: LocalizationManager.shared.currentLocale
+                    )
+                }
+            },
+            .startRecording: {
+                guard !capture.isRecording, !capture.isSaving else { return }
+                if editor.isVisible {
+                    editor.hide()
+                    hud.show(capture: capture, webcam: webcam, services: services, moveToCursorDisplay: true)
+                } else if !hud.isVisible {
+                    hud.show(capture: capture, webcam: webcam, services: services, moveToCursorDisplay: true)
+                }
+                if capture.needsSourceSelection {
+                    hotkeyNotice.show(
+                        kind: .selectSource,
+                        shortcutLabel: shortcutLabelFor(.startRecording),
+                        locale: LocalizationManager.shared.currentLocale
+                    )
+                    startCountdownAndCapture(false)
+                } else {
+                    hotkeyNotice.show(
+                        kind: .started,
+                        shortcutLabel: shortcutLabelFor(.startRecording),
+                        locale: LocalizationManager.shared.currentLocale
+                    )
+                    startCountdownAndCapture(false)
+                }
+            },
+            .pauseResumeRecording: {
+                guard capture.isRecording, !capture.isSaving else { return }
+                capture.togglePause()
+                hotkeyNotice.show(
+                    kind: capture.isPaused ? .paused : .resumed,
+                    shortcutLabel: shortcutLabelFor(.pauseResumeRecording),
+                    locale: LocalizationManager.shared.currentLocale
+                )
+            },
+            .stopRecording: {
+                guard capture.isRecording, !capture.isSaving else { return }
+                hotkeyNotice.show(
+                    kind: .stopped,
+                    shortcutLabel: shortcutLabelFor(.stopRecording),
+                    locale: LocalizationManager.shared.currentLocale
+                )
+                Task { @MainActor in
+                    _ = await capture.stopRecording()
+                    menuBar.updateState(
+                        isRecording: capture.isRecording,
+                        sourceTitle: capture.selectedSource?.title
+                    )
+                }
+            },
+            .addMarker: {
+                guard let count = capture.addRecordingMarker() else { return }
+                hotkeyNotice.show(
+                    kind: .markerAdded(count: count),
+                    shortcutLabel: shortcutLabelFor(.addMarker),
+                    locale: LocalizationManager.shared.currentLocale
+                )
+            },
+        ]
+
+        _ = GlobalShortcutManager.shared.registerGlobalShortcuts(
+            from: services.shortcuts,
+            handlers: globalHandlers
+        )
+        services.onGlobalShortcutsDidChange = { updatedMap in
+            GlobalShortcutManager.shared.registerGlobalShortcuts(
+                from: updatedMap,
+                handlers: globalHandlers
+            ).succeeded
         }
 
         // Apply opt-in CLI arguments cleanly; default no-arg launch opens the floating HUD.
@@ -799,6 +893,28 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             PermissionsWindowController.shared.markAppTerminating()
             return .terminateNow
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let editor = EditorMainWindowController.shared
+        let hud = FloatingHUDController.shared
+        if editor.isVisible {
+            editor.show()
+            return true
+        }
+        if hud.isVisible {
+            if hud.moveToCursorDisplayIfNeeded() {
+                hud.panel?.orderFrontRegardless()
+            }
+            return true
+        }
+        hud.show(
+            capture: NativeScreenCaptureManager.shared,
+            webcam: WebcamCaptureManager.shared,
+            services: AppServicesStore.shared,
+            moveToCursorDisplay: true
+        )
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

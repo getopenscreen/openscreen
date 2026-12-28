@@ -146,6 +146,29 @@ public enum TimelineSelection: Equatable, Sendable {
 
 // MARK: - AxcutDocument v9 Canonical Schema
 
+/// Timeline marker anchored to a recording asset's source clock (`tMs`, pause-excluded) (PR #1575).
+public struct AxcutTimelineMarkerModel: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var assetId: String
+    public var tMs: Double
+    public var label: String?
+    public var color: String?
+
+    public init(
+        id: String,
+        assetId: String,
+        tMs: Double,
+        label: String? = nil,
+        color: String? = nil
+    ) {
+        self.id = id
+        self.assetId = assetId
+        self.tMs = tMs
+        self.label = label
+        self.color = color
+    }
+}
+
 public struct AxcutDocumentModel: Codable, Equatable, Sendable {
     public var schemaVersion: UInt32
     public var project: AxcutProjectModel
@@ -167,6 +190,8 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
     public var voiceSpans: [String: [[Double]]]?
     /// What each generated voice says and when. Measured once by Rust, then kept.
     public var spokenVoices: [String: AnyCodableValue]?
+    /// Mid-recording and user-authored timeline markers (PR #1575, optional for backward compat).
+    public var markers: [AxcutTimelineMarkerModel]?
 
     public init(
         schemaVersion: UInt32 = 9,
@@ -179,7 +204,8 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         zoomRanges: [AxcutZoomRegionModel] = [],
         audioTracks: [AxcutAudioTrackModel] = [],
         layoutRegions: [LayoutRegionModel]? = nil,
-        legacyEditor: [String: AnyCodableValue]? = nil
+        legacyEditor: [String: AnyCodableValue]? = nil,
+        markers: [AxcutTimelineMarkerModel]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.project = project
@@ -192,6 +218,7 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         self.audioTracks = audioTracks
         self.layoutRegions = layoutRegions
         self.legacyEditor = legacyEditor
+        self.markers = markers
     }
 
     public init(from decoder: Decoder) throws {
@@ -212,6 +239,7 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         self.originalNarration = try c.decodeIfPresent(String.self, forKey: .originalNarration)
         self.voiceSpans = try c.decodeIfPresent([String: [[Double]]].self, forKey: .voiceSpans)
         self.spokenVoices = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .spokenVoices)
+        self.markers = try c.decodeIfPresent([AxcutTimelineMarkerModel].self, forKey: .markers)
     }
 }
 

@@ -209,6 +209,7 @@ final class UiSpecParityTests: XCTestCase {
             "hud.record_btn",
             "hud.stop_btn",
             "hud.pause_btn",
+            "hud.marker_btn",
             "hud.restart_btn",
             "hud.cancel_btn",
             "hud.studio_btn",
@@ -223,6 +224,7 @@ final class UiSpecParityTests: XCTestCase {
             "hud.dev.cam_quality",
             "hud.dev.countdown_toggle",
             "hud.dev.auto_zoom_toggle",
+            "hud.dev.keystrokes_toggle",
             "hud.dev.check_updates_btn",
             "hud.cam_bubble.controls",
             "notes.toolbar",
@@ -275,6 +277,7 @@ final class UiSpecParityTests: XCTestCase {
             "rec.auto_zoom_toggle",
             "rec.hide_desktop_icons_toggle",
             "rec.countdown_toggle",
+            "rec.keystrokes_toggle",
             "rec.folder_picker",
             "rec.folder_reset",
             "rec.add_to_project_toggle",
@@ -301,6 +304,7 @@ final class UiSpecParityTests: XCTestCase {
             "tl.lane.speed",
             "tl.lane.annotations",
             "tl.lane.audio",
+            "tl.markers",
             "tl.zoom_and_navigator",
             // 6. Inspector, Transcript & Chat
             "rail.tabs_canonical",
@@ -314,6 +318,7 @@ final class UiSpecParityTests: XCTestCase {
             "cur.controls",
             "cur.click_sound",
             "cur.types_override",
+            "cur.keystrokes",
             "sel.zoom_full",
             "sel.audio_full",
             "tr.continuous_editor",
@@ -332,6 +337,7 @@ final class UiSpecParityTests: XCTestCase {
             "dlg.settings.acp_harness",
             "dlg.settings.stt",
             "dlg.settings.voice",
+            "dlg.settings.hotkeys",
             "dlg.edit_clip.full",
             "dlg.recordings.full",
             "dlg.shortcuts.full",
@@ -377,6 +383,119 @@ final class UiSpecParityTests: XCTestCase {
             unknownIds.isEmpty,
             "macOS wired unknown control IDs (declare in ui_spec.rs first): \(unknownIds.joined(separator: ", "))"
         )
+    }
+
+    @MainActor
+    func testChantierDContractsOnMacos() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("os3-chantier-d-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // #1820: Bottom-centered clamped HUD placement on active cursor display via Rust SSOT.
+        let secondaryVis = NSRect(x: 1920, y: 40, width: 2560, height: 1360)
+        let hudFrame = HUDPanelGeometry.hudDefaultBoundsMacos(
+            barSize: CGSize(width: 560, height: 72),
+            visibleFrame: secondaryVis
+        )
+        XCTAssertEqual(hudFrame.midX, secondaryVis.midX, accuracy: 1.0)
+        XCTAssertGreaterThanOrEqual(hudFrame.minY, secondaryVis.minY)
+        XCTAssertLessThanOrEqual(hudFrame.maxX, secondaryVis.maxX)
+
+        // #1632: Target-display countdown + marquee ring geometry & SSOT sample.
+        XCTAssertEqual(CountdownOverlayGeometry.recordingMarqueeTotalMs, 1_400)
+        let flipped = CountdownOverlayGeometry.cocoaFrame(
+            fromTopDownCGRect: CGRect(x: 100, y: 200, width: 800, height: 500),
+            primaryScreenHeight: 1080
+        )
+        XCTAssertEqual(flipped.origin.x, 100, accuracy: 0.01)
+        XCTAssertEqual(flipped.origin.y, 380, accuracy: 0.01)
+        let sample0 = CountdownOverlayController.sampleMarquee(elapsedMs: 0)
+        let sampleDone = CountdownOverlayController.sampleMarquee(elapsedMs: 1_400)
+        XCTAssertFalse(sample0.finished)
+        XCTAssertTrue(sampleDone.finished)
+
+        // #1575: Live marker badge formatting + DocumentCommand projection + Undo/Redo.
+        XCTAssertNil(NativeScreenCaptureManager.formatMarkerBadgeCount(0))
+        XCTAssertEqual(NativeScreenCaptureManager.formatMarkerBadgeCount(1), "1")
+        XCTAssertEqual(NativeScreenCaptureManager.formatMarkerBadgeCount(99), "99")
+        XCTAssertEqual(NativeScreenCaptureManager.formatMarkerBadgeCount(100), "99+")
+
+        let controller = AppDocumentController(projectsDirectory: tmpDir)
+        let syntheticAsset = AxcutAssetModel(
+            id: "asset_m1",
+            kind: .video,
+            label: "Recording",
+            originalPath: tmpDir.appendingPathComponent("take.mp4").path,
+            proxyPath: nil,
+            waveformPath: nil,
+            durationSec: 10.0,
+            sizeBytes: 100_000,
+            video: AxcutAssetVideoModel(codec: "h264", width: 1920, height: 1080, fps: 30),
+            audio: nil,
+            cameraTrack: nil
+        )
+        let syntheticClip = AxcutClipModel(
+            id: "clip_m1",
+            assetId: "asset_m1",
+            sourceStartSec: 0.0,
+            sourceEndSec: 10.0,
+            timelineStartSec: 0.0,
+            timelineEndSec: 10.0,
+            wordRefs: [],
+            origin: .user,
+            reason: "Take",
+            cropRegion: nil,
+            rotation: nil
+        )
+        controller.mutate { doc in
+            doc.assets = [syntheticAsset]
+            doc.timeline.clips = [syntheticClip]
+        }
+        let markerId = try XCTUnwrap(
+            controller.addTimelineMarker(assetId: "asset_m1", tMs: 2_500, label: "Chapter 1")
+        )
+        let projected = controller.projectedMarkers()
+        XCTAssertEqual(projected.count, 1)
+        XCTAssertEqual(projected.first?.id, markerId)
+        XCTAssertEqual(projected.first?.label, "Chapter 1")
+        XCTAssertEqual(projected.first?.rawSec ?? -1, 2.5, accuracy: 0.01)
+
+        controller.updateTimelineMarker(id: markerId, label: .some("Renamed"))
+        XCTAssertEqual(controller.projectedMarkers().first?.label, "Renamed")
+        controller.removeTimelineMarker(id: markerId)
+        XCTAssertTrue(controller.projectedMarkers().isEmpty)
+        controller.undo()
+        XCTAssertEqual(controller.projectedMarkers().count, 1)
+
+        // #1809: Settings Hotkeys tab + 5 global actions + Rust SSOT validation.
+        XCTAssertTrue(SettingsTab.allCases.contains(.hotkeys))
+        XCTAssertEqual(ShortcutActionIdDTO.globalActions.count, 5)
+        XCTAssertFalse(ShortcutBindingDTO(vk: 0x52).isValidGlobalBinding)
+        XCTAssertTrue(ShortcutBindingDTO(vk: 0x52, shift: true, alt: true).isValidGlobalBinding)
+        XCTAssertTrue(ShortcutBindingDTO(vk: 0x78).isValidGlobalBinding) // F9
+
+        let services = AppServicesStore(configDir: tmpDir)
+        let rejected = services.validateAndRebindShortcut(
+            action: .startRecording,
+            binding: ShortcutBindingDTO(vk: 0x52)
+        )
+        XCTAssertEqual(rejected?.ok, false)
+        XCTAssertEqual(rejected?.error, .modifierRequiredForGlobal)
+
+        // #1633: Opt-in keystrokes default OFF + Inspector SSOT settings with Undo/Redo.
+        XCTAssertFalse(PersistedNativeSettingsDTO().recordingPrefs.keystrokeOverlayEnabled)
+        XCTAssertFalse(controller.keystrokeSettings.showKeystrokes)
+        let updatedKeystrokes = KeystrokeOverlaySettingsDTO(
+            showKeystrokes: true,
+            position: .topRight,
+            size: .large,
+            theme: .glass
+        )
+        controller.setKeystrokeSettings(updatedKeystrokes)
+        XCTAssertEqual(controller.keystrokeSettings, updatedKeystrokes)
+        controller.undo()
+        XCTAssertFalse(controller.keystrokeSettings.showKeystrokes)
     }
 
     func testEditClipSecondClipUsesSourceDurationInsteadOfTimelineEnd() {

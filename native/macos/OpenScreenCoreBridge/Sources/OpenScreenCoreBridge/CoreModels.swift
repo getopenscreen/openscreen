@@ -360,6 +360,31 @@ public struct TimelinePillsDTO: Codable, Equatable, Sendable {
     public let coalesceEpsilonSec: Double
 }
 
+/// Canonical timeline marker DTO matching `openscreen_core::markers::AxcutTimelineMarker` (PR #1575).
+public struct AxcutTimelineMarkerDTO: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var assetId: String
+    public var tMs: Double
+    public var label: String?
+    public var color: String?
+
+    public init(
+        id: String,
+        assetId: String,
+        tMs: Double,
+        label: String? = nil,
+        color: String? = nil
+    ) {
+        self.id = id
+        self.assetId = assetId
+        self.tMs = tMs
+        self.label = label
+        self.color = color
+    }
+}
+
+public typealias AxcutTimelineMarker = AxcutTimelineMarkerDTO
+
 // MARK: - Unified ACP Chat Runtime (`os_app_acp_*`) DTOs
 
 public enum AcpSandboxKindDTO: String, Codable, Equatable, Sendable {

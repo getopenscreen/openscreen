@@ -237,11 +237,11 @@ public enum HUDPanelGeometry {
         let capsuleItems: CGFloat = hasCameraEye ? 4 : 3
         let capsuleH = 4 + capsuleItems * m.buttonSize + max(0, capsuleItems - 1) * m.capsuleSpacing
         let recBlockH: CGFloat = isRecording
-            ? (m.buttonSize + m.stackSpacing + (3 * m.recControlSize + 4))
+            ? (m.buttonSize + m.stackSpacing + (4 * m.recControlSize + 6))
             : (m.recordButtonSize + m.stackSpacing + m.buttonSize)
         let updateH: CGFloat = hasUpdateBadge ? (m.buttonSize + m.stackSpacing) : 0
         // Top-to-bottom items: Drag, Div, Orient, Source, Div, SysAudio, Capsule, EditableCursor,
-        // [Record+Studio | Stop+RecControls], Notes, Div, [Update?], Language, Div, Hide, Quit.
+        // [Record+Studio | Stop+RecControls(Pause,Restart,Cancel,Marker)], Notes, Div, [Update?], Language, Div, Hide, Quit.
         let fixedItemsH = m.dragHandleHeight
             + 4 // 4 dividers
             + 8 * m.buttonSize // Orient, Source, SysAudio, Cursor, Notes, Language, Hide, Quit
@@ -250,6 +250,49 @@ public enum HUDPanelGeometry {
             + updateH
         let gapCount: CGFloat = 13 // gaps outside recBlock & update
         return m.verticalPadding * 2 + fixedItemsH + gapCount * m.stackSpacing + glassBorderSafetyPad
+    }
+
+    /// Resolves the screen containing the active OS cursor using `NSMouseInRect` (PR #1820),
+    /// falling back to `NSScreen.main` and then the first available screen.
+    @MainActor
+    public static func resolveCursorScreen(
+        mouseLocation: NSPoint? = nil,
+        screens: [NSScreen]? = nil
+    ) -> NSScreen? {
+        let loc = mouseLocation ?? NSEvent.mouseLocation
+        let screenList = screens ?? NSScreen.screens
+        return screenList.first { NSMouseInRect(loc, $0.frame, false) }
+            ?? NSScreen.main
+            ?? screenList.first
+    }
+
+    @MainActor
+    public static func displayID(for screen: NSScreen?) -> CGDirectDisplayID? {
+        guard let screen else { return nil }
+        return (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    /// Computes bottom-centered clamped macOS HUD bounds via Rust SSOT `os_app_hud_default_bounds_macos_json` (PR #1820).
+    public static func hudDefaultBoundsMacos(
+        barSize: CGSize,
+        visibleFrame: CGRect
+    ) -> CGRect {
+        if let rect = try? OpenScreenAppServices.hudDefaultBoundsMacos(
+            winW: Float(barSize.width),
+            winH: Float(barSize.height),
+            visX: Float(visibleFrame.origin.x),
+            visY: Float(visibleFrame.origin.y),
+            visW: Float(visibleFrame.size.width),
+            visH: Float(visibleFrame.size.height)
+        ) {
+            return CGRect(
+                x: CGFloat(rect.x),
+                y: CGFloat(rect.y),
+                width: CGFloat(rect.width),
+                height: CGFloat(rect.height)
+            )
+        }
+        return initialFrame(isVertical: false, visibleFrame: visibleFrame, barSize: barSize)
     }
 
     public static func paddedBarSize(_ contentSize: CGSize, isVertical: Bool) -> CGSize {
@@ -552,6 +595,7 @@ public final class FloatingHUDController: ObservableObject {
     }
     @Published public var isVisible: Bool = false
     @Published public var activePopover: HUDPopoverKind = .none
+    public var isDragging: Bool = false
 
     public private(set) var panel: FloatingHUDPanel?
     public private(set) var popoverPanel: FloatingHUDPopoverPanel?
@@ -605,7 +649,8 @@ public final class FloatingHUDController: ObservableObject {
         capture: NativeScreenCaptureManager = .shared,
         webcam: WebcamCaptureManager = .shared,
         i18n: LocalizationManager = .shared,
-        services: AppServicesStore = .shared
+        services: AppServicesStore = .shared,
+        moveToCursorDisplay: Bool = false
     ) {
         boundCapture = capture
         boundWebcam = webcam
@@ -614,7 +659,8 @@ public final class FloatingHUDController: ObservableObject {
         HUDBackgroundCursorSupport.enableIfAvailable()
 
         if panel == nil {
-            let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let cursorScreen = HUDPanelGeometry.resolveCursorScreen()
+            let screenFrame = cursorScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             compactVertical = screenFrame.height <= 740
             let content = FloatingHUDView(
                 hud: self,
@@ -634,11 +680,19 @@ public final class FloatingHUDController: ObservableObject {
                 initialSize = HUDPanelGeometry.panelSize(isVertical: isVertical)
             }
 
-            let initial = HUDPanelGeometry.initialFrame(
-                isVertical: isVertical,
-                visibleFrame: screenFrame,
-                barSize: initialSize
-            )
+            let initial: CGRect
+            if isVertical {
+                initial = HUDPanelGeometry.initialFrame(
+                    isVertical: true,
+                    visibleFrame: screenFrame,
+                    barSize: initialSize
+                )
+            } else {
+                initial = HUDPanelGeometry.hudDefaultBoundsMacos(
+                    barSize: initialSize,
+                    visibleFrame: screenFrame
+                )
+            }
 
             let hudPanel = FloatingHUDPanel(
                 contentRect: initial,
@@ -683,6 +737,9 @@ public final class FloatingHUDController: ObservableObject {
             self.panel = hudPanel
         } else {
             refreshGlassSurfaceAppearance()
+            if moveToCursorDisplay {
+                _ = moveToCursorDisplayIfNeeded()
+            }
         }
 
         installContentResizeObservers()
@@ -693,6 +750,65 @@ public final class FloatingHUDController: ObservableObject {
         isVisible = true
         installAccessibilityObserver()
         schedulePanelSizeSync()
+    }
+
+    /// Moves the floating HUD to the bottom-center of the display currently under the OS cursor
+    /// via Rust SSOT `hudDefaultBoundsMacos` (PR #1820).
+    /// Skips if the HUD is currently being dragged, miniaturized, or already on the cursor screen.
+    @discardableResult
+    public func moveToCursorDisplayIfNeeded(
+        mouseLocation: NSPoint? = nil,
+        screens: [NSScreen]? = nil
+    ) -> Bool {
+        guard let panel, !isDragging, !panel.isMiniaturized else {
+            return false
+        }
+        guard let targetScreen = HUDPanelGeometry.resolveCursorScreen(
+            mouseLocation: mouseLocation,
+            screens: screens
+        ) else {
+            return false
+        }
+
+        let currentID = HUDPanelGeometry.displayID(for: panel.screen)
+        let targetID = HUDPanelGeometry.displayID(for: targetScreen)
+        if let currentID, let targetID, currentID == targetID {
+            return false
+        }
+        if currentID == nil && targetID == nil && panel.screen == targetScreen {
+            return false
+        }
+
+        let visibleFrame = targetScreen.visibleFrame
+        compactVertical = visibleFrame.height <= 740
+        let targetFrame: CGRect
+        if isVertical {
+            targetFrame = HUDPanelGeometry.initialFrame(
+                isVertical: true,
+                visibleFrame: visibleFrame,
+                barSize: panel.frame.size
+            )
+        } else {
+            targetFrame = HUDPanelGeometry.hudDefaultBoundsMacos(
+                barSize: panel.frame.size,
+                visibleFrame: visibleFrame
+            )
+        }
+
+        savedHorizontalAnchorFrame = nil
+        panel.setFrame(targetFrame, display: true)
+        if let hudHostingView {
+            OpenScreenFloatingGlassHost.syncPanelRootView(
+                panel.contentView,
+                wrapping: hudHostingView,
+                size: targetFrame.size,
+                cornerRadius: Self.hudCornerRadius
+            )
+        }
+        panel.displayIfNeeded()
+        panel.invalidateShadow()
+        repositionActivePopoverIfNeeded()
+        return true
     }
 
     /// Ordering out the panel keeps its position and device session intact.
@@ -1348,6 +1464,7 @@ public final class FloatingHUDController: ObservableObject {
 private struct HUDWindowDragHandleView: View {
     let isVertical: Bool
     let tooltip: String
+    let onDragStateChanged: (Bool) -> Void
     let onDragMoved: () -> Void
 
     @State private var isDragging = false
@@ -1358,6 +1475,7 @@ private struct HUDWindowDragHandleView: View {
             tooltip: tooltip,
             onDragStateChange: { dragging in
                 isDragging = dragging
+                onDragStateChanged(dragging)
             },
             onDragMoved: onDragMoved
         )
@@ -1618,6 +1736,7 @@ public struct FloatingHUDView: View {
             HUDWindowDragHandleView(
                 isVertical: hud.isVertical,
                 tooltip: i18n.string("hud.dragBar"),
+                onDragStateChanged: { hud.isDragging = $0 },
                 onDragMoved: { hud.handleBarDragged() }
             )
             .frame(width: hud.isVertical ? btnSize : 24, height: hud.isVertical ? vMetrics.dragHandleHeight : 28)
@@ -1837,6 +1956,41 @@ public struct FloatingHUDView: View {
                     ) {
                         Task { await capture.restartRecording() }
                     }
+
+                    // Live mid-recording timeline marker button (`hud.marker_btn`, PR #1575)
+                    let markerDisabled = capture.isPaused || capture.isSaving
+                    let markerBadge = capture.markerBadgeText
+                    Button {
+                        _ = capture.addRecordingMarker()
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            LucideIconView("bookmark", size: 15, strokeWidth: 2.0, fallback: "bookmark")
+                                .foregroundStyle(capture.markerCount > 0 ? amber : idleFg)
+                                .frame(width: recCtrlSize, height: recCtrlSize)
+                                .background(
+                                    capture.markerCount > 0 ? amber.opacity(0.14) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                )
+                            if let markerBadge {
+                                Text(markerBadge)
+                                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(mintOn)
+                                    .padding(.horizontal, 4)
+                                    .frame(minWidth: 15, minHeight: 14)
+                                    .background(amber, in: Capsule(style: .continuous))
+                                    .offset(x: 3, y: -2)
+                            }
+                        }
+                        .frame(width: recCtrlSize, height: recCtrlSize)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.osPlain)
+                    .disabled(markerDisabled)
+                    .opacity(markerDisabled ? 0.45 : 1.0)
+                    .hudInteractiveCursor(enabled: !markerDisabled)
+                    .accessibilityIdentifier("hud.marker_btn")
+                    .help(i18n.string("launch.tooltips.addTimelineMarker"))
 
                     hudIconButton(
                         icon: "trash-2",
@@ -2263,6 +2417,26 @@ private struct FloatingHUDPopoverContentView: View {
                         .tint(mint)
                         .hudInteractiveCursor()
                 }
+            }
+
+            // Opt-in sanitized keystroke overlay toggle (`hud.dev.keystrokes_toggle`, PR #1633, default OFF)
+            HStack {
+                Text(i18n.string("hud.keystrokes"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(titleFg)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { services.settings.recordingPrefs.keystrokeOverlayEnabled },
+                    set: { enabled in
+                        services.setKeystrokeOverlayEnabled(enabled)
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(mint)
+                .hudInteractiveCursor()
+                .accessibilityIdentifier("hud.dev.keystrokes_toggle")
             }
 
             if !updater.isManagedChannel && !capture.isRecording && !capture.isSaving {

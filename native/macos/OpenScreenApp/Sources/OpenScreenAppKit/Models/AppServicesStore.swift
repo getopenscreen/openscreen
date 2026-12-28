@@ -571,8 +571,19 @@ public final class AppServicesStore: ObservableObject {
     }
     @Published public var lastStatusMessage: String?
     @Published public var onnxSegmentationAvailable: Bool = false
-    @Published public var isCapturingShortcut: Bool = false
+    @Published public var isCapturingShortcut: Bool = false {
+        didSet {
+            guard isCapturingShortcut != oldValue else { return }
+            if isCapturingShortcut {
+                GlobalShortcutManager.shared.suspendAll()
+            } else {
+                GlobalShortcutManager.shared.resumeAll()
+            }
+        }
+    }
     @Published public var credentialsRevision: Int = 0
+    /// Notified whenever shortcuts are saved/rebound/reset so global Carbon hotkeys re-register atomically.
+    public var onGlobalShortcutsDidChange: ((ShortcutMapDTO) -> Bool)?
 
     public var hasFalApiKey: Bool {
         OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment) != nil
@@ -640,6 +651,7 @@ public final class AppServicesStore: ObservableObject {
         self.onnxSegmentationAvailable = OnnxSegmentationProbe.isAvailable(configDir: resolvedConfig)
         self.autoZoomAfterRecording = UserDefaults.standard.bool(forKey: "openscreen-auto-zoom-after-recording")
         self.hideDesktopIconsDuringRecording = UserDefaults.standard.bool(forKey: "openscreen-hide-desktop-icons")
+        NativeScreenCaptureManager.shared.captureKeystrokes = self.settings.recordingPrefs.keystrokeOverlayEnabled
 
         refreshSttProbe()
         refreshRecordings()
@@ -659,12 +671,24 @@ public final class AppServicesStore: ObservableObject {
     // MARK: - Settings Persistence
 
     public func saveSettings() {
+        // Keep mirrored RecordingPrefs fields in sync so Rust `save_persisted_settings` never restores stale values.
+        settings.recordingPrefs.countdownSec = settings.recCountdownSec
+        settings.recordingPrefs.recordingsDir = settings.recordingsDir
+        if NativeScreenCaptureManager.shared.captureKeystrokes != settings.recordingPrefs.keystrokeOverlayEnabled {
+            NativeScreenCaptureManager.shared.captureKeystrokes = settings.recordingPrefs.keystrokeOverlayEnabled
+        }
         do {
             try OpenScreenAppServices.saveSettings(configDir: configDir, settings: settings)
             lastStatusMessage = "Settings saved"
         } catch {
             lastStatusMessage = error.localizedDescription
         }
+    }
+
+    public func setKeystrokeOverlayEnabled(_ enabled: Bool) {
+        settings.recordingPrefs.keystrokeOverlayEnabled = enabled
+        NativeScreenCaptureManager.shared.captureKeystrokes = enabled
+        saveSettings()
     }
 
     public func curatedModels(for providerId: String) -> [String] {
@@ -800,14 +824,72 @@ public final class AppServicesStore: ObservableObject {
     public func rebindShortcut(action: ShortcutActionIdDTO, binding: ShortcutBindingDTO) {
         do {
             shortcuts = try OpenScreenAppServices.rebindShortcut(configDir: configDir, action: action, binding: binding)
+            _ = onGlobalShortcutsDidChange?(shortcuts)
         } catch {
             lastStatusMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func validateAndRebindShortcut(
+        action: ShortcutActionIdDTO,
+        binding: ShortcutBindingDTO
+    ) -> ShortcutValidateRebindResultDTO? {
+        let previous = shortcuts
+        do {
+            let result = try OpenScreenAppServices.validateRebindShortcut(
+                configDir: configDir,
+                action: action,
+                binding: binding
+            )
+            if result.ok, let updated = result.map {
+                shortcuts = updated
+                if let rebindHook = onGlobalShortcutsDidChange, !rebindHook(updated) {
+                    // Roll back persisted shortcuts if macOS rejected Carbon hotkey registration.
+                    shortcuts = previous
+                    try? OpenScreenAppServices.saveShortcuts(configDir: configDir, map: previous)
+                    _ = rebindHook(previous)
+                    lastStatusMessage = "macOS could not register that global shortcut."
+                    return ShortcutValidateRebindResultDTO(
+                        ok: false,
+                        swapped: nil,
+                        map: previous,
+                        error: .fixedConflict(label: "System shortcut")
+                    )
+                }
+            }
+            return result
+        } catch {
+            lastStatusMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func saveAndApplyShortcuts(_ nextMap: ShortcutMapDTO) -> Bool {
+        let previous = shortcuts
+        do {
+            try OpenScreenAppServices.saveShortcuts(configDir: configDir, map: nextMap)
+            let reloaded = (try? OpenScreenAppServices.loadShortcuts(configDir: configDir)) ?? nextMap
+            if let rebindHook = onGlobalShortcutsDidChange, !rebindHook(reloaded) {
+                try? OpenScreenAppServices.saveShortcuts(configDir: configDir, map: previous)
+                _ = rebindHook(previous)
+                shortcuts = previous
+                lastStatusMessage = "macOS could not register one or more global shortcuts."
+                return false
+            }
+            shortcuts = reloaded
+            return true
+        } catch {
+            lastStatusMessage = error.localizedDescription
+            return false
         }
     }
 
     public func resetShortcuts() {
         do {
             shortcuts = try OpenScreenAppServices.resetShortcuts(configDir: configDir)
+            _ = onGlobalShortcutsDidChange?(shortcuts)
         } catch {
             lastStatusMessage = error.localizedDescription
         }

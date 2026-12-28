@@ -314,6 +314,10 @@ public struct StylePresetEntryDTO: Codable, Equatable, Identifiable, Sendable {
 
 public enum ShortcutActionIdDTO: String, Codable, CaseIterable, Identifiable, Sendable {
     case toggleRecording
+    case startRecording
+    case pauseResumeRecording
+    case stopRecording
+    case addMarker
     case addZoom
     case addTrim
     case addSpeed
@@ -328,9 +332,98 @@ public enum ShortcutActionIdDTO: String, Codable, CaseIterable, Identifiable, Se
 
     public var id: String { rawValue }
 
+    public static let globalActions: [ShortcutActionIdDTO] = [
+        .startRecording,
+        .pauseResumeRecording,
+        .stopRecording,
+        .addMarker,
+        .toggleRecording,
+    ]
+
+    public static let editorActions: [ShortcutActionIdDTO] = [
+        .addZoom,
+        .addTrim,
+        .addSpeed,
+        .splitClip,
+        .addAnnotation,
+        .addAudio,
+        .recordVoiceover,
+        .duplicate,
+        .playPause,
+        .copy,
+        .paste,
+    ]
+
+    public var isGlobal: Bool {
+        switch self {
+        case .toggleRecording, .startRecording, .pauseResumeRecording, .stopRecording, .addMarker:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        switch raw {
+        case "toggleRecording", "openApp", "toggleHud":
+            self = .toggleRecording
+        case "startRecording":
+            self = .startRecording
+        case "pauseResumeRecording", "pauseRecording", "resumeRecording":
+            self = .pauseResumeRecording
+        case "stopRecording":
+            self = .stopRecording
+        case "addMarker":
+            self = .addMarker
+        case "addZoom":
+            self = .addZoom
+        case "addTrim":
+            self = .addTrim
+        case "addSpeed":
+            self = .addSpeed
+        case "changeLayout", "splitClip", "addCameraFullscreen":
+            self = .splitClip
+        case "addAnnotation":
+            self = .addAnnotation
+        case "addAudio":
+            self = .addAudio
+        case "recordVoiceover":
+            self = .recordVoiceover
+        case "duplicate":
+            self = .duplicate
+        case "playPause":
+            self = .playPause
+        case "copy":
+            self = .copy
+        case "paste":
+            self = .paste
+        default:
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unknown ShortcutActionIdDTO value '\(raw)'"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .splitClip:
+            try container.encode("changeLayout")
+        default:
+            try container.encode(rawValue)
+        }
+    }
+
     public var displayLabel: String {
         switch self {
-        case .toggleRecording: return "Open App"
+        case .toggleRecording: return "Toggle HUD / Open App"
+        case .startRecording: return "Start Recording"
+        case .pauseResumeRecording: return "Pause / Resume Recording"
+        case .stopRecording: return "Stop Recording"
+        case .addMarker: return "Add Recording Marker"
         case .addZoom: return "Add Zoom"
         case .addTrim: return "Add Trim"
         case .addSpeed: return "Add Speed"
@@ -338,7 +431,7 @@ public enum ShortcutActionIdDTO: String, Codable, CaseIterable, Identifiable, Se
         case .addAnnotation: return "Add Annotation"
         case .addAudio: return "Add Audio Track"
         case .recordVoiceover: return "Record voice in Transcript"
-        case .duplicate: return "Delete Selected"
+        case .duplicate: return "Duplicate Selected"
         case .playPause: return "Play / Pause"
         case .copy: return "Copy Selected"
         case .paste: return "Paste"
@@ -359,6 +452,16 @@ public struct ShortcutBindingDTO: Codable, Equatable, Sendable {
         self.alt = alt
     }
 
+    /// Global hotkeys (PR #1809) MUST carry at least one modifier (Cmd/Ctrl, Option/Alt,
+    /// or Shift) OR be a function key (`F1..F24`), so bare letters cannot hijack OS typing.
+    public var isValidGlobalBinding: Bool {
+        if vk == 0 || [0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5].contains(vk) {
+            return false
+        }
+        let isFunctionKey = (0x70...0x87).contains(vk)
+        return ctrl || shift || alt || isFunctionKey
+    }
+
     public var keyLabel: String {
         switch vk {
         case 0x20: return "Space"
@@ -370,7 +473,7 @@ public struct ShortcutBindingDTO: Codable, Equatable, Sendable {
         case 0x2E: return "Delete"
         case 0x0D: return "Return"
         case 0x1B: return "Esc"
-        case 0x70...0x7B: return "F\(vk - 0x70 + 1)"
+        case 0x70...0x87: return "F\(vk - 0x70 + 1)"
         case 0x30...0x39, 0x41...0x5A:
             if let scalar = UnicodeScalar(Int(vk)) {
                 return String(Character(scalar))
@@ -400,7 +503,76 @@ public struct ShortcutMapDTO: Codable, Equatable, Sendable {
     }
 
     public func binding(for action: ShortcutActionIdDTO) -> ShortcutBindingDTO? {
-        bindings[action.rawValue]
+        if action == .splitClip {
+            return bindings["changeLayout"] ?? bindings["splitClip"]
+        }
+        return bindings[action.rawValue]
+    }
+}
+
+public enum ShortcutRebindErrorDTO: Codable, Equatable, Sendable {
+    case modifierRequiredForGlobal
+    case unsafeGlobalSwap(conflictingAction: ShortcutActionIdDTO)
+    case fixedConflict(label: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case conflictingAction
+        case label
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "modifierRequiredForGlobal":
+            self = .modifierRequiredForGlobal
+        case "unsafeGlobalSwap":
+            self = .unsafeGlobalSwap(
+                conflictingAction: try c.decode(ShortcutActionIdDTO.self, forKey: .conflictingAction)
+            )
+        case "fixedConflict":
+            self = .fixedConflict(label: try c.decode(String.self, forKey: .label))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind,
+                in: c,
+                debugDescription: "Unknown ShortcutRebindErrorDTO kind '\(kind)'"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .modifierRequiredForGlobal:
+            try c.encode("modifierRequiredForGlobal", forKey: .kind)
+        case let .unsafeGlobalSwap(conflictingAction):
+            try c.encode("unsafeGlobalSwap", forKey: .kind)
+            try c.encode(conflictingAction, forKey: .conflictingAction)
+        case let .fixedConflict(label):
+            try c.encode("fixedConflict", forKey: .kind)
+            try c.encode(label, forKey: .label)
+        }
+    }
+}
+
+public struct ShortcutValidateRebindResultDTO: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let swapped: ShortcutActionIdDTO?
+    public let map: ShortcutMapDTO?
+    public let error: ShortcutRebindErrorDTO?
+
+    public init(
+        ok: Bool,
+        swapped: ShortcutActionIdDTO? = nil,
+        map: ShortcutMapDTO? = nil,
+        error: ShortcutRebindErrorDTO? = nil
+    ) {
+        self.ok = ok
+        self.swapped = swapped
+        self.map = map
+        self.error = error
     }
 }
 
@@ -434,6 +606,69 @@ public struct NativeTtsAudioConfigDTO: Codable, Equatable, Sendable {
     }
 }
 
+public struct RecordingPrefsDTO: Codable, Equatable, Sendable {
+    public var systemAudio: Bool
+    public var micEnabled: Bool
+    public var cameraEnabled: Bool
+    public var micDeviceId: String?
+    public var camDeviceId: String?
+    public var cameraQuality: String
+    public var editableCursor: Bool
+    public var autoZoom: Bool
+    public var hideDesktopIcons: Bool
+    public var keystrokeOverlayEnabled: Bool
+    public var countdownSec: UInt8
+    public var recordingsDir: String?
+    public var uiLocale: String?
+
+    public init(
+        systemAudio: Bool = false,
+        micEnabled: Bool = false,
+        cameraEnabled: Bool = false,
+        micDeviceId: String? = nil,
+        camDeviceId: String? = nil,
+        cameraQuality: String = "2160p",
+        editableCursor: Bool = true,
+        autoZoom: Bool = true,
+        hideDesktopIcons: Bool = false,
+        keystrokeOverlayEnabled: Bool = false,
+        countdownSec: UInt8 = 0,
+        recordingsDir: String? = nil,
+        uiLocale: String? = nil
+    ) {
+        self.systemAudio = systemAudio
+        self.micEnabled = micEnabled
+        self.cameraEnabled = cameraEnabled
+        self.micDeviceId = micDeviceId
+        self.camDeviceId = camDeviceId
+        self.cameraQuality = cameraQuality
+        self.editableCursor = editableCursor
+        self.autoZoom = autoZoom
+        self.hideDesktopIcons = hideDesktopIcons
+        self.keystrokeOverlayEnabled = keystrokeOverlayEnabled
+        self.countdownSec = countdownSec
+        self.recordingsDir = recordingsDir
+        self.uiLocale = uiLocale
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.systemAudio = try c.decodeIfPresent(Bool.self, forKey: .systemAudio) ?? false
+        self.micEnabled = try c.decodeIfPresent(Bool.self, forKey: .micEnabled) ?? false
+        self.cameraEnabled = try c.decodeIfPresent(Bool.self, forKey: .cameraEnabled) ?? false
+        self.micDeviceId = try c.decodeIfPresent(String.self, forKey: .micDeviceId)
+        self.camDeviceId = try c.decodeIfPresent(String.self, forKey: .camDeviceId)
+        self.cameraQuality = try c.decodeIfPresent(String.self, forKey: .cameraQuality) ?? "2160p"
+        self.editableCursor = try c.decodeIfPresent(Bool.self, forKey: .editableCursor) ?? true
+        self.autoZoom = try c.decodeIfPresent(Bool.self, forKey: .autoZoom) ?? true
+        self.hideDesktopIcons = try c.decodeIfPresent(Bool.self, forKey: .hideDesktopIcons) ?? false
+        self.keystrokeOverlayEnabled = try c.decodeIfPresent(Bool.self, forKey: .keystrokeOverlayEnabled) ?? false
+        self.countdownSec = try c.decodeIfPresent(UInt8.self, forKey: .countdownSec) ?? 0
+        self.recordingsDir = try c.decodeIfPresent(String.self, forKey: .recordingsDir)
+        self.uiLocale = try c.decodeIfPresent(String.self, forKey: .uiLocale)
+    }
+}
+
 public struct PersistedNativeSettingsDTO: Codable, Equatable, Sendable {
     public var llmConfig: LlmConfigDTO
     public var mcpSettings: McpSettingsDTO
@@ -441,6 +676,9 @@ public struct PersistedNativeSettingsDTO: Codable, Equatable, Sendable {
     public var ttsAudioConfig: NativeTtsAudioConfigDTO
     public var recordingsDir: String?
     public var recCountdownSec: UInt8
+    public var recordingPrefs: RecordingPrefsDTO
+    public var successfulExports: UInt32
+    public var starPromptDismissed: Bool
 
     public init(
         llmConfig: LlmConfigDTO = LlmConfigDTO(provider: "google", model: "gemini-3-flash-preview", allowAgentEdits: true),
@@ -448,7 +686,10 @@ public struct PersistedNativeSettingsDTO: Codable, Equatable, Sendable {
         audioConfig: AudioConfigDTO = AudioConfigDTO(),
         ttsAudioConfig: NativeTtsAudioConfigDTO = NativeTtsAudioConfigDTO(),
         recordingsDir: String? = nil,
-        recCountdownSec: UInt8 = 3
+        recCountdownSec: UInt8 = 3,
+        recordingPrefs: RecordingPrefsDTO = RecordingPrefsDTO(),
+        successfulExports: UInt32 = 0,
+        starPromptDismissed: Bool = false
     ) {
         self.llmConfig = llmConfig
         self.mcpSettings = mcpSettings
@@ -456,6 +697,23 @@ public struct PersistedNativeSettingsDTO: Codable, Equatable, Sendable {
         self.ttsAudioConfig = ttsAudioConfig
         self.recordingsDir = recordingsDir
         self.recCountdownSec = recCountdownSec
+        self.recordingPrefs = recordingPrefs
+        self.successfulExports = successfulExports
+        self.starPromptDismissed = starPromptDismissed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.llmConfig = try c.decodeIfPresent(LlmConfigDTO.self, forKey: .llmConfig)
+            ?? LlmConfigDTO(provider: "google", model: "gemini-3-flash-preview", allowAgentEdits: true)
+        self.mcpSettings = try c.decodeIfPresent(McpSettingsDTO.self, forKey: .mcpSettings) ?? McpSettingsDTO()
+        self.audioConfig = try c.decodeIfPresent(AudioConfigDTO.self, forKey: .audioConfig) ?? AudioConfigDTO()
+        self.ttsAudioConfig = try c.decodeIfPresent(NativeTtsAudioConfigDTO.self, forKey: .ttsAudioConfig) ?? NativeTtsAudioConfigDTO()
+        self.recordingsDir = try c.decodeIfPresent(String.self, forKey: .recordingsDir)
+        self.recCountdownSec = try c.decodeIfPresent(UInt8.self, forKey: .recCountdownSec) ?? 0
+        self.recordingPrefs = try c.decodeIfPresent(RecordingPrefsDTO.self, forKey: .recordingPrefs) ?? RecordingPrefsDTO()
+        self.successfulExports = try c.decodeIfPresent(UInt32.self, forKey: .successfulExports) ?? 0
+        self.starPromptDismissed = try c.decodeIfPresent(Bool.self, forKey: .starPromptDismissed) ?? false
     }
 }
 
@@ -841,3 +1099,270 @@ public struct UiCatalogsDTO: Codable, Equatable, Sendable {
     public let falVoiceModels: [FalMediaModelSpecDTO]
     public let falLipSyncModels: [FalMediaModelSpecDTO]
 }
+
+// MARK: - Chantier D SSOT DTOs (#1820, #1632, #1575, #1809, #1633)
+
+public struct HudWindowRectDTO: Codable, Equatable, Sendable {
+    public let x: Float
+    public let y: Float
+    public let width: Float
+    public let height: Float
+
+    public init(x: Float, y: Float, width: Float, height: Float) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
+public struct MarqueeRingSampleDTO: Codable, Equatable, Sendable {
+    public let sweepTurns: Float
+    public let sweepRadians: Float
+    public let opacity: Float
+    public let borderPx: Float
+    public let cornerRadiusPx: Float
+    public let finished: Bool
+
+    public init(
+        sweepTurns: Float,
+        sweepRadians: Float,
+        opacity: Float,
+        borderPx: Float = 6.0,
+        cornerRadiusPx: Float = 24.0,
+        finished: Bool = false
+    ) {
+        self.sweepTurns = sweepTurns
+        self.sweepRadians = sweepRadians
+        self.opacity = opacity
+        self.borderPx = borderPx
+        self.cornerRadiusPx = cornerRadiusPx
+        self.finished = finished
+    }
+}
+
+public typealias MarqueeRingSample = MarqueeRingSampleDTO
+
+public struct SidecarMarkerEntryDTO: Codable, Equatable, Sendable {
+    public var id: String?
+    public var tMs: Double
+    public var label: String?
+    public var color: String?
+
+    public init(id: String? = nil, tMs: Double, label: String? = nil, color: String? = nil) {
+        self.id = id
+        self.tMs = tMs
+        self.label = label
+        self.color = color
+    }
+}
+
+public struct ProjectedTimelineMarkerDTO: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let assetId: String
+    public let clipId: String
+    public let tMs: Double
+    public let rawSec: Double
+    public let label: String?
+    public let color: String?
+    public let formattedTime: String
+
+    public init(
+        id: String,
+        assetId: String,
+        clipId: String,
+        tMs: Double,
+        rawSec: Double,
+        label: String? = nil,
+        color: String? = nil,
+        formattedTime: String
+    ) {
+        self.id = id
+        self.assetId = assetId
+        self.clipId = clipId
+        self.tMs = tMs
+        self.rawSec = rawSec
+        self.label = label
+        self.color = color
+        self.formattedTime = formattedTime
+    }
+}
+
+public typealias ProjectedTimelineMarker = ProjectedTimelineMarkerDTO
+
+public enum KeystrokeModifiers {
+    public static let ctrl: UInt8 = 1 << 0
+    public static let shift: UInt8 = 1 << 1
+    public static let alt: UInt8 = 1 << 2
+    public static let meta: UInt8 = 1 << 3
+}
+
+public struct KeystrokeEventDTO: Codable, Equatable, Sendable {
+    public let tMs: UInt64
+    public let durationMs: UInt64
+    public let vk: UInt16
+    public let modifiers: UInt8
+    public let label: String
+
+    public init(
+        tMs: UInt64,
+        durationMs: UInt64 = 1_300,
+        vk: UInt16,
+        modifiers: UInt8,
+        label: String
+    ) {
+        self.tMs = tMs
+        self.durationMs = durationMs
+        self.vk = vk
+        self.modifiers = modifiers
+        self.label = label
+    }
+}
+
+public struct KeystrokeTrackDTO: Codable, Equatable, Sendable {
+    public var version: UInt32
+    public var platform: String
+    public var events: [KeystrokeEventDTO]
+
+    public init(version: UInt32 = 1, platform: String = "macos", events: [KeystrokeEventDTO] = []) {
+        self.version = version
+        self.platform = platform
+        self.events = events
+    }
+}
+
+public enum KeystrokePositionDTO: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
+    case bottomCenter = "bottom-center"
+    case bottomLeft = "bottom-left"
+    case bottomRight = "bottom-right"
+    case topCenter = "top-center"
+    case topLeft = "top-left"
+    case topRight = "top-right"
+
+    public var id: String { rawValue }
+}
+
+public enum KeystrokeSizeDTO: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
+    case small
+    case medium
+    case large
+
+    public var id: String { rawValue }
+}
+
+public enum KeystrokeThemeDTO: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
+    case dark
+    case light
+    case glass
+
+    public var id: String { rawValue }
+}
+
+public struct KeystrokeOverlaySettingsDTO: Codable, Equatable, Sendable {
+    public var showKeystrokes: Bool
+    public var position: KeystrokePositionDTO
+    public var size: KeystrokeSizeDTO
+    public var theme: KeystrokeThemeDTO
+
+    public init(
+        showKeystrokes: Bool = false,
+        position: KeystrokePositionDTO = .bottomCenter,
+        size: KeystrokeSizeDTO = .medium,
+        theme: KeystrokeThemeDTO = .dark
+    ) {
+        self.showKeystrokes = showKeystrokes
+        self.position = position
+        self.size = size
+        self.theme = theme
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.showKeystrokes = try c.decodeIfPresent(Bool.self, forKey: .showKeystrokes) ?? false
+        self.position = try c.decodeIfPresent(KeystrokePositionDTO.self, forKey: .position) ?? .bottomCenter
+        self.size = try c.decodeIfPresent(KeystrokeSizeDTO.self, forKey: .size) ?? .medium
+        self.theme = try c.decodeIfPresent(KeystrokeThemeDTO.self, forKey: .theme) ?? .dark
+    }
+}
+
+public typealias KeystrokeOverlaySettings = KeystrokeOverlaySettingsDTO
+
+public enum HotkeyNoticeKindDTO: Codable, Equatable, Sendable {
+    case started
+    case paused
+    case resumed
+    case stopped
+    case markerAdded(count: Int)
+    case selectSource
+    case toggleHud
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case count
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "started": self = .started
+        case "paused": self = .paused
+        case "resumed": self = .resumed
+        case "stopped": self = .stopped
+        case "markerAdded": self = .markerAdded(count: try c.decode(Int.self, forKey: .count))
+        case "selectSource": self = .selectSource
+        case "toggleHud": self = .toggleHud
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind,
+                in: c,
+                debugDescription: "Unknown HotkeyNoticeKindDTO kind '\(kind)'"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .started:
+            try c.encode("started", forKey: .kind)
+        case .paused:
+            try c.encode("paused", forKey: .kind)
+        case .resumed:
+            try c.encode("resumed", forKey: .kind)
+        case .stopped:
+            try c.encode("stopped", forKey: .kind)
+        case let .markerAdded(count):
+            try c.encode("markerAdded", forKey: .kind)
+            try c.encode(count, forKey: .count)
+        case .selectSource:
+            try c.encode("selectSource", forKey: .kind)
+        case .toggleHud:
+            try c.encode("toggleHud", forKey: .kind)
+        }
+    }
+}
+
+public struct HotkeyNoticePayloadDTO: Codable, Equatable, Sendable {
+    public let kind: HotkeyNoticeKindDTO
+    public let message: String
+    public let shortcutLabel: String?
+    public let durationMs: UInt64
+    public let accent: String
+
+    public init(
+        kind: HotkeyNoticeKindDTO,
+        message: String,
+        shortcutLabel: String? = nil,
+        durationMs: UInt64 = 1_800,
+        accent: String = "mint"
+    ) {
+        self.kind = kind
+        self.message = message
+        self.shortcutLabel = shortcutLabel
+        self.durationMs = durationMs
+        self.accent = accent
+    }
+}
+
+public typealias HotkeyNoticePayload = HotkeyNoticePayloadDTO

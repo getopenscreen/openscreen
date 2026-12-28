@@ -323,15 +323,16 @@ public struct ShortcutsModalView: View {
         self._draftShortcuts = State(initialValue: normalized)
     }
 
-    public nonisolated static let configurableActions: [ShortcutActionIdDTO] = [
-        .toggleRecording, .addZoom, .addTrim, .addSpeed, .splitClip,
-        .addAnnotation, .addAudio, .recordVoiceover, .duplicate,
-        .playPause, .copy, .paste,
-    ]
+    public nonisolated static let configurableActions: [ShortcutActionIdDTO] =
+        ShortcutActionIdDTO.globalActions + ShortcutActionIdDTO.editorActions
 
     public nonisolated static func defaultBinding(for action: ShortcutActionIdDTO) -> ShortcutBindingDTO {
         switch action {
         case .toggleRecording: return ShortcutBindingDTO(vk: 0x4F, ctrl: true, shift: true)
+        case .startRecording: return ShortcutBindingDTO(vk: 0x52, ctrl: false, shift: true, alt: true)
+        case .pauseResumeRecording: return ShortcutBindingDTO(vk: 0x50, ctrl: false, shift: true, alt: true)
+        case .stopRecording: return ShortcutBindingDTO(vk: 0x53, ctrl: false, shift: true, alt: true)
+        case .addMarker: return ShortcutBindingDTO(vk: 0x4D, ctrl: false, shift: true, alt: true)
         case .addZoom: return ShortcutBindingDTO(vk: 0x5A)
         case .addTrim: return ShortcutBindingDTO(vk: 0x54)
         case .addSpeed: return ShortcutBindingDTO(vk: 0x53)
@@ -407,8 +408,18 @@ public struct ShortcutsModalView: View {
         draftShortcuts != initialShortcuts
     }
 
-    private func actionLabel(_ action: ShortcutActionIdDTO) -> String {
+    public nonisolated static func localizedActionLabel(_ action: ShortcutActionIdDTO, isFr: Bool) -> String {
         switch action {
+        case .toggleRecording:
+            return isFr ? "Afficher / Masquer le HUD" : "Toggle HUD / Open App"
+        case .startRecording:
+            return isFr ? "Démarrer l’enregistrement" : "Start Recording"
+        case .pauseResumeRecording:
+            return isFr ? "Pause / Reprendre l’enregistrement" : "Pause / Resume Recording"
+        case .stopRecording:
+            return isFr ? "Arrêter l’enregistrement" : "Stop Recording"
+        case .addMarker:
+            return isFr ? "Ajouter un marqueur d’enregistrement" : "Add Recording Marker"
         case .addAudio:
             return i18n.pick(en: "Import music or sound effects", fr: "Importer musique ou effets sonores", fa: "وارد کردن موسیقی یا افکت صوتی")
         case .recordVoiceover:
@@ -420,11 +431,22 @@ public struct ShortcutsModalView: View {
         case .playPause:
             return i18n.pick(en: "Play / Pause", fr: "Lecture / Pause", fa: "پخش / مکث")
         case .copy:
+            return isFr ? "Copier" : "Copy"
+        case .paste:
+            return isFr ? "Coller" : "Paste"
+        default:
+            return action.displayLabel
+        }
+    }
+
+    private func actionLabel(_ action: ShortcutActionIdDTO) -> String {
+        switch action {
+        case .copy:
             return i18n.string("menu.copy")
         case .paste:
             return i18n.string("menu.paste")
         default:
-            return action.displayLabel
+            return Self.localizedActionLabel(action, isFr: isFr)
         }
     }
 
@@ -507,52 +529,25 @@ public struct ShortcutsModalView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(i18n.string("shortcuts.configurable"))
+                    Text(i18n.string("shortcuts.recordingGlobal"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(p.muted)
 
                     VStack(spacing: 6) {
-                        ForEach(Self.configurableActions) { action in
-                            let current = Self.binding(in: draftShortcuts, for: action)
-                            let defaultVal = Self.defaultBinding(for: action)
-                            let isCustomized = (current != defaultVal)
-                            let isCapturing = capturingAction == action
-                            let isConflictRow = pendingConflict?.targetAction == action || pendingConflict?.existingAction == action
+                        ForEach(ShortcutActionIdDTO.globalActions) { action in
+                            shortcutRow(action, palette: p)
+                        }
+                    }
 
-                            HStack(spacing: 8) {
-                                Text(actionLabel(action))
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(isConflictRow ? p.warn : p.fg)
-                                Spacer()
-                                Button {
-                                    startCapturing(action)
-                                } label: {
-                                    Text(isCapturing ? i18n.string("shortcuts.pressKey") : (current?.macOSKeycap ?? i18n.string("shortcuts.unbound")))
-                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(isCapturing ? p.brand : p.fg2)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(isCapturing ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7)
-                                                .stroke(isCapturing ? p.brand : (isConflictRow ? p.warn : p.border), lineWidth: 1)
-                                        )
-                                }
-                                .buttonStyle(.osPlain)
+                    Divider().overlay(p.border)
 
-                                Button {
-                                    resetSingleAction(action)
-                                } label: {
-                                    LucideIconView("rotate-ccw", size: 12, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
-                                        .foregroundStyle(isCustomized ? p.fg2 : p.muted.opacity(0.3))
-                                        .frame(width: 24, height: 24)
-                                        .background(isCustomized ? p.surface2 : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                                }
-                                .buttonStyle(.osPlain)
-                                .disabled(!isCustomized)
-                                .help(osNative: i18n.pick(en: "Reset to default (\(defaultVal.macOSKeycap))", fr: "Réinitialiser ce raccourci (\(defaultVal.macOSKeycap))", fa: "بازنشانی به پیش‌فرض (\(defaultVal.macOSKeycap))"))
-                            }
-                            .padding(.vertical, 2)
+                    Text(i18n.string("shortcuts.editor"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.muted)
+
+                    VStack(spacing: 6) {
+                        ForEach(ShortcutActionIdDTO.editorActions) { action in
+                            shortcutRow(action, palette: p)
                         }
                     }
 
@@ -614,8 +609,9 @@ public struct ShortcutsModalView: View {
 
                 Button {
                     stopCapturing()
-                    commitDraftShortcuts()
-                    closeEditorModal(onClose, fallback: dismiss)
+                    if commitDraftShortcuts() {
+                        closeEditorModal(onClose, fallback: dismiss)
+                    }
                 } label: {
                     Text(i18n.string("settings.save"))
                         .font(.system(size: 13, weight: .semibold))
@@ -643,6 +639,49 @@ public struct ShortcutsModalView: View {
         .onDisappear { stopCapturing() }
     }
 
+    private func shortcutRow(_ action: ShortcutActionIdDTO, palette p: ResolvedThemePalette) -> some View {
+        let current = Self.binding(in: draftShortcuts, for: action)
+        let defaultVal = Self.defaultBinding(for: action)
+        let isCustomized = (current != defaultVal)
+        let isCapturing = capturingAction == action
+        let isConflictRow = pendingConflict?.targetAction == action || pendingConflict?.existingAction == action
+
+        return HStack(spacing: 8) {
+            Text(actionLabel(action))
+                .font(.system(size: 13))
+                .foregroundStyle(isConflictRow ? p.warn : p.fg)
+            Spacer()
+            Button {
+                startCapturing(action)
+            } label: {
+                Text(isCapturing ? i18n.string("shortcuts.pressKey") : (current?.macOSKeycap ?? i18n.string("shortcuts.unbound")))
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isCapturing ? p.brand : p.fg2)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(isCapturing ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(isCapturing ? p.brand : (isConflictRow ? p.warn : p.border), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.osPlain)
+
+            Button {
+                resetSingleAction(action)
+            } label: {
+                LucideIconView("rotate-ccw", size: 12, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                    .foregroundStyle(isCustomized ? p.fg2 : p.muted.opacity(0.3))
+                    .frame(width: 24, height: 24)
+                    .background(isCustomized ? p.surface2 : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.osPlain)
+            .disabled(!isCustomized)
+            .help(osNative: i18n.pick(en: "Reset to default (\(defaultVal.macOSKeycap))", fr: "Réinitialiser ce raccourci (\(defaultVal.macOSKeycap))", fa: "بازنشانی به پیش‌فرض (\(defaultVal.macOSKeycap))"))
+        }
+        .padding(.vertical, 2)
+    }
+
     private func fixedShortcutRow(_ label: String, keycap: String, palette p: ResolvedThemePalette) -> some View {
         HStack {
             Text(label)
@@ -660,6 +699,13 @@ public struct ShortcutsModalView: View {
     }
 
     private func applyProposedBinding(_ binding: ShortcutBindingDTO, to action: ShortcutActionIdDTO) {
+        if action.isGlobal && !binding.isValidGlobalBinding {
+            pendingConflict = nil
+            fixedConflictMessage = isFr
+                ? "Les raccourcis globaux nécessitent au moins un modificateur (Cmd, Option ou Shift) ou une touche de fonction (F1–F24)."
+                : "Global hotkeys require at least one modifier (Cmd, Option, or Shift) or a function key (F1–F24)."
+            return
+        }
         if let fixed = Self.fixedConflictLabel(for: binding) {
             pendingConflict = nil
             fixedConflictMessage = isFr
@@ -670,6 +716,15 @@ public struct ShortcutsModalView: View {
         if let existing = Self.configurableActions.first(where: { other in
             other != action && Self.binding(in: draftShortcuts, for: other) == binding
         }) {
+            let previousTargetBinding = Self.binding(in: draftShortcuts, for: action)
+                ?? Self.defaultBinding(for: action)
+            if existing.isGlobal && !previousTargetBinding.isValidGlobalBinding {
+                pendingConflict = nil
+                fixedConflictMessage = isFr
+                    ? "Impossible d’échanger avec le raccourci global « \(actionLabel(existing)) » : « \(previousTargetBinding.macOSKeycap) » ne comporte pas de modificateur."
+                    : "Cannot swap with global hotkey \"\(actionLabel(existing))\" because \"\(previousTargetBinding.macOSKeycap)\" has no modifier."
+                return
+            }
             fixedConflictMessage = nil
             pendingConflict = ShortcutConflictDraft(
                 targetAction: action,
@@ -686,6 +741,13 @@ public struct ShortcutsModalView: View {
     private func performSwap(_ conflict: ShortcutConflictDraft) {
         let previousTargetBinding = Self.binding(in: draftShortcuts, for: conflict.targetAction)
             ?? Self.defaultBinding(for: conflict.targetAction)
+        if conflict.existingAction.isGlobal && !previousTargetBinding.isValidGlobalBinding {
+            pendingConflict = nil
+            fixedConflictMessage = isFr
+                ? "Impossible d’échanger avec le raccourci global « \(actionLabel(conflict.existingAction)) » : « \(previousTargetBinding.macOSKeycap) » ne comporte pas de modificateur."
+                : "Cannot swap with global hotkey \"\(actionLabel(conflict.existingAction))\" because \"\(previousTargetBinding.macOSKeycap)\" has no modifier."
+            return
+        }
         Self.setBinding(conflict.proposedBinding, for: conflict.targetAction, in: &draftShortcuts)
         Self.setBinding(previousTargetBinding, for: conflict.existingAction, in: &draftShortcuts)
         pendingConflict = nil
@@ -698,14 +760,16 @@ public struct ShortcutsModalView: View {
         applyProposedBinding(def, to: action)
     }
 
-    private func commitDraftShortcuts() {
-        guard hasUnsavedDraftChanges else { return }
-        do {
-            try OpenScreenAppServices.saveShortcuts(configDir: services.configDir, map: draftShortcuts)
-            services.shortcuts = (try? OpenScreenAppServices.loadShortcuts(configDir: services.configDir)) ?? draftShortcuts
-        } catch {
-            services.lastStatusMessage = error.localizedDescription
+    @discardableResult
+    private func commitDraftShortcuts() -> Bool {
+        guard hasUnsavedDraftChanges else { return true }
+        let applied = services.saveAndApplyShortcuts(draftShortcuts)
+        if !applied {
+            fixedConflictMessage = isFr
+                ? "macOS n’a pas pu enregistrer l’un des raccourcis globaux. Les raccourcis précédents ont été restaurés."
+                : "macOS could not register one or more global hotkeys. Previous shortcuts were restored."
         }
+        return applied
     }
 
     private func startCapturing(_ action: ShortcutActionIdDTO) {
@@ -762,6 +826,10 @@ public struct ShortcutsModalView: View {
             alt: modifiers.contains(.option)
         )
         return configurableActions.first { (binding(in: map, for: $0) ?? defaultBinding(for: $0)) == pressed }
+    }
+
+    public nonisolated static func mapKeyEventToVirtualKey(keyCode: UInt16, character: String?) -> UInt16 {
+        virtualKey(keyCode: keyCode, character: character)
     }
 
     private nonisolated static func virtualKey(keyCode: UInt16, character: String?) -> UInt16 {

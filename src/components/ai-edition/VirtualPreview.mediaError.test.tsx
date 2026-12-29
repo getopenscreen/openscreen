@@ -2,7 +2,8 @@
 import "@testing-library/jest-dom";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AxcutClip } from "@/lib/ai-edition/schema";
+import { type AxcutClip, createEmptyDocument } from "@/lib/ai-edition/schema";
+import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { RELOAD_WINDOW_MS, RETRY_DELAYS_MS } from "./mediaError";
 import { type VideoSource, VirtualPreview } from "./VirtualPreview";
 
@@ -33,6 +34,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	useProjectStore.setState({ document: null, projectId: null });
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 	vi.restoreAllMocks();
@@ -491,5 +493,92 @@ describe("VirtualPreview loudness measurement across a Retry", () => {
 		await act(async () => {});
 		expect(getLoudnessGain).toHaveBeenCalledTimes(2);
 		expect(getLoudnessGain).toHaveBeenLastCalledWith("/tmp/a1.mp4");
+	});
+
+	it("invalidates every target for the recording even when Retry is pressed with normalization Off", async () => {
+		const getLoudnessGain = vi
+			.fn<(path: string, target?: number) => Promise<{ success: boolean; gainDb: number }>>()
+			.mockResolvedValueOnce({ success: false, gainDb: 0 })
+			.mockResolvedValueOnce({ success: false, gainDb: 0 })
+			.mockResolvedValue({ success: true, gainDb: -8 });
+		vi.stubGlobal("electronAPI", { getLoudnessGain });
+		const document = createEmptyDocument({ projectId: "retry", title: "Retry" });
+		const setPreset = (recordingNormalization: string) =>
+			act(() =>
+				useProjectStore.setState({
+					document: { ...document, legacyEditor: { recordingNormalization } },
+				}),
+			);
+		setPreset("default");
+		const sources: VideoSource[] = [
+			{ id: "a1", src: "file:///tmp/a1.mp4", filePath: "/tmp/a1.mp4", label: "a1" },
+		];
+		const { bumpRetryToken, view } = mount([clip("clip_1", "a1", 0)], sources);
+		await act(async () => {
+			await Promise.resolve();
+		});
+		setPreset("-14");
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(getLoudnessGain.mock.calls).toEqual([["/tmp/a1.mp4"], ["/tmp/a1.mp4", -14]]);
+
+		setPreset("off");
+		bumpRetryToken(1);
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(getLoudnessGain).toHaveBeenCalledTimes(2);
+		const audio = view.container.querySelector<HTMLAudioElement>(
+			'[data-testid="preview-audio-primary"]',
+		);
+		expect(audio?.volume).toBe(1);
+
+		setPreset("default");
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(audio?.volume).toBeCloseTo(10 ** (-8 / 20));
+		setPreset("-14");
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(audio?.volume).toBeCloseTo(10 ** (-8 / 20));
+		expect(getLoudnessGain.mock.calls).toEqual([
+			["/tmp/a1.mp4"],
+			["/tmp/a1.mp4", -14],
+			["/tmp/a1.mp4"],
+			["/tmp/a1.mp4", -14],
+		]);
+	});
+
+	it("ignores a stale measurement that finishes after Retry", async () => {
+		let finishOldMeasurement!: (value: { success: boolean; gainDb: number }) => void;
+		const oldMeasurement = new Promise<{ success: boolean; gainDb: number }>((resolve) => {
+			finishOldMeasurement = resolve;
+		});
+		const getLoudnessGain = vi
+			.fn<(path: string) => Promise<{ success: boolean; gainDb: number }>>()
+			.mockReturnValueOnce(oldMeasurement)
+			.mockResolvedValueOnce({ success: true, gainDb: -8 });
+		vi.stubGlobal("electronAPI", { getLoudnessGain });
+		const sources: VideoSource[] = [
+			{ id: "a1", src: "file:///tmp/a1.mp4", filePath: "/tmp/a1.mp4", label: "a1" },
+		];
+		const { bumpRetryToken, view } = mount([clip("clip_1", "a1", 0)], sources);
+		bumpRetryToken(1);
+		await act(async () => {
+			await Promise.resolve();
+		});
+		const audio = view.container.querySelector<HTMLAudioElement>(
+			'[data-testid="preview-audio-primary"]',
+		);
+		expect(getLoudnessGain).toHaveBeenCalledTimes(2);
+		expect(audio?.volume).toBeCloseTo(10 ** (-8 / 20));
+		await act(async () => {
+			finishOldMeasurement({ success: false, gainDb: 0 });
+			await oldMeasurement;
+		});
+		expect(audio?.volume).toBeCloseTo(10 ** (-8 / 20));
 	});
 });

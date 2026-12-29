@@ -2130,45 +2130,57 @@ pub fn assemble_concatenated_pcm(
 /// `trimEnd ?? durationSec`.
 ///
 /// A track whose file has no decodable audio is skipped — the same degradation a
-/// stream-less clip gets.
+/// stream-less clip gets. Loudness scans share the export cancellation control.
 ///
 /// Voiceovers go in first, because they are part of what the music ducks under: once they
 /// are summed, the programme IS the voice — the recording's own audio plus every take — and
 /// `duck_curve` reads it to lower each music bed while someone speaks.
-pub fn mix_external_tracks(mut programme: PlanarPcm, tracks: &[SceneAudioTrack]) -> PlanarPcm {
+pub fn mix_external_tracks(
+    mut programme: PlanarPcm,
+    tracks: &[SceneAudioTrack],
+    control: &ExportControl,
+) -> Result<PlanarPcm> {
+    control.check()?;
     if programme.first().map_or(true, Vec::is_empty) {
-        return programme;
+        return Ok(programme);
     }
     let (voice, music): (Vec<&SceneAudioTrack>, Vec<&SceneAudioTrack>) = tracks
         .iter()
         .partition(|track| track.kind == SceneAudioTrackKind::Voiceover);
     for track in voice {
-        overlay_external_track(&mut programme, track, &[]);
+        overlay_external_track(&mut programme, track, &[], control)?;
     }
     if !music.is_empty() {
         let duck = duck_curve(&programme);
         for track in music {
-            overlay_external_track(&mut programme, track, &duck);
+            overlay_external_track(&mut programme, track, &duck, control)?;
         }
     }
-    programme
+    control.check()?;
+    Ok(programme)
 }
 
 /// One entry of `mix_external_tracks`: decode its window, level it, sum it in under `duck`.
-fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, duck: &[f32]) {
+fn overlay_external_track(
+    programme: &mut PlanarPcm,
+    track: &SceneAudioTrack,
+    duck: &[f32],
+    control: &ExportControl,
+) -> Result<()> {
+    control.check()?;
     let programme_len = programme.first().map(Vec::len).unwrap_or(0);
     let offset = (track.start_sec.max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round() as usize;
     // A track that starts at or past the programme end contributes nothing —
     // skip it before decoding anything.
     if offset >= programme_len {
-        return;
+        return Ok(());
     }
     let trim_start = track.trim_start_sec.max(0.0);
     let Some(trim_end_full) = track.trim_end_sec else {
         // Without a concrete end there is no safe window to decode (see the doc
         // comment); the renderer always resolves one, so this only guards a
         // hand-written scene.
-        return;
+        return Ok(());
     };
     // Cap the decode window at the room left in the programme. Everything past
     // `offset` that overflows is discarded by `overlay_track_pcm` anyway, so
@@ -2182,19 +2194,20 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     let full_len =
         ((trim_end_full - trim_start).max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64) as usize;
     if trim_end <= trim_start {
-        return;
+        return Ok(());
     }
     let decoded = match decode_clip_audio(&track.path, trim_start, trim_end) {
         Ok(Some(pcm)) => pcm,
-        _ => return,
+        _ => return Ok(()),
     };
     // The app's own range is -60..+12 dB (the inspector slider); clamping at
     // -12 here floored every quiet bed at a tenth of the attenuation asked for.
     // A voiceover is voice, levelled like the recording (see `loudness_gain_db`); its
     // own gain then trims from there, exactly as the preview applies it.
-    let normalisation = track.normalization.target(track.kind).map_or(0.0, |target| {
-        loudness_gain_db_for_target(&track.path, target)
-    });
+    let normalisation = match track.normalization.target(track.kind) {
+        Some(target) => loudness_gain_db_for_target_cancellable(&track.path, target, control)?,
+        None => 0.0,
+    };
     let gain = 10.0f32.powf((track.gain_db.clamp(-60.0, 12.0) + normalisation) / 20.0);
     overlay_track_pcm(
         programme,
@@ -2206,6 +2219,7 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
         full_len,
         duck,
     );
+    Ok(())
 }
 
 /// How much of a hit file gets decoded. The bundled samples are a few hundred milliseconds;
@@ -2940,7 +2954,7 @@ mod tests {
         }];
         // The empty window is skipped before any decode, so the programme is
         // untouched even though the path does not exist.
-        let out = mix_external_tracks(programme, &tracks);
+        let out = mix_external_tracks(programme, &tracks, &ExportControl::default()).unwrap();
         assert_eq!(out[0], vec![0.4, 0.4]);
     }
 
@@ -2958,8 +2972,36 @@ mod tests {
             trim_end_sec: Some(3600.0),
             ..Default::default()
         }];
-        let out = mix_external_tracks(programme, &tracks);
+        let out = mix_external_tracks(programme, &tracks, &ExportControl::default()).unwrap();
         assert_eq!(out[0], vec![0.4, 0.4]);
+    }
+
+    #[test]
+    fn mix_external_tracks_propagates_export_cancellation() {
+        use crate::scene::SceneAudioNormalization;
+        let path = std::env::temp_dir().join(format!(
+            "openscreen-import-cancel-{}.wav",
+            std::process::id()
+        ));
+        let samples = tone_segments(&[(-23.0, 3.0)]);
+        write_wav(&path, &samples);
+        let track = SceneAudioTrack {
+            path: path.to_str().unwrap().into(),
+            trim_end_sec: Some(3.0),
+            normalization: SceneAudioNormalization::Web,
+            ..Default::default()
+        };
+        let programme = vec![vec![0.0; samples[0].len()]; 2];
+        let control = ExportControl::default();
+        control.cancel();
+        let error = mix_external_tracks(programme.clone(), &[track.clone()], &control)
+            .expect_err("cancelled export must not finish mixing");
+        assert!(error.downcast_ref::<ExportCancelled>().is_some());
+
+        let mixed = mix_external_tracks(programme, &[track], &ExportControl::default()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let measured = loudness_of(&mixed).unwrap();
+        assert!((measured + 14.0).abs() < 0.3, "retry measured {measured:.3} LUFS");
     }
 
     #[test]
@@ -3268,7 +3310,12 @@ mod tests {
                 normalization,
                 ..Default::default()
             };
-            let out = mix_external_tracks(vec![vec![0.0; samples[0].len()]; 2], &[track]);
+            let out = mix_external_tracks(
+                vec![vec![0.0; samples[0].len()]; 2],
+                &[track],
+                &ExportControl::default(),
+            )
+            .unwrap();
             // The source meter reads a window padded to a minute, while export is exactly
             // three seconds; partial gating windows at the edge can differ slightly.
             let measured = loudness_of(&out).unwrap();

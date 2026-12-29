@@ -5,6 +5,7 @@ import {
 	MAX_NATIVE_PLAYBACK_RATE,
 } from "@/components/video-editor/types";
 import {
+	AUDIO_NORMALIZATION_OPTIONS,
 	audioNormalizationTarget,
 	normalizationCacheKey,
 	recordingNormalizationTarget,
@@ -684,7 +685,7 @@ export function VirtualPreview({
 	);
 	const loudnessGainDbByPathRef = useRef(loudnessGainDbByPath);
 	loudnessGainDbByPathRef.current = loudnessGainDbByPath;
-	const requestedLoudnessRef = useRef(new Set<string>());
+	const requestedLoudnessRef = useRef(new Map<string, symbol>());
 	const recordingTarget = recordingNormalizationTarget(settings.recordingNormalization);
 	const voicePathsKey = JSON.stringify([
 		...(activeSource?.filePath && recordingTarget !== null
@@ -708,12 +709,16 @@ export function VirtualPreview({
 		// failed with it. Forget that answer and ask again; it plays at 0 dB until the new one.
 		if (retryToken !== measuredForRetryRef.current) {
 			measuredForRetryRef.current = retryToken;
-			if (activeVoicePath) {
-				requestedLoudnessRef.current.delete(activeVoicePath);
+			const retryPath = activeSource?.filePath;
+			if (retryPath) {
+				const keys = AUDIO_NORMALIZATION_OPTIONS.map(([target]) =>
+					normalizationCacheKey(retryPath, Number(target)),
+				);
+				for (const key of keys) requestedLoudnessRef.current.delete(key);
 				setLoudnessGainDbByPath((previous) => {
-					if (!previous.has(activeVoicePath)) return previous;
+					if (!keys.some((key) => previous.has(key))) return previous;
 					const next = new Map(previous);
-					next.delete(activeVoicePath);
+					for (const key of keys) next.delete(key);
 					return next;
 				});
 			}
@@ -724,17 +729,20 @@ export function VirtualPreview({
 		}>) {
 			const key = normalizationCacheKey(path, target);
 			if (!path || requestedLoudnessRef.current.has(key)) continue;
-			requestedLoudnessRef.current.add(key);
+			const requestToken = Symbol();
+			requestedLoudnessRef.current.set(key, requestToken);
 			const request = target === -16 ? getLoudnessGain(path) : getLoudnessGain(path, target);
 			void request.then(
-				(result) =>
+				(result) => {
+					if (requestedLoudnessRef.current.get(key) !== requestToken) return;
 					setLoudnessGainDbByPath((previous) =>
 						new Map(previous).set(key, result.success ? result.gainDb : 0),
-					),
+					);
+				},
 				() => undefined,
 			);
 		}
-	}, [voicePathsKey, retryToken, activeVoicePath]);
+	}, [voicePathsKey, retryToken, activeSource?.filePath]);
 	// A muted recording is silenced on its own gain, so the added tracks keep playing (#1104).
 	const voiceGainDb = settings.recordingMuted
 		? Number.NEGATIVE_INFINITY

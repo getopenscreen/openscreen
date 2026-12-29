@@ -981,6 +981,10 @@ unsafe fn decode_clip_audio_inner(
     // piste dont il porte l'index. On continue tant qu'AU MOINS une piste a encore quelque
     // chose à produire.
     while tracks.iter().any(|t| !t.reached_end && !t.decoder_eof) {
+        #[cfg(test)]
+        if control.is_some() {
+            tests::on_cancellable_decode_iteration();
+        }
         if let Some(ctrl) = control {
             if ctrl.check().is_err() {
                 cancelled = true;
@@ -2661,6 +2665,21 @@ mod hold_tests {
 mod tests {
     use super::*;
 
+    // Test-only, thread-local probe: other tests and non-cancellable trim decodes
+    // remain unaffected. This avoids timing-dependent cancellation via sleeps.
+    std::thread_local! {
+        static CANCELLABLE_DECODE_ITERATION: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            std::cell::RefCell::new(None);
+    }
+
+    pub(super) fn on_cancellable_decode_iteration() {
+        CANCELLABLE_DECODE_ITERATION.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook();
+            }
+        });
+    }
+
     /// Même contenu sur les deux canaux : le mixage travaille canal par canal, donc asserter sur
     /// un seul suffit, mais les deux plans doivent exister (le format de sortie est stéréo).
     fn planar(samples: &[f32]) -> PlanarPcm {
@@ -2998,6 +3017,67 @@ mod tests {
             .expect_err("cancelled export must not finish mixing");
         assert!(error.downcast_ref::<ExportCancelled>().is_some());
 
+        let mixed = mix_external_tracks(programme, &[track], &ExportControl::default()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let measured = loudness_of(&mixed).unwrap();
+        assert!((measured + 14.0).abs() < 0.3, "retry measured {measured:.3} LUFS");
+    }
+
+    #[test]
+    fn mix_external_tracks_cancels_during_loudness_decode() {
+        use crate::scene::SceneAudioNormalization;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::sync::mpsc::channel;
+
+        let path = std::env::temp_dir().join(format!(
+            "openscreen-import-in-flight-cancel-{}.wav",
+            std::process::id()
+        ));
+        let samples = tone_segments(&[(-23.0, 3.0)]);
+        write_wav(&path, &samples);
+        let track = SceneAudioTrack {
+            path: path.to_str().unwrap().into(),
+            trim_end_sec: Some(3.0),
+            normalization: SceneAudioNormalization::Web,
+            ..Default::default()
+        };
+        let programme = vec![vec![0.0; samples[0].len()]; 2];
+
+        let control = ExportControl::default();
+        let worker_control = control.clone();
+        let worker_track = track.clone();
+        let worker_programme = programme.clone();
+        let (decoding, started) = channel();
+        let (resume, cancelled) = channel();
+        let worker = std::thread::spawn(move || {
+            let iterations = Rc::new(Cell::new(0usize));
+            let probe_iterations = iterations.clone();
+            CANCELLABLE_DECODE_ITERATION.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    let count = probe_iterations.get() + 1;
+                    probe_iterations.set(count);
+                    if count == 2 {
+                        // One demux/decode iteration has already completed.
+                        // Wait until the main thread has cancelled the export.
+                        decoding.send(()).unwrap();
+                        cancelled.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                }));
+            });
+            let result = mix_external_tracks(worker_programme, &[worker_track], &worker_control);
+            (result, iterations.get())
+        });
+
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(control.cancel());
+        resume.send(()).unwrap();
+        let (result, iterations) = worker.join().unwrap();
+        let error = result.expect_err("cancelled export must not finish mixing");
+        assert!(error.downcast_ref::<ExportCancelled>().is_some());
+        assert_eq!(iterations, 2, "the decoder must stop before reading another packet");
+
+        // Retrying the same file must measure it normally, not use an aborted result.
         let mixed = mix_external_tracks(programme, &[track], &ExportControl::default()).unwrap();
         std::fs::remove_file(&path).unwrap();
         let measured = loudness_of(&mixed).unwrap();

@@ -1326,7 +1326,6 @@ impl ZeroCopyGpuPipeline {
                         )?;
                     }
                 }
-                if hud.settings_tab == HudSettingsTab::Devices {
                     self.d2d_context.PopAxisAlignedClip();
                 }
                 // About footer leaving slot for Countdown chip (mirrored cleanly in RTL)

@@ -62,30 +62,51 @@ pub struct FluentSurfaceSpec {
 /// Resolve the Direct2D surface for the visible floating HUD pill bar (`hud.bar_rect`).
 /// Keeps `hud_hwnd` DirectComposition per-pixel transparent without DWM acrylic bleed.
 pub const fn resolve_fluent_hud_bar_surface(prefs: AccessibilityPrefs) -> FluentSurfaceSpec {
+    resolve_adaptive_hud_bar_surface(prefs, false)
+}
+
+/// Resolve Adaptive Smart Glass surface for the HUD pill bar based on sampled desktop luminance.
+pub const fn resolve_adaptive_hud_bar_surface(
+    prefs: AccessibilityPrefs,
+    dark_backdrop: bool,
+) -> FluentSurfaceSpec {
     if prefs.prefers_opaque() {
-        let hi = RgbaColor::from_hex(0xd4dbe6, 1.0);
+        let rim = RgbaColor::from_hex(0x0f172a, 1.0);
         FluentSurfaceSpec {
-            fill_top: RgbaColor::from_hex(0x14171c, 1.0),
-            fill_bot: RgbaColor::from_hex(0x14171c, 1.0),
+            fill_top: RgbaColor::from_hex(0xffffff, 1.0),
+            fill_bot: RgbaColor::from_hex(0xffffff, 1.0),
             sheen_top: RgbaColor::from_hex(0xffffff, 0.0),
             sheen_stop: 0.0,
             draw_sheen: false,
-            border_top: hi,
-            border_mid: hi,
-            border_bot: hi,
+            border_top: rim,
+            border_mid: rim,
+            border_bot: rim,
             border_width: 1.5,
             opaque: true,
         }
+    } else if dark_backdrop {
+        FluentSurfaceSpec {
+            fill_top: RgbaColor::from_hex(0xffffff, 0.22),
+            fill_bot: RgbaColor::from_hex(0xffffff, 0.10),
+            sheen_top: RgbaColor::from_hex(0xffffff, 0.18),
+            sheen_stop: 0.40,
+            draw_sheen: true,
+            border_top: RgbaColor::from_hex(0xffffff, 0.38),
+            border_mid: RgbaColor::from_hex(0xffffff, 0.26),
+            border_bot: RgbaColor::from_hex(0xffffff, 0.18),
+            border_width: 1.0,
+            opaque: false,
+        }
     } else {
         FluentSurfaceSpec {
-            fill_top: RgbaColor::from_hex(0x181c23, 0.86),
-            fill_bot: RgbaColor::from_hex(0x111419, 0.88),
-            sheen_top: RgbaColor::from_hex(0xffffff, 0.08),
-            sheen_stop: 0.38,
+            fill_top: RgbaColor::from_hex(0xffffff, 0.86),
+            fill_bot: RgbaColor::from_hex(0xf8fafc, 0.84),
+            sheen_top: RgbaColor::from_hex(0xffffff, 0.35),
+            sheen_stop: 0.42,
             draw_sheen: true,
-            border_top: RgbaColor::from_hex(0xffffff, 0.22),
-            border_mid: RgbaColor::from_hex(0xffffff, 0.09),
-            border_bot: RgbaColor::from_hex(0xffffff, 0.06),
+            border_top: RgbaColor::from_hex(0x0f172a, 0.16),
+            border_mid: RgbaColor::from_hex(0x0f172a, 0.12),
+            border_bot: RgbaColor::from_hex(0x0f172a, 0.10),
             border_width: 1.0,
             opaque: false,
         }
@@ -94,62 +115,104 @@ pub const fn resolve_fluent_hud_bar_surface(prefs: AccessibilityPrefs) -> Fluent
 
 /// Resolve the Direct2D surface for floating HUD popovers (`SourcePicker`, `DeviceSettings`, `LanguageMenu`).
 pub const fn resolve_fluent_hud_popover_surface(prefs: AccessibilityPrefs) -> FluentSurfaceSpec {
+    resolve_adaptive_hud_popover_surface(prefs, false)
+}
+
+/// Resolve Adaptive Smart Glass surface for HUD popovers based on sampled desktop luminance.
+pub const fn resolve_adaptive_hud_popover_surface(
+    prefs: AccessibilityPrefs,
+    dark_backdrop: bool,
+) -> FluentSurfaceSpec {
     if prefs.prefers_opaque() {
-        let hi = RgbaColor::from_hex(0xd4dbe6, 1.0);
+        let rim = RgbaColor::from_hex(0x0f172a, 1.0);
         FluentSurfaceSpec {
-            fill_top: RgbaColor::from_hex(0x1a1e25, 1.0),
-            fill_bot: RgbaColor::from_hex(0x1a1e25, 1.0),
+            fill_top: RgbaColor::from_hex(0xffffff, 1.0),
+            fill_bot: RgbaColor::from_hex(0xffffff, 1.0),
             sheen_top: RgbaColor::from_hex(0xffffff, 0.0),
             sheen_stop: 0.0,
             draw_sheen: false,
-            border_top: hi,
-            border_mid: hi,
-            border_bot: hi,
+            border_top: rim,
+            border_mid: rim,
+            border_bot: rim,
             border_width: 1.5,
             opaque: true,
         }
+    } else if dark_backdrop {
+        FluentSurfaceSpec {
+            fill_top: RgbaColor::from_hex(0x161b24, 0.92),
+            fill_bot: RgbaColor::from_hex(0x11151d, 0.94),
+            sheen_top: RgbaColor::from_hex(0xffffff, 0.08),
+            sheen_stop: 0.28,
+            draw_sheen: true,
+            border_top: RgbaColor::from_hex(0xffffff, 0.22),
+            border_mid: RgbaColor::from_hex(0xffffff, 0.16),
+            border_bot: RgbaColor::from_hex(0xffffff, 0.12),
+            border_width: 1.0,
+            opaque: false,
+        }
     } else {
         FluentSurfaceSpec {
-            fill_top: RgbaColor::from_hex(0x1c2028, 0.90),
-            fill_bot: RgbaColor::from_hex(0x151920, 0.92),
-            sheen_top: RgbaColor::from_hex(0xffffff, 0.06),
-            sheen_stop: 0.26,
+            fill_top: RgbaColor::from_hex(0xffffff, 0.92),
+            fill_bot: RgbaColor::from_hex(0xf8fafc, 0.90),
+            sheen_top: RgbaColor::from_hex(0xffffff, 0.28),
+            sheen_stop: 0.28,
             draw_sheen: true,
-            border_top: RgbaColor::from_hex(0xffffff, 0.20),
-            border_mid: RgbaColor::from_hex(0xffffff, 0.09),
-            border_bot: RgbaColor::from_hex(0xffffff, 0.06),
+            border_top: RgbaColor::from_hex(0x0f172a, 0.14),
+            border_mid: RgbaColor::from_hex(0x0f172a, 0.11),
+            border_bot: RgbaColor::from_hex(0x0f172a, 0.09),
             border_width: 1.0,
             opaque: false,
         }
     }
 }
 
-/// Resolve the Direct2D surface for floating HUD hover tooltips & compact dark pills.
+/// Resolve the Direct2D surface for floating HUD hover tooltips & compact glass pills.
 pub const fn resolve_fluent_hud_tooltip_surface(prefs: AccessibilityPrefs) -> FluentSurfaceSpec {
+    resolve_adaptive_hud_tooltip_surface(prefs, false)
+}
+
+/// Resolve Adaptive Smart Glass surface for HUD hover tooltips based on sampled desktop luminance.
+pub const fn resolve_adaptive_hud_tooltip_surface(
+    prefs: AccessibilityPrefs,
+    dark_backdrop: bool,
+) -> FluentSurfaceSpec {
     if prefs.prefers_opaque() {
-        let hi = RgbaColor::from_hex(0xe2e8f0, 1.0);
+        let rim = RgbaColor::from_hex(0x0f172a, 1.0);
         FluentSurfaceSpec {
-            fill_top: RgbaColor::from_hex(0x0f1217, 1.0),
-            fill_bot: RgbaColor::from_hex(0x0f1217, 1.0),
+            fill_top: RgbaColor::from_hex(0xffffff, 1.0),
+            fill_bot: RgbaColor::from_hex(0xffffff, 1.0),
             sheen_top: RgbaColor::from_hex(0xffffff, 0.0),
             sheen_stop: 0.0,
             draw_sheen: false,
-            border_top: hi,
-            border_mid: hi,
-            border_bot: hi,
+            border_top: rim,
+            border_mid: rim,
+            border_bot: rim,
             border_width: 1.5,
             opaque: true,
         }
-    } else {
+    } else if dark_backdrop {
         FluentSurfaceSpec {
-            fill_top: RgbaColor::from_hex(0x141820, 0.92),
-            fill_bot: RgbaColor::from_hex(0x0e1117, 0.94),
+            fill_top: RgbaColor::from_hex(0x161b24, 0.90),
+            fill_bot: RgbaColor::from_hex(0x12161e, 0.92),
             sheen_top: RgbaColor::from_hex(0xffffff, 0.0),
             sheen_stop: 0.0,
             draw_sheen: false,
             border_top: RgbaColor::from_hex(0xffffff, 0.20),
-            border_mid: RgbaColor::from_hex(0xffffff, 0.10),
-            border_bot: RgbaColor::from_hex(0xffffff, 0.08),
+            border_mid: RgbaColor::from_hex(0xffffff, 0.16),
+            border_bot: RgbaColor::from_hex(0xffffff, 0.14),
+            border_width: 1.0,
+            opaque: false,
+        }
+    } else {
+        FluentSurfaceSpec {
+            fill_top: RgbaColor::from_hex(0xffffff, 0.94),
+            fill_bot: RgbaColor::from_hex(0xf8fafc, 0.92),
+            sheen_top: RgbaColor::from_hex(0xffffff, 0.0),
+            sheen_stop: 0.0,
+            draw_sheen: false,
+            border_top: RgbaColor::from_hex(0x0f172a, 0.12),
+            border_mid: RgbaColor::from_hex(0x0f172a, 0.10),
+            border_bot: RgbaColor::from_hex(0x0f172a, 0.08),
             border_width: 1.0,
             opaque: false,
         }

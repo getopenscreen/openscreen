@@ -25,8 +25,8 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateBitmap, CreateDIBSection, DeleteObject,
-    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
+    ClientToScreen, CreateBitmap, CreateDIBSection, DeleteObject, GetDC, GetMonitorInfoW,
+    GetPixel, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ReleaseDC, ScreenToClient,
     BITMAPINFO, BITMAPV5HEADER, BI_BITFIELDS, DIB_RGB_COLORS, HDC, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
@@ -2003,6 +2003,9 @@ struct EditorWindowCtx {
     hud_needs_paint: bool,
     hud_drag: Option<(f32, f32)>,
     hud_last_timer_paint: Instant,
+    hud_hover_since: Option<Instant>,
+    hud_tip_warm_until: Option<Instant>,
+    hud_last_backdrop_sample: Instant,
     cached_layout: Option<(u32, u32, i32, Rc<crate::ui_model::EditorLayout>)>,
     cached_layout_overlays_sec: Option<f64>,
     layout_dirty: bool,
@@ -3760,6 +3763,9 @@ impl Win32PilotSession {
             hud_needs_paint: true,
             hud_drag: None,
             hud_last_timer_paint: Instant::now(),
+            hud_hover_since: None,
+            hud_tip_warm_until: None,
+            hud_last_backdrop_sample: Instant::now(),
             cached_layout: Some((
                 client_w,
                 client_h,
@@ -3978,8 +3984,23 @@ impl Win32PilotSession {
                     (None, None)
                 };
                 if next_hov != self.ctx.hud.hover_action {
-                    self.ctx.hud.hover_action = next_hov;
+                    let warm = self
+                        .ctx
+                        .hud_tip_warm_until
+                        .is_some_and(|until| Instant::now() < until);
+                    self.ctx.hud.hover_action = next_hov.clone();
                     self.ctx.hud.hover_rect = next_rect;
+                    if next_hov.is_some() {
+                        self.ctx.hud.tooltip_visible = warm || self.ctx.hud.tooltip_visible;
+                        self.ctx.hud_hover_since = Some(Instant::now());
+                    } else {
+                        if self.ctx.hud.tooltip_visible {
+                            self.ctx.hud_tip_warm_until =
+                                Some(Instant::now() + std::time::Duration::from_millis(350));
+                        }
+                        self.ctx.hud.tooltip_visible = false;
+                        self.ctx.hud_hover_since = None;
+                    }
                     self.ctx.hud_needs_paint = true;
                 }
             }
@@ -5512,6 +5533,23 @@ impl Win32PilotSession {
                 self.ctx.hud.recompute_layout();
                 update_tray_icon(self.editor_hwnd, self.ctx.tray_icon_idle, "OpenScreen");
                 self.ctx.hud_needs_paint = true;
+            }
+            if let Some(since) = self.ctx.hud_hover_since {
+                if !self.ctx.hud.tooltip_visible && since.elapsed().as_millis() >= 250 {
+                    self.ctx.hud.tooltip_visible = true;
+                    self.ctx.hud_needs_paint = true;
+                }
+            }
+            if !self.ctx.hud.accessibility.prefers_opaque()
+                && self.ctx.hud_last_backdrop_sample.elapsed().as_millis() >= 500
+            {
+                let scale = (window_dpi(self.hud_hwnd) / 96.0).max(1.0);
+                let is_dark = sample_hud_backdrop_is_dark(self.ctx.hud.bar_rect, scale);
+                if is_dark != self.ctx.hud.adaptive_dark_backdrop {
+                    self.ctx.hud.adaptive_dark_backdrop = is_dark;
+                    self.ctx.hud_needs_paint = true;
+                }
+                self.ctx.hud_last_backdrop_sample = Instant::now();
             }
             if self.ctx.hud_needs_paint {
                 paint_hud_window(
@@ -16224,6 +16262,9 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 let sx = pt.x as f32 / scale;
                 let sy = pt.y as f32 / scale;
                 ctx.hud_drag = Some((sx - ctx.hud.bar_rect.x, sy - ctx.hud.bar_rect.y));
+                ctx.hud.is_dragging = true;
+                ctx.hud.tooltip_visible = false;
+                ctx.hud_hover_since = None;
                 if ctx.hud.open_popover != HudPopoverKind::None {
                     ctx.hud.open_popover = HudPopoverKind::None;
                     sync_hud_popover(ctx);
@@ -16558,6 +16599,37 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
     }
 }
 
+/// Sample 5 desktop pixels behind `bar_rect` to drive Adaptive Smart Glass polarity.
+/// Because `hud_hwnd` uses `WDA_EXCLUDEFROMCAPTURE`, `GetDC(None)` reads what sits behind the pill.
+fn sample_hud_backdrop_is_dark(bar_rect: RectF, scale: f32) -> bool {
+    let hdc = unsafe { GetDC(None) };
+    if hdc.0.is_null() {
+        return false;
+    }
+    let y = ((bar_rect.y + bar_rect.height * 0.5) * scale).round() as i32;
+    let mut lum_sum = 0.0_f32;
+    let mut count = 0_u32;
+    for frac in [0.15_f32, 0.32, 0.50, 0.68, 0.85] {
+        let x = ((bar_rect.x + bar_rect.width * frac) * scale).round() as i32;
+        let cref = unsafe { GetPixel(hdc, x, y) };
+        if cref.0 != u32::MAX {
+            let r = (cref.0 & 0xff) as f32 / 255.0;
+            let g = ((cref.0 >> 8) & 0xff) as f32 / 255.0;
+            let b = ((cref.0 >> 16) & 0xff) as f32 / 255.0;
+            lum_sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            count += 1;
+        }
+    }
+    unsafe {
+        let _ = ReleaseDC(None, hdc);
+    }
+    if count == 0 {
+        false
+    } else {
+        (lum_sum / count as f32) < 0.45
+    }
+}
+
 unsafe extern "system" fn hud_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -16644,7 +16716,14 @@ unsafe extern "system" fn hud_wnd_proc(
                         let (scale, work) = hud_monitor_work_area(hwnd);
                         let sx = pt.x as f32 / scale;
                         let sy = pt.y as f32 / scale;
-                        ctx.hud.move_bar_to_screen(sx - off_x, sy - off_y, work, 4.0);
+                        let mut target_x = sx - off_x;
+                        let bar_center = target_x + ctx.hud.bar_rect.width * 0.5;
+                        let work_center = work.x + work.width * 0.5;
+                        if (bar_center - work_center).abs() < 22.0 {
+                            target_x = work_center - ctx.hud.bar_rect.width * 0.5;
+                        }
+                        ctx.hud.move_bar_to_screen(target_x, sy - off_y, work, 4.0);
+                        ctx.hud.is_dragging = true;
                         sync_hud_window_pos(hwnd, &ctx.hud, scale);
                         if ctx.cam_preview.visible && ctx.cam_preview.custom_pos.is_none() {
                             reposition_floating_camera_preview(ctx, false);
@@ -16664,13 +16743,45 @@ unsafe extern "system" fn hud_wnd_proc(
                     None => (None, None),
                 };
                 if next_hov != ctx.hud.hover_action {
-                    ctx.hud.hover_action = next_hov;
+                    let warm = ctx
+                        .hud_tip_warm_until
+                        .is_some_and(|until| Instant::now() < until);
+                    ctx.hud.hover_action = next_hov.clone();
                     ctx.hud.hover_rect = next_rect;
+                    if next_hov.is_some() {
+                        ctx.hud.tooltip_visible = warm || ctx.hud.tooltip_visible;
+                        ctx.hud_hover_since = Some(Instant::now());
+                    } else {
+                        if ctx.hud.tooltip_visible {
+                            ctx.hud_tip_warm_until =
+                                Some(Instant::now() + std::time::Duration::from_millis(350));
+                        }
+                        ctx.hud.tooltip_visible = false;
+                        ctx.hud_hover_since = None;
+                    }
                     ctx.hud_needs_paint = true;
                 }
                 return LRESULT(0);
             }
+            WM_MOUSELEAVE => {
+                if ctx.hud.tooltip_visible {
+                    ctx.hud_tip_warm_until =
+                        Some(Instant::now() + std::time::Duration::from_millis(350));
+                }
+                ctx.hud.hover_action = None;
+                ctx.hud.hover_rect = None;
+                ctx.hud.tooltip_visible = false;
+                ctx.hud_hover_since = None;
+                ctx.hud_needs_paint = true;
+                return LRESULT(0);
+            }
             WM_LBUTTONUP if ctx.hud_drag.take().is_some() => {
+                ctx.hud.is_dragging = false;
+                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                if !ctx.hud.accessibility.prefers_opaque() {
+                    ctx.hud.adaptive_dark_backdrop =
+                        sample_hud_backdrop_is_dark(ctx.hud.bar_rect, scale);
+                }
                 unsafe {
                     let _ = ReleaseCapture();
                 }
@@ -16680,6 +16791,7 @@ unsafe extern "system" fn hud_wnd_proc(
                 return LRESULT(0);
             }
             WM_CAPTURECHANGED | WM_CANCELMODE if ctx.hud_drag.take().is_some() => {
+                ctx.hud.is_dragging = false;
                 if msg == WM_CANCELMODE {
                     unsafe {
                         let _ = ReleaseCapture();

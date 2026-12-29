@@ -1940,6 +1940,12 @@ pub struct HudPilotState {
     pub pre_vertical_bar_pos: Option<(f32, f32)>,
     /// Live Windows OS accessibility preferences (`EnableTransparency` / `SPI_GETHIGHCONTRAST`).
     pub accessibility: AccessibilityPrefs,
+    /// `true` when sampled desktop pixels behind the HUD bar are dark (luminance < 0.45).
+    pub adaptive_dark_backdrop: bool,
+    /// `true` while dragging the bar (renders magnetic center snap guide).
+    pub is_dragging: bool,
+    /// `true` once smart tooltip delay (`250ms` cold, `0ms` warm sibling) has elapsed.
+    pub tooltip_visible: bool,
 }
 
 impl HudPilotState {
@@ -2041,6 +2047,9 @@ impl HudPilotState {
             bar_pinned: false,
             pre_vertical_bar_pos: None,
             accessibility: AccessibilityPrefs::default(),
+            adaptive_dark_backdrop: false,
+            is_dragging: false,
+            tooltip_visible: false,
         };
         hud.recompute_layout();
         hud
@@ -2374,16 +2383,16 @@ impl HudPilotState {
             && !self.managed_install_channel;
 
         if !self.vertical_layout {
-            let src_extra = if self.source_chosen || self.source_label.chars().count() > 6 {
-                let extra_chars = self.source_label.chars().count().saturating_sub(6) as f32;
-                (18.0 + extra_chars * 6.5).clamp(18.0, 56.0)
+            // Compact Full-Pill Adaptive Smart Glass horizontal layout:
+            // Idle:      [Screen ▾] | [Sys] [Mic] [Cam] [Eye?] [Cursor] | [●] [Studio] [Notes] [⚙️] [×]
+            // Recording: [Screen ▾] | [Sys] [Mic] [Cam] [Eye?] [Cursor] | [■ 00:00] [⏸] [Notes] [⚙️] [×]
+            // Empty padding anywhere inside `bar_rect` drags the bar with center snap.
+            let cam_extra = if show_cam_eye { 41.0 } else { 0.0 };
+            let bar_w = if active_take {
+                499.0 + cam_extra
             } else {
-                0.0
+                453.0 + cam_extra
             };
-            let cam_extra = if show_cam_eye { 34.0 } else { 0.0 };
-            let rec_extra = if active_take { 148.0 } else { 0.0 };
-            let upd_extra = if show_update { 108.0 } else { 0.0 };
-            let bar_w = 666.0 + src_extra + cam_extra + rec_extra + upd_extra;
             let bar_h = 54.0;
             let (bx, by) = if self.bar_pinned && prev_bar.width > 0.0 {
                 (prev_bar.x.round(), prev_bar.y.round())
@@ -2400,71 +2409,59 @@ impl HudPilotState {
                 divs.push(RectF { x: bx + rel_x, y: div_y, width: 1.0, height: 20.0 });
             };
 
-            self.drag_btn = RectF { x: bx + 12.0, y: by + 10.0, width: 28.0, height: 34.0 };
-            push_div(&mut self.dividers, 46.5);
-            self.layout_toggle_btn = RectF { x: bx + 52.0, y: by + 10.0, width: 32.0, height: 34.0 };
-            self.source_btn =
-                RectF { x: bx + 90.0, y: by + 10.0, width: 88.0 + src_extra, height: 34.0 };
-            push_div(&mut self.dividers, 186.5 + src_extra);
-            self.sys_audio_btn =
-                RectF { x: bx + 194.0 + src_extra, y: by + 10.0, width: 32.0, height: 34.0 };
+            let btn_y = by + 9.0;
+            self.drag_btn = zero;
+            self.layout_toggle_btn = zero;
+            self.device_group_rect = zero;
+            self.update_btn = zero;
+            self.locale_btn = zero;
+            self.hide_btn = zero;
 
-            let dg_w = 106.0 + cam_extra;
-            self.device_group_rect =
-                RectF { x: bx + 235.0 + src_extra, y: by + 8.0, width: dg_w, height: 38.0 };
-            self.mic_btn =
-                RectF { x: bx + 238.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
-            self.camera_btn =
-                RectF { x: bx + 272.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
+            self.source_btn = RectF { x: bx + 9.0, y: btn_y, width: 50.0, height: 36.0 };
+            push_div(&mut self.dividers, 65.5);
+
+            self.sys_audio_btn = RectF { x: bx + 72.0, y: btn_y, width: 36.0, height: 36.0 };
+            self.mic_btn = RectF { x: bx + 113.0, y: btn_y, width: 36.0, height: 36.0 };
+            self.camera_btn = RectF { x: bx + 154.0, y: btn_y, width: 36.0, height: 36.0 };
             if show_cam_eye {
-                self.camera_preview_btn =
-                    RectF { x: bx + 306.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.device_settings_btn =
-                    RectF { x: bx + 340.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
+                self.camera_preview_btn = RectF { x: bx + 195.0, y: btn_y, width: 36.0, height: 36.0 };
             } else {
                 self.camera_preview_btn = zero;
-                self.device_settings_btn =
-                    RectF { x: bx + 306.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
             }
-
-            let ox = src_extra + cam_extra;
-            self.cursor_btn = RectF { x: bx + 349.0 + ox, y: by + 10.0, width: 35.0, height: 34.0 };
-            push_div(&mut self.dividers, 388.5 + ox);
+            self.cursor_btn =
+                RectF { x: bx + 195.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+            push_div(&mut self.dividers, 237.5 + cam_extra);
 
             if active_take {
-                self.record_btn = RectF { x: bx + 394.0 + ox, y: by + 10.0, width: 82.0, height: 34.0 };
+                self.record_btn =
+                    RectF { x: bx + 244.0 + cam_extra, y: btn_y, width: 82.0, height: 36.0 };
                 self.studio_btn = zero;
-                self.pause_btn = RectF { x: bx + 482.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.restart_btn = RectF { x: bx + 516.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.cancel_btn = RectF { x: bx + 550.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.marker_btn = RectF { x: bx + 584.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.notes_btn = RectF { x: bx + 619.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
-                push_div(&mut self.dividers, 658.5 + ox);
-                self.update_btn = zero;
-                self.locale_btn = RectF { x: bx + 666.0 + ox, y: by + 10.0, width: 58.0, height: 34.0 };
-                push_div(&mut self.dividers, 729.5 + ox);
-                self.hide_btn = RectF { x: bx + 734.0 + ox, y: by + 10.0, width: 32.0, height: 34.0 };
-                self.close_btn = RectF { x: bx + 770.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                self.pause_btn =
+                    RectF { x: bx + 331.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.restart_btn = zero;
+                self.cancel_btn = zero;
+                self.marker_btn = zero;
+                self.notes_btn =
+                    RectF { x: bx + 372.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.device_settings_btn =
+                    RectF { x: bx + 413.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.close_btn =
+                    RectF { x: bx + 454.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
             } else {
-                self.record_btn = RectF { x: bx + 394.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
-                self.studio_btn = RectF { x: bx + 433.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                self.record_btn =
+                    RectF { x: bx + 244.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.studio_btn =
+                    RectF { x: bx + 285.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
                 self.pause_btn = zero;
                 self.restart_btn = zero;
                 self.cancel_btn = zero;
                 self.marker_btn = zero;
-                self.notes_btn = RectF { x: bx + 471.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
-                push_div(&mut self.dividers, 510.5 + ox);
-                if show_update {
-                    self.update_btn =
-                        RectF { x: bx + 518.0 + ox, y: by + 11.0, width: 102.0, height: 32.0 };
-                } else {
-                    self.update_btn = zero;
-                }
-                let uox = ox + upd_extra;
-                self.locale_btn = RectF { x: bx + 518.0 + uox, y: by + 10.0, width: 58.0, height: 34.0 };
-                push_div(&mut self.dividers, 581.5 + uox);
-                self.hide_btn = RectF { x: bx + 586.0 + uox, y: by + 10.0, width: 32.0, height: 34.0 };
-                self.close_btn = RectF { x: bx + 622.0 + uox, y: by + 10.0, width: 34.0, height: 34.0 };
+                self.notes_btn =
+                    RectF { x: bx + 326.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.device_settings_btn =
+                    RectF { x: bx + 367.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.close_btn =
+                    RectF { x: bx + 408.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
             }
             // Mirror horizontal HUD controls for RTL locales (Persian/Arabic) so the floating
             // recording bar flips cleanly right-to-left in lockstep with macOS/Linux (`I18N-RTL-FA`).
@@ -3157,8 +3154,11 @@ impl HudPilotState {
         if self.locale_btn.contains(gx, gy) {
             return Some((HudHitAction::ToggleLanguageMenu, self.locale_btn));
         }
-        if self.drag_btn.contains(gx, gy) || (!locked && self.bar_rect.contains(gx, gy)) || self.bar_rect.contains(gx, gy) {
-            return Some((HudHitAction::DragBar, self.drag_btn));
+        if self.drag_btn.width > 0.0 && self.drag_btn.contains(gx, gy)
+            || (!locked && self.bar_rect.contains(gx, gy))
+            || self.bar_rect.contains(gx, gy)
+        {
+            return Some((HudHitAction::DragBar, self.bar_rect));
         }
         None
     }
@@ -3187,6 +3187,23 @@ impl HudPilotState {
                 | HudHitAction::ToggleLanguageMenu
                 | HudHitAction::OpenStudio
         )
+    }
+
+    pub fn tooltip_shortcut_for(&self, act: &HudHitAction) -> Option<&'static str> {
+        match act {
+            HudHitAction::ToggleSourcePicker => Some("S"),
+            HudHitAction::ToggleSysAudio => Some("A"),
+            HudHitAction::ToggleMic => Some("M"),
+            HudHitAction::ToggleCamera => Some("C"),
+            HudHitAction::ToggleCursor => Some("E"),
+            HudHitAction::ToggleRecord => Some("Ctrl+Shift+R"),
+            HudHitAction::PauseResume => Some("Space"),
+            HudHitAction::OpenStudio => Some("O"),
+            HudHitAction::ToggleNotes => Some("N"),
+            HudHitAction::OpenDeviceSettings => Some(","),
+            HudHitAction::CloseHud => Some("Esc"),
+            _ => None,
+        }
     }
 
     pub fn tooltip_text_for(&self, act: &HudHitAction) -> Option<String> {
@@ -4682,6 +4699,12 @@ pub struct EditorPilotState {
     pub inline_sel_anchor_char: Option<usize>,
     /// Live Windows OS accessibility preferences (`EnableTransparency` / `SPI_GETHIGHCONTRAST`).
     pub accessibility: AccessibilityPrefs,
+    /// `true` when sampled desktop pixels behind the HUD bar are dark (luminance < 0.45).
+    pub adaptive_dark_backdrop: bool,
+    /// `true` while dragging the bar (renders magnetic center snap guide).
+    pub is_dragging: bool,
+    /// `true` once smart tooltip delay (`250ms` cold, `0ms` warm sibling) has elapsed.
+    pub tooltip_visible: bool,
 }
 
 pub use openscreen_core::region_clipboard::CopiedRegion;
@@ -21395,7 +21418,7 @@ mod zoom_3d_parity_tests {
         assert_eq!(hud.locale_label, "FA");
         assert_eq!(hud.source_label, "صفحه‌نمایش");
         assert!(
-            hud.drag_btn.x > hud.close_btn.x && hud.source_btn.x > hud.record_btn.x,
+            hud.source_btn.x > hud.close_btn.x && hud.source_btn.x > hud.record_btn.x,
             "horizontal HUD bar must flip right-to-left under Persian locale"
         );
         hud.sync_popover_layout(&[], 0, &mics8, 0, &cams1, 0);

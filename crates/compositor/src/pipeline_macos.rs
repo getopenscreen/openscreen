@@ -539,6 +539,8 @@ impl Decoder {
         }
         std::mem::swap(&mut self.frame, &mut self.peek_frame);
         self.has_peek = false;
+        let pts = (*self.frame).best_effort_timestamp;
+        self.cur_pts = if pts == i64::MIN { None } else { Some(pts) };
         Ok(())
     }
 

@@ -346,6 +346,26 @@ fn scene_clip_window_from_position(
     (0, s0, s1)
 }
 
+/// Resolve preview screen decode target `(screen_decode_sec, screen_bucket)`.
+/// Static freeze-hold clips (`clip.is_synth_speech()`) hold a single cloned frame across their
+/// entire duration (`freeze_*.mp4`). Pinning ONLY screen decode to `t = 0.0` (bucket `0`) keeps
+/// `reuse_screen == true` on every scrub tick (0 ms CPU decode even on legacy 1-keyframe files)
+/// while keeping real `source_time_sec` for camera (`wt`), cursor, captions, and animations.
+fn preview_screen_decode_target(
+    clip: &openscreen_core::document::AxcutClip,
+    source_time_sec: f64,
+    approx_fps: f64,
+) -> (f64, i64) {
+    if clip.is_synth_speech() {
+        (0.0, 0)
+    } else {
+        (
+            source_time_sec,
+            (source_time_sec.max(0.0) * approx_fps).round() as i64,
+        )
+    }
+}
+
 /// Synchronously render a single composited RGBA8 frame for `doc` at `timeline_sec` using the
 /// exact same `compositor_bridge` scene-sync, clip-window, cursor, and `Compositor::compose_frame`
 /// pipeline as [`AsyncCompositorWorker`]. Used by Linux CI `Preview == Export` pixel-parity tests.
@@ -393,8 +413,10 @@ pub fn render_document_frame_rgba_with_gpu(
     let mut sdec = Decoder::open(&screen_file, gpu)?;
     // SAFETY: `sdec` lives strictly on this thread for the duration of this call.
     let (fps, sf) = unsafe {
-        let frame = sdec.seek_to_or_last(source_time_sec)?;
-        (sdec.fps().clamp(1.0, 240.0), frame)
+        let fps = sdec.fps().clamp(1.0, 240.0);
+        let (screen_decode_sec, _) = preview_screen_decode_target(&clip, source_time_sec, fps);
+        let frame = sdec.seek_to_or_last(screen_decode_sec)?;
+        (fps, frame)
     };
     if sf.is_null() {
         return Ok(None);
@@ -1022,7 +1044,8 @@ impl WorkerState {
 
         let sdec = self.screen_pool.get_or_open(&screen_file, &gpu)?;
         let approx_fps = unsafe { sdec.fps().clamp(1.0, 240.0) };
-        let screen_bucket = (source_time_sec.max(0.0) * approx_fps).round() as i64;
+        let (screen_decode_sec, screen_bucket) =
+            preview_screen_decode_target(&clip, source_time_sec, approx_fps);
         let reuse_screen = self
             .last_screen_decoded
             .as_ref()
@@ -1033,9 +1056,9 @@ impl WorkerState {
         let (fps, sf, screen_cache_hit) = unsafe {
             decode_linux_frame(
                 sdec,
-                source_time_sec,
+                screen_decode_sec,
                 req.playing,
-                req.scrubbing && !is_refine_pass,
+                req.scrubbing && !is_refine_pass && !clip.is_synth_speech(),
                 reuse_screen,
             )?
         };
@@ -1870,5 +1893,85 @@ mod tests {
         assert!((scrubbing_t - 3.0).abs() < 1e-6);
         let paused_none = resolve_effective_programme_time(&doc, 3.0, false, false, None);
         assert!((paused_none - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn synth_speech_freeze_hold_pins_screen_decode_to_zero_while_camera_and_programme_advance() {
+        use openscreen_core::document::{
+            InsertedSpeechMeta, InsertedSpeechMode, InsertedWebcamMode,
+        };
+
+        let mut doc = create_empty_document("freeze_pin", "Freeze Pin", "2026-01-01T00:00:00Z");
+        let normal_clip = AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        };
+        let synth_clip = AxcutClip {
+            id: "clip_synth_1".into(),
+            asset_id: "a_synth".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(22.0),
+            timeline_start_sec: 10.0,
+            timeline_end_sec: 32.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Narration".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: Some(InsertedSpeechMeta {
+                text: "Inserted narration".into(),
+                provider: "narration".into(),
+                voice_id: String::new(),
+                mode: InsertedSpeechMode::Voice,
+                webcam_mode: InsertedWebcamMode::AnimatePip,
+                parent_source_asset_id: "a1".into(),
+                split_source_sec: 10.0,
+                animated_webcam_path: Some("camera-25fps.mp4".into()),
+            }),
+            sound: None,
+        };
+        doc.timeline.clips.push(normal_clip.clone());
+        doc.timeline.clips.push(synth_clip.clone());
+
+        // Normal clip advances screen decode target & bucket normally.
+        assert_eq!(preview_screen_decode_target(&normal_clip, 4.5, 60.0), (4.5, 270));
+
+        // Purple freeze-hold pins ONLY screen decode to (0.0, 0), so `reuse_screen == true`
+        // across every scrub tick after frame 0 while camera `wt` and `programme_t` advance.
+        let screen_file = "freeze_hold.mp4".to_string();
+        let last_screen_decoded = Some((screen_file.clone(), 0_i64));
+        let mut prev_prog = -1.0_f64;
+        for &src_t in &[0.5, 5.7, 15.0, 21.5] {
+            let (screen_decode_sec, screen_bucket) =
+                preview_screen_decode_target(&synth_clip, src_t, 60.0);
+            assert_eq!((screen_decode_sec, screen_bucket), (0.0, 0));
+            let reuse_screen = last_screen_decoded
+                .as_ref()
+                .is_some_and(|(p, b)| p == &screen_file && *b == screen_bucket);
+            assert!(reuse_screen, "screen must reuse cached frame 0 at src_t={src_t}");
+
+            let wt = (src_t - 0.25).max(0.0);
+            assert!(wt > 0.0, "camera time must continue advancing");
+            let prog = resolve_effective_programme_time(
+                &doc,
+                synth_clip.timeline_start_sec + src_t,
+                false,
+                true,
+                None,
+            );
+            assert!(prog > prev_prog, "programme time must advance across freeze hold");
+            prev_prog = prog;
+        }
     }
 }

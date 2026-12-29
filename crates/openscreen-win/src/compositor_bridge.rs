@@ -432,7 +432,9 @@ impl CompositorLiveSession {
                 let fps = sdec.fps();
                 let source_time_sec = camera_preview_last_frame(asset, &clip, fps)
                     .map_or(source_time_sec, |last| source_time_sec.min(last));
-                let frame = sdec.seek_to_or_last(source_time_sec)?;
+                let (screen_decode_sec, _) =
+                    preview_screen_decode_target(&clip, source_time_sec, fps);
+                let frame = sdec.seek_to_or_last(screen_decode_sec)?;
                 (fps, frame, source_time_sec)
             }
         };
@@ -1502,6 +1504,64 @@ struct WebcamDecodeReq {
     is_backward: bool,
 }
 
+/// Resolve preview screen decode target `(screen_decode_sec, screen_bucket)`.
+/// Static freeze-hold clips (`clip.is_synth_speech()`) repeat a single frozen screen frame across
+/// their entire duration (`freeze_*.mp4`). Pinning ONLY screen decode to `t = 0.0` (bucket `0`)
+/// turns every scrub and refine tick into a `< 0.05 ms` L2 VRAM hit even on legacy 1-keyframe
+/// freeze files, while keeping real `source_time_sec` for camera (`wt`), L1 `gop_cache`, cursor,
+/// captions, and animations.
+fn preview_screen_decode_target(
+    clip: &openscreen_core::document::AxcutClip,
+    source_time_sec: f64,
+    approx_fps: f64,
+) -> (f64, i64) {
+    if clip.is_synth_speech() {
+        (0.0, 0)
+    } else {
+        (
+            source_time_sec,
+            (source_time_sec.max(0.0) * approx_fps).round() as i64,
+        )
+    }
+}
+
+/// Compute independent `(screen_fast_keyframe, cam_fast_keyframe)` scrub flags.
+/// Decoupling camera fast-keyframe from `screen_nv12_hit` keeps large jumps across the webcam
+/// track fast even when the screen track hits bucket `0` on a static freeze-hold clip.
+fn scrub_fast_keyframe_flags(
+    is_static_screen_hold: bool,
+    screen_nv12_hit: bool,
+    cam_nv12_hit: Option<bool>,
+    scrubbing: bool,
+    is_refine_pass: bool,
+    is_large_jump: bool,
+) -> (bool, bool) {
+    let eligible = scrubbing && !is_refine_pass && is_large_jump;
+    let screen_fast = eligible && !is_static_screen_hold && !screen_nv12_hit;
+    let cam_fast = eligible && cam_nv12_hit.is_some_and(|hit| !hit);
+    (screen_fast, cam_fast)
+}
+
+/// Resolve `(store_bucket, learned_real_fps)` for a `WebcamDecodeResp` so `stream_fps_map`
+/// updates to the camera stream's true FPS (e.g. 25 fps AI camera clips instead of the 30 fps
+/// fallback) and L2 cache keys stay aligned on backward scrubs.
+fn webcam_store_bucket(
+    wt: f64,
+    fallback_fps: f64,
+    real_fps: f64,
+    cam_fast_keyframe: bool,
+    decoded_bucket: i64,
+) -> (i64, Option<f64>) {
+    let learned = (real_fps.is_finite() && (1.0..=240.0).contains(&real_fps)).then_some(real_fps);
+    let effective_fps = learned.unwrap_or(fallback_fps);
+    let store_bucket = if cam_fast_keyframe {
+        decoded_bucket
+    } else {
+        (wt.max(0.0) * effective_fps).round() as i64
+    };
+    (store_bucket, learned)
+}
+
 struct WebcamDecodeResp {
     worker_tex: ID3D11Texture2D,
     visible_w: i32,
@@ -1509,6 +1569,7 @@ struct WebcamDecodeResp {
     color_range: AVColorRange::Type,
     fence_val: u64,
     decoded_bucket: i64,
+    real_fps: f64,
 }
 
 /// Dedicated parallel webcam decode thread (`WIN-P0-2`) with its own `ID3D11Device` + NV12 GOP
@@ -1542,21 +1603,28 @@ impl WebcamDecodeWorker {
                     Nv12GopCache::WEBCAM_MAX_VRAM_BYTES,
                     Nv12GopCache::MAX_SLOTS,
                 );
+                let mut cam_fps_map: HashMap<u64, f64> = HashMap::new();
                 let mut slots: [Option<SharedNv12TransferSlot>; 2] = [None, None];
                 let mut next_slot: usize = 0;
                 let mut fence_val: u64 = 0;
 
                 while let Ok(req) = req_rx.recv() {
-                    let bucket = (req.target_sec.max(0.0) * req.approx_fps).round() as i64;
-                    let frame_ptr: Option<(*const AVFrame, i64)> = unsafe {
+                    let known_fps = cam_fps_map
+                        .get(&req.cam_hash)
+                        .copied()
+                        .unwrap_or(req.approx_fps);
+                    let bucket = (req.target_sec.max(0.0) * known_fps).round() as i64;
+                    let frame_ptr: Option<(*const AVFrame, i64, f64)> = unsafe {
                         if let Some(hit) = cam_nv12_cache.get_as_avframe(
                             &cam_gpu.device,
                             &cam_gpu.context,
                             req.cam_hash,
                             bucket,
                         ) {
-                            Some((hit, bucket))
+                            Some((hit, bucket, known_fps))
                         } else if let Ok(wdec) = pool.get_or_open(&req.cam_path, &cam_gpu) {
+                            let real_fps = wdec.fps().clamp(1.0, 240.0);
+                            cam_fps_map.insert(req.cam_hash, real_fps);
                             match decode_with_gop_sweep(
                                 wdec,
                                 &cam_gpu.device,
@@ -1564,16 +1632,16 @@ impl WebcamDecodeWorker {
                                 &mut cam_nv12_cache,
                                 req.cam_hash,
                                 req.target_sec,
-                                req.approx_fps,
+                                real_fps,
                                 req.playing,
                                 req.scrubbing,
                                 req.fast_keyframe,
                                 req.is_backward,
                             ) {
-                                Ok((_, f)) if !f.is_null() => {
-                                    let b = (wdec.cur_time_sec().max(0.0) * req.approx_fps).round()
-                                        as i64;
-                                    Some((f as *const AVFrame, b))
+                                Ok((rfps, f)) if !f.is_null() => {
+                                    cam_fps_map.insert(req.cam_hash, rfps);
+                                    let b = (wdec.cur_time_sec().max(0.0) * rfps).round() as i64;
+                                    Some((f as *const AVFrame, b, rfps))
                                 }
                                 _ => None,
                             }
@@ -1582,7 +1650,7 @@ impl WebcamDecodeWorker {
                         }
                     };
 
-                    let resp = frame_ptr.and_then(|(fp, decoded_bucket)| unsafe {
+                    let resp = frame_ptr.and_then(|(fp, decoded_bucket, real_fps)| unsafe {
                         let tex_ptr = (*fp).data[0] as *mut c_void;
                         if tex_ptr.is_null() {
                             return None;
@@ -1630,6 +1698,7 @@ impl WebcamDecodeWorker {
                             color_range: (*fp).color_range,
                             fence_val,
                             decoded_bucket,
+                            real_fps,
                         })
                     });
 
@@ -2563,15 +2632,15 @@ impl AsyncVideoWorker {
                 synced_clip_turned,
             );
 
-            let screen_nv12_hit = screen_nv12_cache.contains(screen_hash, frame_bucket);
-            let fast_keyframe = !screen_nv12_hit
-                && req.scrubbing
-                && !is_refine_pass
-                && (last_decoded_clip != screen_file
-                    || (source_time_sec - last_decoded_source_sec).abs() > 0.35);
+            let is_static_screen_hold = clip.is_synth_speech();
+            let (screen_decode_sec, screen_bucket) =
+                preview_screen_decode_target(&clip, source_time_sec, approx_fps);
+            let is_large_jump = last_decoded_clip != screen_file
+                || (source_time_sec - last_decoded_source_sec).abs() > 0.35;
             let is_backward_step = !req.playing
                 && last_decoded_clip == screen_file
                 && source_time_sec < last_decoded_source_sec - 1e-4;
+            let screen_nv12_hit = screen_nv12_cache.contains(screen_hash, screen_bucket);
 
             let camera = openscreen_core::scene::clip_camera(asset, &clip);
             let cam_file = camera
@@ -2583,14 +2652,32 @@ impl AsyncVideoWorker {
                 let cam_hash = hash_str_u64(cam_path);
                 let cam_fps = stream_fps_map.get(&cam_hash).copied().unwrap_or(30.0);
                 let cam_bucket = (wt * cam_fps).round() as i64;
-                (cam_path.clone(), cam_hash, wt, cam_fps, cam_bucket)
+                let cam_nv12_hit = webcam_nv12_cache.contains(cam_hash, cam_bucket);
+                (
+                    cam_path.clone(),
+                    cam_hash,
+                    wt,
+                    cam_fps,
+                    cam_bucket,
+                    cam_nv12_hit,
+                )
             });
+
+            let (screen_fast_keyframe, cam_fast_keyframe) = scrub_fast_keyframe_flags(
+                is_static_screen_hold,
+                screen_nv12_hit,
+                cam_info.as_ref().map(|c| c.5),
+                req.scrubbing,
+                is_refine_pass,
+                is_large_jump,
+            );
+            let screen_is_backward = !is_static_screen_hold && is_backward_step;
 
             // WIN-P0-2: Dispatch webcam decode onto its dedicated thread BEFORE screen decode so
             // dual-stream decode latency is `max(screen, cam)` instead of `screen + cam`!
             let mut cam_dispatched = false;
-            if let Some((ref cam_path, cam_hash, wt, cam_fps, cam_bucket)) = cam_info {
-                if !webcam_nv12_cache.contains(cam_hash, cam_bucket) {
+            if let Some((ref cam_path, cam_hash, wt, cam_fps, _, cam_nv12_hit)) = cam_info {
+                if !cam_nv12_hit {
                     if webcam_worker.is_none() && !webcam_worker_failed {
                         match WebcamDecodeWorker::spawn(worker_dev.clone()) {
                             Ok(w) => webcam_worker = Some(w),
@@ -2605,7 +2692,7 @@ impl AsyncVideoWorker {
                             approx_fps: cam_fps,
                             playing: req.playing,
                             scrubbing: req.scrubbing,
-                            fast_keyframe,
+                            fast_keyframe: cam_fast_keyframe,
                             is_backward: is_backward_step,
                         });
                     }
@@ -2625,7 +2712,7 @@ impl AsyncVideoWorker {
                         &worker_dev,
                         &worker_ctx,
                         screen_hash,
-                        frame_bucket,
+                        screen_bucket,
                     )
                 } {
                     (approx_fps, cached_av, None, true)
@@ -2649,16 +2736,30 @@ impl AsyncVideoWorker {
                         &worker_ctx,
                         &mut screen_nv12_cache,
                         screen_hash,
-                        source_time_sec,
+                        screen_decode_sec,
                         approx_fps,
                         req.playing,
                         req.scrubbing,
-                        fast_keyframe,
-                        is_backward_step,
+                        screen_fast_keyframe,
+                        screen_is_backward,
                     )
                 } {
                     Ok((real_fps, f)) => {
                         stream_fps_map.insert(screen_hash, real_fps);
+                        if is_static_screen_hold
+                            && !f.is_null()
+                            && !screen_nv12_cache.contains(screen_hash, 0)
+                        {
+                            unsafe {
+                                screen_nv12_cache.insert_from_avframe(
+                                    &worker_dev,
+                                    &worker_ctx,
+                                    f,
+                                    screen_hash,
+                                    0,
+                                );
+                            }
+                        }
                         (real_fps, f as *const AVFrame, hw, false)
                     }
                     Err(_) => {
@@ -2682,18 +2783,23 @@ impl AsyncVideoWorker {
 
             // Collect webcam frame (from L2 cache, parallel worker completion, or same-device fallback).
             let (has_cam, wf): (bool, *const AVFrame) =
-                if let Some((ref cam_path, cam_hash, wt, cam_fps, cam_bucket)) = cam_info {
+                if let Some((ref cam_path, cam_hash, wt, cam_fps, cam_bucket, _)) = cam_info {
                     if cam_dispatched {
                         let resp = webcam_worker
                             .as_ref()
                             .and_then(|ww| ww.finish(&worker_ctx));
                         if let Some(r) = resp {
+                            let (store_bucket, learned_fps) = webcam_store_bucket(
+                                wt,
+                                cam_fps,
+                                r.real_fps,
+                                cam_fast_keyframe,
+                                r.decoded_bucket,
+                            );
+                            if let Some(rfps) = learned_fps {
+                                stream_fps_map.insert(cam_hash, rfps);
+                            }
                             unsafe {
-                                let store_bucket = if fast_keyframe {
-                                    r.decoded_bucket
-                                } else {
-                                    cam_bucket
-                                };
                                 webcam_nv12_cache.insert_from_texture(
                                     &worker_dev,
                                     &worker_ctx,
@@ -2739,7 +2845,7 @@ impl AsyncVideoWorker {
                                 cam_fps,
                                 req.playing,
                                 req.scrubbing,
-                                fast_keyframe,
+                                cam_fast_keyframe,
                                 is_backward_step,
                             )
                         } {
@@ -2782,9 +2888,10 @@ impl AsyncVideoWorker {
                 gpu_sync.finish_slot_write(&worker_ctx, &fence_bridge, write_idx, false);
             }
 
+            let any_fast_keyframe = screen_fast_keyframe || cam_fast_keyframe;
             // Cache exact composited frames into L1 GPU cache on the worker's own device
             // (skip fast-keyframe approx, stale/pending segmentation masks, and throttle playback writes).
-            let allow_gop_insert = !fast_keyframe
+            let allow_gop_insert = !any_fast_keyframe
                 && req.anim_override_sec.is_none()
                 && (!scene_has_webcam_effect
                     || (comp.has_webcam_mask()
@@ -2805,7 +2912,7 @@ impl AsyncVideoWorker {
             // During active webcam cutout scrubbing, schedule a 16 ms crisp refine pass once scrub settles
             // even on intra/keyframe hits so the final resting frame gets a fresh ONNX silhouette!
             let need_seg_refine =
-                scene_has_webcam_effect && req.scrubbing && !is_refine_pass;
+                scene_has_webcam_effect && has_cam && req.scrubbing && !is_refine_pass;
 
             published_slot.store(write_idx, Ordering::Release);
             published_gen.fetch_add(1, Ordering::Release);
@@ -2815,14 +2922,14 @@ impl AsyncVideoWorker {
 
             last_decoded_source_sec = source_time_sec;
             last_decoded_clip = screen_file;
-            if fast_keyframe || need_seg_refine {
+            if any_fast_keyframe || need_seg_refine {
                 pending_refine = Some(req);
             }
 
             telemetry.record_video_decode(
                 t0.elapsed().as_secs_f64() * 1000.0,
                 decoded_from_nv12_cache,
-                fast_keyframe,
+                any_fast_keyframe,
                 is_hw,
             );
         }
@@ -4426,6 +4533,168 @@ mod tests {
 
         eprintln!(
             "[Win CI Pixel-Diff PASS] kitchen-sink Preview==Export max_diff={max_diff} mean_diff={mean_diff:.4} shader_fx_delta={fx_delta:.1}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn synth_speech_freeze_hold_pins_screen_decode_to_zero_while_advancing_camera_and_programme() {
+        use openscreen_core::document::{
+            InsertedSpeechMeta, InsertedSpeechMode, InsertedWebcamMode,
+        };
+
+        let mut doc = sample_bridge_doc();
+        let normal_clip = doc.timeline.clips[0].clone();
+        let synth_clip = AxcutClip {
+            id: "clip_synth_1".into(),
+            asset_id: "a_synth".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(22.5),
+            timeline_start_sec: 5.0,
+            timeline_end_sec: 27.5,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Narration".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: Some(InsertedSpeechMeta {
+                text: "Inserted narration".into(),
+                provider: "narration".into(),
+                voice_id: String::new(),
+                mode: InsertedSpeechMode::Voice,
+                webcam_mode: InsertedWebcamMode::AnimatePip,
+                parent_source_asset_id: "a1".into(),
+                split_source_sec: 5.0,
+                animated_webcam_path: Some("camera-25fps.mp4".into()),
+            }),
+            sound: None,
+        };
+        doc.timeline.clips.push(synth_clip.clone());
+
+        // Normal clip advances screen decode target & bucket with source_time_sec.
+        assert_eq!(preview_screen_decode_target(&normal_clip, 0.0, 60.0), (0.0, 0));
+        assert_eq!(preview_screen_decode_target(&normal_clip, 3.25, 60.0), (3.25, 195));
+
+        // Purple freeze-hold (`is_synth_speech()`) pins ONLY screen decode to (0.0, 0),
+        // while camera `wt`, L1 `frame_bucket`, and `programme_t` advance cleanly.
+        let cam_offset_sec = 0.5;
+        let cam_fps = 25.0;
+        let mut prev_prog = -1.0_f64;
+        let mut prev_cam_bucket = -1_i64;
+        for &src_t in &[0.6, 5.7, 15.0, 21.5] {
+            assert_eq!(preview_screen_decode_target(&synth_clip, src_t, 60.0), (0.0, 0));
+
+            let l1_frame_bucket = (src_t.max(0.0) * 60.0).round() as i64;
+            assert!(l1_frame_bucket > 0, "L1 composited cache bucket must advance");
+
+            let wt = (src_t - cam_offset_sec).max(0.0);
+            let cam_bucket = (wt * cam_fps).round() as i64;
+            assert!(cam_bucket > prev_cam_bucket, "camera bucket must advance");
+            prev_cam_bucket = cam_bucket;
+
+            let prog = project_doc_raw_to_programme_sec(&doc, synth_clip.timeline_start_sec + src_t);
+            assert!(prog > prev_prog, "programme time must advance across freeze hold");
+            prev_prog = prog;
+        }
+
+        // Fast-keyframe flags: screen stays exact/bucket-0 on static holds while camera
+        // independently uses fast_keyframe on large jumps even when screen_nv12_hit is true.
+        assert_eq!(
+            scrub_fast_keyframe_flags(true, true, Some(false), true, false, true),
+            (false, true)
+        );
+        assert_eq!(
+            scrub_fast_keyframe_flags(true, false, Some(false), true, false, true),
+            (false, true)
+        );
+        // Refine pass disables both fast-keyframe flags so camera sharpens to exact frame
+        // while screen stays a bucket-0 hit (zero screen re-decode).
+        assert_eq!(
+            scrub_fast_keyframe_flags(true, true, Some(false), true, true, true),
+            (false, false)
+        );
+        // Normal clip: screen hit does NOT block camera fast-keyframe on large jumps.
+        assert_eq!(
+            scrub_fast_keyframe_flags(false, true, Some(false), true, false, true),
+            (false, true)
+        );
+        assert_eq!(
+            scrub_fast_keyframe_flags(false, false, None, true, false, true),
+            (true, false)
+        );
+
+        // `WebcamDecodeResp` `real_fps` propagation learns 25 fps instead of 30 fps fallback.
+        let (store_bucket, learned) = webcam_store_bucket(2.0, 30.0, 25.0, false, 999);
+        assert_eq!(learned, Some(25.0));
+        assert_eq!(store_bucket, 50, "2.0s * 25fps = bucket 50 (not 60)");
+        let (kf_bucket, learned_kf) = webcam_store_bucket(2.0, 30.0, 25.0, true, 36);
+        assert_eq!(learned_kf, Some(25.0));
+        assert_eq!(kf_bucket, 36, "fast_keyframe stores decoded keyframe bucket");
+        let (fallback_bucket, invalid_fps) = webcam_store_bucket(2.0, 30.0, 0.0, false, 0);
+        assert_eq!(invalid_fps, None);
+        assert_eq!(fallback_bucket, 60);
+    }
+
+    #[test]
+    fn webcam_decode_worker_propagates_real_fps_for_25fps_clip() {
+        let Some(ffmpeg) = crate::settings_store::resolve_ffmpeg_executable()
+            .or_else(crate::settings_store::find_ffmpeg_binary)
+        else {
+            return;
+        };
+        let Ok(gpu) = Gpu::create_backend(Backend::Hardware, false) else {
+            return;
+        };
+        let Ok(worker) = WebcamDecodeWorker::spawn(gpu.device.clone()) else {
+            return;
+        };
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "os_cam_fps_test_{}",
+            openscreen_core::store::next_unique_id("w")
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+        let cam_mp4 = tmp_dir.join("cam_25fps.mp4");
+        let mut cmd = std::process::Command::new(&ffmpeg);
+        let status = cmd
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x224466:s=320x180:r=25:d=1.0",
+                "-pix_fmt",
+                "yuv420p",
+                "-g",
+                "12",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&cam_mp4)
+            .status()
+            .expect("spawn ffmpeg");
+        assert!(status.success(), "ffmpeg failed generating 25fps test clip");
+
+        let cam_str = cam_mp4.to_string_lossy().into_owned();
+        let cam_hash = hash_str_u64(&cam_str);
+        assert!(worker.dispatch(WebcamDecodeReq {
+            cam_path: cam_str,
+            cam_hash,
+            target_sec: 0.4,
+            approx_fps: 30.0, // stale fallback before stream_fps_map learns 25 fps
+            playing: false,
+            scrubbing: true,
+            fast_keyframe: false,
+            is_backward: false,
+        }));
+        let resp = worker.finish(&gpu.context).expect("webcam decode response");
+        assert!(
+            (resp.real_fps - 25.0).abs() < 0.1,
+            "expected WebcamDecodeResp.real_fps == 25.0, got {}",
+            resp.real_fps
         );
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

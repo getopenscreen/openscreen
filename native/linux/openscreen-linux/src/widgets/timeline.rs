@@ -38,6 +38,45 @@ pub use edit::TimelineEdit;
 pub(super) use tools::attach_audio;
 pub use tools::{tool_callback, tool_callback_with_context, Tool, ToolCallback};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkerKeyAction {
+    Delete,
+    Escape,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MarkerKeyOutcome {
+    Remove(String),
+    Deselect,
+    Ignored,
+}
+
+/// Resolve keyboard actions on a selected timeline marker without holding `marker_sel`'s
+/// `Ref` across `marker_sel.replace(None)` (binding inside `if let Some(id) =
+/// marker_sel.borrow().clone()` keeps the temporary `Ref` alive for the whole `if let`
+/// block in Rust 2021 and panics with `RefCell already borrowed`).
+fn handle_selected_marker_key(
+    marker_sel: &RefCell<Option<String>>,
+    action: MarkerKeyAction,
+) -> MarkerKeyOutcome {
+    let marker_id = marker_sel.borrow().clone();
+    let Some(marker_id) = marker_id else {
+        return MarkerKeyOutcome::Ignored;
+    };
+    match action {
+        MarkerKeyAction::Delete => {
+            marker_sel.replace(None);
+            MarkerKeyOutcome::Remove(marker_id)
+        }
+        MarkerKeyAction::Escape => {
+            marker_sel.replace(None);
+            MarkerKeyOutcome::Deselect
+        }
+        MarkerKeyAction::Other => MarkerKeyOutcome::Ignored,
+    }
+}
+
 const ZOOM_MIN: f64 = 1.0;
 const ZOOM_MAX: f64 = 12.0;
 const NAV_MARGIN_X: f64 = 20.0;
@@ -1695,25 +1734,28 @@ impl V4TimelineWidget {
             let area_key = drawing_area.clone();
             key.connect_key_pressed(move |_, key, _, mods| {
                 use gtk4::{gdk, glib::Propagation};
-                if let Some(marker_id) = marker_sel.borrow().clone() {
-                    match key {
-                        gdk::Key::Delete | gdk::Key::KP_Delete | gdk::Key::BackSpace => {
-                            marker_sel.replace(None);
-                            select_cb(None);
-                            edit(TimelineEdit::Command(Box::new(
-                                DocumentCommand::RemoveTimelineMarker { id: marker_id },
-                            )));
-                            area_key.queue_draw();
-                            return Propagation::Stop;
-                        }
-                        gdk::Key::Escape => {
-                            marker_sel.replace(None);
-                            select_cb(None);
-                            area_key.queue_draw();
-                            return Propagation::Stop;
-                        }
-                        _ => {}
+                let marker_action = match key {
+                    gdk::Key::Delete | gdk::Key::KP_Delete | gdk::Key::BackSpace => {
+                        MarkerKeyAction::Delete
                     }
+                    gdk::Key::Escape => MarkerKeyAction::Escape,
+                    _ => MarkerKeyAction::Other,
+                };
+                match handle_selected_marker_key(&marker_sel, marker_action) {
+                    MarkerKeyOutcome::Remove(marker_id) => {
+                        select_cb(None);
+                        edit(TimelineEdit::Command(Box::new(
+                            DocumentCommand::RemoveTimelineMarker { id: marker_id },
+                        )));
+                        area_key.queue_draw();
+                        return Propagation::Stop;
+                    }
+                    MarkerKeyOutcome::Deselect => {
+                        select_cb(None);
+                        area_key.queue_draw();
+                        return Propagation::Stop;
+                    }
+                    MarkerKeyOutcome::Ignored => {}
                 }
                 let Some(id) = selected.borrow().clone() else {
                     return Propagation::Proceed;
@@ -4342,5 +4384,37 @@ mod zoom_navigator_tests {
         assert_eq!(doc.markers.len(), 1);
         assert!(hist.redo(&mut doc).is_some());
         assert!(doc.markers.is_empty());
+    }
+
+    #[test]
+    fn selected_marker_delete_and_escape_never_double_borrow_refcell() {
+        let marker_sel = RefCell::new(Some("m1".to_string()));
+        assert_eq!(
+            handle_selected_marker_key(&marker_sel, MarkerKeyAction::Other),
+            MarkerKeyOutcome::Ignored
+        );
+        assert_eq!(marker_sel.borrow().as_deref(), Some("m1"));
+
+        // Regression for RC16 P0 crash: Delete/BackSpace must clear `marker_sel` without
+        // panicking with `RefCell already borrowed`.
+        assert_eq!(
+            handle_selected_marker_key(&marker_sel, MarkerKeyAction::Delete),
+            MarkerKeyOutcome::Remove("m1".to_string())
+        );
+        assert_eq!(*marker_sel.borrow(), None);
+
+        // Escape must also deselect without double-borrowing `marker_sel`.
+        marker_sel.replace(Some("m2".to_string()));
+        assert_eq!(
+            handle_selected_marker_key(&marker_sel, MarkerKeyAction::Escape),
+            MarkerKeyOutcome::Deselect
+        );
+        assert_eq!(*marker_sel.borrow(), None);
+
+        // Empty selection is a clean no-op.
+        assert_eq!(
+            handle_selected_marker_key(&marker_sel, MarkerKeyAction::Delete),
+            MarkerKeyOutcome::Ignored
+        );
     }
 }

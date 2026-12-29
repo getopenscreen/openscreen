@@ -593,7 +593,7 @@ impl McpPerceptionBackend for AppMcpPerceptionBackend {
                 None => String::new(),
             };
             let vf = format!("{size_filter}pad={out_w}:{out_h}:0:0:black,format=yuv420p");
-            let enc_args = settings_store::select_h264_encoder_args(&ffmpeg);
+            let enc_args = settings_store::select_scrub_h264_encoder_args(&ffmpeg);
             let mut cmd = std::process::Command::new(&ffmpeg);
             settings_store::configure_hidden_command(&mut cmd);
             cmd.args([
@@ -611,7 +611,7 @@ impl McpPerceptionBackend for AppMcpPerceptionBackend {
             .arg(image_path)
             .args(["-t", &format!("{hold_sec:.3}"), "-an", "-vf", &vf])
             .args(enc_args)
-            .args(["-g", "60", "-movflags", "+faststart", "-f", "mp4"])
+            .args(["-movflags", "+faststart", "-f", "mp4"])
             .arg(&part_path);
             let output = cmd.output().context("failed to run FFmpeg for image still clip")?;
             if !output.status.success() {

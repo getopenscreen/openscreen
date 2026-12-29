@@ -16645,7 +16645,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
 
 /// Sample 5 desktop pixels behind `bar_rect` to drive Adaptive Smart Glass polarity.
 /// Because `hud_hwnd` uses `WDA_EXCLUDEFROMCAPTURE`, `GetDC(None)` reads what sits behind the pill.
-fn sample_hud_backdrop_is_dark(bar_rect: RectF, scale: f32) -> bool {
+fn sample_hud_backdrop_is_dark(bar_rect: crate::ui_model::RectF, scale: f32) -> bool {
     let hdc = unsafe { GetDC(None) };
     if hdc.0.is_null() {
         return false;

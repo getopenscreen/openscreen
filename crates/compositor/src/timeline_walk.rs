@@ -421,7 +421,17 @@ unsafe fn decode_seek_forward_with<D: SeekForwardDecoder>(
     // only the single final frame selected at `target`.
     let mut adopted = false;
     loop {
-        let next = decoder.peek_next_time_sec()?;
+        let next = match decoder.peek_next_time_sec() {
+            Ok(next) => next,
+            Err(err) => {
+                // Keep presented software surface in sync with `cur_pts` if an earlier frame
+                // was adopted without presenting, so a retry seek never returns stale pixels.
+                if adopted {
+                    let _ = decoder.present_committed();
+                }
+                return Err(err);
+            }
+        };
         let current = decoder.cur_time_sec();
         match next {
             NextFrameTime::At(next)
@@ -1380,6 +1390,7 @@ mod tests {
             peeked: Option<NextFrameTime>,
             adopt_calls: usize,
             present_calls: usize,
+            fail_on_peek_idx: Option<usize>,
         }
 
         impl MockSeekDecoder {
@@ -1392,6 +1403,7 @@ mod tests {
                     peeked: None,
                     adopt_calls: 0,
                     present_calls: 0,
+                    fail_on_peek_idx: None,
                 }
             }
         }
@@ -1401,6 +1413,9 @@ mod tests {
 
             unsafe fn peek_next_time_sec(&mut self) -> anyhow::Result<NextFrameTime> {
                 if self.peeked.is_none() {
+                    if self.fail_on_peek_idx == Some(self.next_idx) {
+                        anyhow::bail!("simulated peek decode error at idx {}", self.next_idx);
+                    }
                     let next = self
                         .frames
                         .get(self.next_idx)
@@ -1495,5 +1510,29 @@ mod tests {
         assert_eq!(out_unk, Some(0.0));
         assert_eq!(unk_dec.adopt_calls, 1);
         assert_eq!(unk_dec.present_calls, 1);
+
+        // 6. Peek error after adopting intermediate frames synchronizes presentation before
+        // propagating Err so a subsequent same-frame fast-path seek never returns stale pixels.
+        let mut err_after_adopt = MockSeekDecoder::new(
+            0.0,
+            vec![
+                NextFrameTime::At(0.1),
+                NextFrameTime::At(0.2),
+                NextFrameTime::At(0.3),
+            ],
+        );
+        err_after_adopt.fail_on_peek_idx = Some(2);
+        assert!(unsafe { decode_seek_forward_with(&mut err_after_adopt, 0.3, tb) }.is_err());
+        assert_eq!(err_after_adopt.adopt_calls, 2);
+        assert_eq!(err_after_adopt.present_calls, 1);
+        assert_eq!(err_after_adopt.cur_presented, Some(0.2));
+
+        // Peek error on first iteration (before any adoption) does not redundantly present.
+        let mut err_first = MockSeekDecoder::new(0.0, vec![NextFrameTime::At(0.1)]);
+        err_first.fail_on_peek_idx = Some(0);
+        assert!(unsafe { decode_seek_forward_with(&mut err_first, 0.3, tb) }.is_err());
+        assert_eq!(err_first.adopt_calls, 0);
+        assert_eq!(err_first.present_calls, 0);
+        assert_eq!(err_first.cur_presented, Some(0.0));
     }
 }

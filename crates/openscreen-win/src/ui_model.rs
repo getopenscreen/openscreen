@@ -19225,8 +19225,9 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         value: val,
         children: Vec::new(),
     };
-    let mut children = vec![
-        btn(
+    let mut children = Vec::new();
+    if hud.drag_btn.width > 0.0 {
+        children.push(btn(
             "hud.drag",
             &hud.tr_bi(
                 "launch.tooltips.dragBar",
@@ -19235,8 +19236,10 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
             ),
             hud.drag_btn,
             None,
-        ),
-        btn(
+        ));
+    }
+    if hud.layout_toggle_btn.width > 0.0 {
+        children.push(btn(
             "hud.orientation",
             &if hud.vertical_layout {
                 hud.tr("launch.tooltips.useHorizontalTray", "Switch to horizontal bar")
@@ -19245,7 +19248,9 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
             },
             hud.layout_toggle_btn,
             Some(hud.vertical_layout.to_string()),
-        ),
+        ));
+    }
+    children.extend([
         btn(
             "hud.source",
             &format!("{}: {}", hud.tr("editor.rec.source", "Source"), hud.source_label),
@@ -19270,7 +19275,7 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
             hud.camera_btn,
             Some(hud.camera_enabled.to_string()),
         ),
-    ];
+    ]);
     if hud.camera_preview_btn.width > 0.0 {
         children.push(btn(
             "hud.cameraPreview",
@@ -19310,34 +19315,42 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         ),
     ]);
     if hud.recording {
-        children.push(btn(
-            "hud.pause",
-            &if hud.paused {
-                hud.tr("launch.tooltips.resumeRecording", "Resume recording")
-            } else {
-                hud.tr("launch.tooltips.pauseRecording", "Pause recording")
-            },
-            hud.pause_btn,
-            Some(hud.paused.to_string()),
-        ));
-        children.push(btn(
-            "hud.restart",
-            &hud.tr("launch.tooltips.restartRecording", "Restart recording"),
-            hud.restart_btn,
-            None,
-        ));
-        children.push(btn(
-            "hud.cancel",
-            &hud.tr("launch.tooltips.cancelRecording", "Cancel recording"),
-            hud.cancel_btn,
-            None,
-        ));
-        children.push(btn(
-            "hud.marker",
-            &hud.tr("shortcuts.actions.addMarker", "Add marker"),
-            hud.marker_btn,
-            Some(hud.marker_count.to_string()),
-        ));
+        if hud.pause_btn.width > 0.0 {
+            children.push(btn(
+                "hud.pause",
+                &if hud.paused {
+                    hud.tr("launch.tooltips.resumeRecording", "Resume recording")
+                } else {
+                    hud.tr("launch.tooltips.pauseRecording", "Pause recording")
+                },
+                hud.pause_btn,
+                Some(hud.paused.to_string()),
+            ));
+        }
+        if hud.restart_btn.width > 0.0 {
+            children.push(btn(
+                "hud.restart",
+                &hud.tr("launch.tooltips.restartRecording", "Restart recording"),
+                hud.restart_btn,
+                None,
+            ));
+        }
+        if hud.cancel_btn.width > 0.0 {
+            children.push(btn(
+                "hud.cancel",
+                &hud.tr("launch.tooltips.cancelRecording", "Cancel recording"),
+                hud.cancel_btn,
+                None,
+            ));
+        }
+        if hud.marker_btn.width > 0.0 {
+            children.push(btn(
+                "hud.marker",
+                &hud.tr("shortcuts.actions.addMarker", "Add marker"),
+                hud.marker_btn,
+                Some(hud.marker_count.to_string()),
+            ));
+        }
     } else {
         children.push(btn(
             "hud.openStudio",
@@ -19352,18 +19365,22 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         hud.notes_btn,
         Some(hud.notes_open.to_string()),
     ));
-    children.push(btn(
-        "hud.language",
-        &format!("{}: {}", hud.tr("launch.language", "Language"), hud.locale_label),
-        hud.locale_btn,
-        Some(hud.locale_label.clone()),
-    ));
-    children.push(btn(
-        "hud.hide",
-        &hud.tr("launch.tooltips.hideHUD", "Hide recording bar"),
-        hud.hide_btn,
-        None,
-    ));
+    if hud.locale_btn.width > 0.0 {
+        children.push(btn(
+            "hud.language",
+            &format!("{}: {}", hud.tr("launch.language", "Language"), hud.locale_label),
+            hud.locale_btn,
+            Some(hud.locale_label.clone()),
+        ));
+    }
+    if hud.hide_btn.width > 0.0 {
+        children.push(btn(
+            "hud.hide",
+            &hud.tr("launch.tooltips.hideHUD", "Hide recording bar"),
+            hud.hide_btn,
+            None,
+        ));
+    }
     children.push(btn(
         "hud.quit",
         &hud.tr("launch.tooltips.closeApp", "Quit OpenScreen"),

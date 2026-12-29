@@ -587,10 +587,11 @@ mod tests {
 
         let mut hud = crate::ui_model::HudPilotState::bottom_centered(1920.0, 1080.0, false);
         let w = hud.bounds.width.round() as usize;
-        // Sample an empty reserve corner `(4, 4)` well outside `bar_rect`, and a background pixel
-        // inside `bar_rect` (between left border and drag handle / between buttons).
-        let bar_local_x = (hud.bar_rect.x - hud.bounds.x + 8.0).round() as usize;
-        let bar_local_y = (hud.bar_rect.y - hud.bounds.y + 6.0).round() as usize;
+        // Sample an empty reserve corner `(4, 4)` well outside `bar_rect`, and a pure pill fill
+        // pixel inside `bar_rect` (between `source_btn` right edge +59 and divider +65.5, mid-height
+        // +27 so it stays strictly inside the 27px full-pill radius and below the top sheen).
+        let bar_local_x = (hud.bar_rect.x - hud.bounds.x + 62.0).round() as usize;
+        let bar_local_y = (hud.bar_rect.y - hud.bounds.y + 27.0).round() as usize;
         let reserve_idx = (4 * w + 4) * 4 + 3;
         let bar_idx = (bar_local_y * w + bar_local_x) * 4 + 3;
 

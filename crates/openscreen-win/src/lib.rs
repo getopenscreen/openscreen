@@ -944,8 +944,8 @@ mod tests {
         assert_eq!(
             resolve_hud_cursor(
                 &hud,
-                hud.drag_btn.x - hud.bounds.x + 6.0,
-                hud.drag_btn.y - hud.bounds.y + 12.0
+                hud.bar_rect.x - hud.bounds.x + 62.0,
+                hud.bar_rect.y - hud.bounds.y + 27.0
             ),
             NativeCursorKind::GrabMove
         );
@@ -1880,13 +1880,13 @@ mod tests {
         assert!(state.rec_source_chosen);
         assert_eq!(state.rec_source_idx, 1);
 
-        // 3. Wave C / Round 8: Transparent 906×694 HUD reserve with 666×54 idle pill & 14 UIA buttons
+        // 3. Compact full-pill Adaptive Smart Glass HUD: 906×694 reserve with 453×54 idle pill & 10 visible UIA buttons
         let hud = HudPilotState::bottom_centered(1440.0, 900.0, false);
         assert!((hud.bounds.width - 906.0).abs() <= 1.0);
         assert!((hud.bounds.height - 694.0).abs() <= 1.0);
-        assert!((hud.bar_rect.width - 666.0).abs() <= 1.0);
+        assert!((hud.bar_rect.width - 453.0).abs() <= 1.0);
         assert!((hud.bar_rect.height - 54.0).abs() <= 1.0);
-        assert!((hud.bar_rect.x - hud.bounds.x - 120.0).abs() <= 1.0);
+        assert!((hud.bar_rect.x - hud.bounds.x - 226.5).abs() <= 1.0);
         assert!((hud.bar_rect.y - hud.bounds.y - 620.0).abs() <= 1.0);
         assert_eq!(hud.source_label, "Screen");
         assert_eq!(hud.locale_label, "EN");
@@ -1897,7 +1897,7 @@ mod tests {
 
         let hud_uia = build_hud_uia_tree(&hud);
         assert_eq!(hud_uia.automation_id, "openscreen.hud.root");
-        assert_eq!(hud_uia.children.len(), 14, "idle HUD must expose 14 UIA child buttons");
+        assert_eq!(hud_uia.children.len(), 10, "compact idle horizontal HUD must expose 10 visible UIA child buttons");
         for child in &hud_uia.children {
             assert!(
                 child.bounds.x >= 0.0
@@ -2387,10 +2387,12 @@ mod tests {
         assert!(!hud.is_action_locked(&HudHitAction::CloseHud));
         let rec_uia = build_hud_uia_tree(&hud);
         assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.pause"));
-        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.restart"));
-        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.cancel"));
+        assert!(!rec_uia.children.iter().any(|c| c.automation_id == "hud.restart"));
+        assert!(!rec_uia.children.iter().any(|c| c.automation_id == "hud.cancel"));
         assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.notes"));
-        assert!(!rec_uia.children.iter().any(|c| c.automation_id == "hud.studio"));
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.deviceSettings"));
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.quit"));
+        assert!(!rec_uia.children.iter().any(|c| c.automation_id == "hud.openStudio"));
 
         // 4. Vertical layout + conditional Camera Preview toggle
         hud.recording = false;
@@ -2469,20 +2471,26 @@ mod tests {
             }
         }
 
-        // 6. Selecting "Display 1" widens the HUD source pill cleanly while staying inside 906px reserve
+        // 6. Selecting "Display 1" keeps compact horizontal source pill icon-only while surfacing the name in tooltip
         let idle_src_w = hud.source_btn.width;
         hud.source_chosen = true;
         hud.source_label = "Display 1".into();
         hud.recording = true;
         hud.recompute_layout();
         assert!(
-            hud.source_btn.width >= idle_src_w + 24.0,
-            "Display 1 source pill must widen to prevent clipping (was {idle_src_w}, now {})",
+            (hud.source_btn.width - idle_src_w).abs() <= 0.5 && (hud.source_btn.width - 50.0).abs() <= 0.5,
+            "compact icon-only source pill must remain 50px wide (was {idle_src_w}, now {})",
             hud.source_btn.width
         );
         assert!(
+            hud.tooltip_text_for(&HudHitAction::ToggleSourcePicker)
+                .as_deref()
+                .is_some_and(|t| t.contains("Display 1")),
+            "source pill tooltip must surface selected Display 1 label"
+        );
+        assert!(
             hud.bar_rect.width <= hud.bounds.width,
-            "widened recording HUD bar must remain within 906px reserve (w={})",
+            "recording HUD bar must remain within 906px reserve (w={})",
             hud.bar_rect.width
         );
     }
@@ -7015,26 +7023,27 @@ mod tests {
             AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
         };
 
-        // 1. HUD inline update pill (`hud.update_btn`) in horizontal & vertical modes + gating
+        // 1. HUD inline update pill (`hud.update_btn`): hidden in compact horizontal mode (lives in Settings footer),
+        //    retained in vertical mode between Notes and Language with recording/managed gating
         let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
         hud.available_update_version = Some("3.1.0".into());
         hud.managed_install_channel = false;
         hud.recompute_layout();
-        assert!(hud.update_btn.width > 60.0 && hud.update_btn.height > 20.0);
+        assert_eq!(hud.update_btn.width, 0.0, "compact horizontal HUD keeps update action inside Settings footer");
+        hud.vertical_layout = true;
+        hud.recompute_layout();
+        assert!(hud.update_btn.width > 0.0 && hud.update_btn.height > 20.0);
         assert!(
             hud.update_btn.x >= hud.bar_rect.x
                 && hud.update_btn.x + hud.update_btn.width <= hud.bar_rect.x + hud.bar_rect.width
                 && hud.update_btn.y >= hud.bar_rect.y
                 && hud.update_btn.y + hud.update_btn.height <= hud.bar_rect.y + hud.bar_rect.height,
-            "HUD update pill must sit inline inside bar_rect: {:?} vs {:?}",
+            "vertical HUD update pill must sit inline inside bar_rect: {:?} vs {:?}",
             hud.update_btn,
             hud.bar_rect
         );
-        assert!(
-            hud.notes_btn.x + hud.notes_btn.width < hud.update_btn.x
-                && hud.update_btn.x + hud.update_btn.width < hud.locale_btn.x,
-            "HUD update pill must sit between Notes and Language"
-        );
+        assert!(hud.notes_btn.y + hud.notes_btn.height < hud.update_btn.y);
+        assert!(hud.update_btn.y + hud.update_btn.height < hud.locale_btn.y);
         assert_eq!(
             hud.hit_screen(
                 hud.update_btn.x + hud.update_btn.width * 0.5,
@@ -7043,12 +7052,6 @@ mod tests {
             .map(|(a, _)| a),
             Some(HudHitAction::UpdateAvailable)
         );
-        hud.vertical_layout = true;
-        hud.recompute_layout();
-        assert!(hud.update_btn.width > 0.0);
-        assert!(hud.notes_btn.y + hud.notes_btn.height < hud.update_btn.y);
-        assert!(hud.update_btn.y + hud.update_btn.height < hud.locale_btn.y);
-        hud.vertical_layout = false;
         hud.recording = true;
         hud.recompute_layout();
         assert_eq!(hud.update_btn.width, 0.0, "HUD update pill hidden while recording");
@@ -7056,6 +7059,8 @@ mod tests {
         hud.managed_install_channel = true;
         hud.recompute_layout();
         assert_eq!(hud.update_btn.width, 0.0, "HUD update pill hidden on managed channel");
+        hud.vertical_layout = false;
+        hud.recompute_layout();
 
         // 2. HUD Device Settings (`hud.dev.auto_zoom_toggle`, `hud.dev.check_updates_btn`)
         hud.managed_install_channel = false;

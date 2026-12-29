@@ -401,6 +401,13 @@ public final class AppDocumentController: ObservableObject {
                 syncAudioAssetsToEngine()
                 refreshAudioMix(force: true)
             }
+            if composition.mixToMono != oldValue.mixToMono {
+                LiveAudioEngine.shared.setMixToMonoEnabled(composition.mixToMono)
+                refreshAudioMix(force: true)
+            }
+            if composition.loudnessPreset != oldValue.loudnessPreset {
+                refreshAudioMix(force: true)
+            }
             if composition.echoCancellation != oldValue.echoCancellation {
                 pollEchoCancellationIfNeeded()
                 syncAudioAssetsToEngine()
@@ -668,6 +675,7 @@ public final class AppDocumentController: ObservableObject {
         }
         self.narration.controller = self
         LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
+        LiveAudioEngine.shared.setMixToMonoEnabled(composition.mixToMono)
         refreshAudioMix()
     }
 
@@ -688,6 +696,7 @@ public final class AppDocumentController: ObservableObject {
         syncAudioAssetsToEngine()
         self.narration.controller = self
         LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
+        LiveAudioEngine.shared.setMixToMonoEnabled(composition.mixToMono)
         refreshAudioMix()
     }
 
@@ -913,6 +922,7 @@ public final class AppDocumentController: ObservableObject {
         map.merge(soundsApart()) { _, sound in sound }
         LiveAudioEngine.shared.registerDocumentAssets(map)
         LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
+        LiveAudioEngine.shared.setMixToMonoEnabled(composition.mixToMono)
         if let primaryId = document.project.primaryAssetId ?? document.timeline.clips.first?.assetId ?? document.assets.first(where: { $0.kind == .video })?.id,
            let url = map[primaryId] {
             LiveAudioEngine.shared.loadPrimaryAudioIfNeeded(url: url)
@@ -1059,16 +1069,38 @@ public final class AppDocumentController: ObservableObject {
         legacy["borderRadius"] = .double(comp.cornerRadius)
         legacy["shadowIntensity"] = .double(comp.shadowIntensity)
         legacy["motionBlurAmount"] = .double(comp.motionBlur)
+        document.colorLut = nil
+        legacy["lutPreset"] = .string(comp.lutPreset)
+        if let cp = comp.lutCustomPath, !cp.isEmpty {
+            legacy["lutCustomPath"] = .string(cp)
+        } else {
+            legacy.removeValue(forKey: "lutCustomPath")
+        }
+        legacy["lutIntensity"] = .double(min(1.0, max(0.0, comp.lutIntensity)))
 
         legacy["webcamLayoutPreset"] = .string(comp.layoutPreset.rawValue)
         legacy["showWebcam"] = .bool(comp.layoutPreset != .noWebcam)
+        let anchorKebab = Self.webcamAnchorKebab(from: comp.webcamAnchor)
         if var regions = document.layoutRegions, !regions.isEmpty {
             var changed = false
-            for idx in regions.indices where regions[idx].followsDefault == true && regions[idx].preset != comp.layoutPreset {
-                regions[idx].preset = comp.layoutPreset
-                changed = true
+            for idx in regions.indices where regions[idx].followsDefault == true {
+                if regions[idx].preset != comp.layoutPreset {
+                    regions[idx].preset = comp.layoutPreset
+                    changed = true
+                }
+                if regions[idx].pipAnchor != nil {
+                    regions[idx].pipAnchor = nil
+                    changed = true
+                }
             }
-            if regions.allSatisfy({ $0.preset == comp.layoutPreset && $0.legacyCamera == nil }) {
+            let allMatch = regions.allSatisfy { reg in
+                guard reg.preset == comp.layoutPreset && reg.legacyCamera == nil else { return false }
+                if comp.layoutPreset == .pictureInPicture {
+                    return (reg.pipAnchor ?? anchorKebab) == anchorKebab
+                }
+                return true
+            }
+            if allMatch {
                 document.layoutRegions = nil
             } else if changed {
                 document.layoutRegions = regions
@@ -1077,19 +1109,6 @@ public final class AppDocumentController: ObservableObject {
         legacy["webcamMirrored"] = .bool(comp.webcamMirror)
         legacy["webcamReactiveZoom"] = .bool(comp.webcamReactiveZoom)
         legacy["webcamSizePreset"] = .double((comp.webcamSize * 100.0).rounded())
-        let anchorKebab: String = {
-            switch comp.webcamAnchor {
-            case "TopLeft": return "top-left"
-            case "TopCenter", "Top": return "top"
-            case "TopRight": return "top-right"
-            case "MiddleLeft", "Left": return "left"
-            case "Center": return "center"
-            case "MiddleRight", "Right": return "right"
-            case "BottomLeft": return "bottom-left"
-            case "BottomCenter", "Bottom": return "bottom"
-            default: return "bottom-right"
-            }
-        }()
         legacy["webcamAnchor"] = .string(anchorKebab)
         let shapeStr: String = {
             switch comp.webcamShape {
@@ -1161,6 +1180,14 @@ public final class AppDocumentController: ObservableObject {
         legacy["recordingMuted"] = .bool(muteRecording)
         legacy["voiceEnhance"] = .bool(comp.voiceEnhance)
         legacy["echoCancellation"] = .bool(comp.echoCancellation)
+        legacy["mixToMono"] = .bool(comp.mixToMono)
+        let normPreset = EditorCompositionSettings.normalizedLoudnessPreset(comp.loudnessPreset)
+        legacy["loudnessPreset"] = .string(normPreset)
+        if let targetLufs = EditorCompositionSettings.loudnessTargetLufs(for: normPreset) {
+            legacy["loudnessTargetLufs"] = .double(targetLufs)
+        } else {
+            legacy["loudnessTargetLufs"] = .null
+        }
         let rawGainDb = outputGain <= 0.001 ? -60.0 : 20.0 * log10(Double(outputGain))
         let clampedGainDb = outputGain <= 0.001 ? -60.0 : min(12.0, max(-12.0, rawGainDb))
         if abs(clampedGainDb) < 0.05 {
@@ -1180,6 +1207,28 @@ public final class AppDocumentController: ObservableObject {
         defer { isHydratingComposition = false }
 
         var next = EditorCompositionSettings()
+        if let topLut = document.colorLut {
+            if let rawPreset = topLut.preset?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPreset.isEmpty {
+                if rawPreset.hasPrefix("custom:") {
+                    let cp = String(rawPreset.dropFirst("custom:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cp.isEmpty {
+                        next.lutPreset = "custom"
+                        next.lutCustomPath = cp
+                    }
+                } else {
+                    next.lutPreset = rawPreset
+                }
+            }
+            if let cp = topLut.customPath?.trimmingCharacters(in: .whitespacesAndNewlines), !cp.isEmpty {
+                next.lutCustomPath = cp
+                if next.lutPreset == "none" {
+                    next.lutPreset = "custom"
+                }
+            }
+            if let li = topLut.intensity, li.isFinite {
+                next.lutIntensity = min(1.0, max(0.0, li))
+            }
+        }
         guard let legacy = document.legacyEditor else {
             composition = next
             muteRecording = false
@@ -1238,6 +1287,56 @@ public final class AppDocumentController: ObservableObject {
         }
         if let b = num("backgroundBlur") { next.backgroundBlur = b }
         if let m = num("motionBlurAmount") { next.motionBlur = m }
+        if let lpVal = legacy["lutPreset"] {
+            if case let .string(lp) = lpVal {
+                let trimmed = lp.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.hasPrefix("custom:") {
+                    let cp = String(trimmed.dropFirst("custom:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cp.isEmpty {
+                        next.lutPreset = "custom"
+                        next.lutCustomPath = cp
+                    } else {
+                        next.lutPreset = "none"
+                        next.lutCustomPath = nil
+                    }
+                } else if !trimmed.isEmpty {
+                    next.lutPreset = trimmed
+                    if trimmed != "custom" && legacy["lutCustomPath"] == nil {
+                        next.lutCustomPath = nil
+                    }
+                } else {
+                    next.lutPreset = "none"
+                    next.lutCustomPath = nil
+                }
+            } else if case .null = lpVal {
+                next.lutPreset = "none"
+                next.lutCustomPath = nil
+            }
+        }
+        if let cpVal = legacy["lutCustomPath"] {
+            if case let .string(cp) = cpVal {
+                let trimmed = cp.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    next.lutCustomPath = trimmed
+                    if next.lutPreset == "none" {
+                        next.lutPreset = "custom"
+                    }
+                } else {
+                    next.lutCustomPath = nil
+                    if next.lutPreset == "custom" || next.lutPreset.hasPrefix("custom:") {
+                        next.lutPreset = "none"
+                    }
+                }
+            } else if case .null = cpVal {
+                next.lutCustomPath = nil
+                if next.lutPreset == "custom" || next.lutPreset.hasPrefix("custom:") {
+                    next.lutPreset = "none"
+                }
+            }
+        }
+        if let li = num("lutIntensity") {
+            next.lutIntensity = min(1.0, max(0.0, li))
+        }
         if case let .string(f) = legacy["frame"] {
             next.framePreset = FramePreset(rawValue: f) ?? .none
         }
@@ -1386,8 +1485,19 @@ public final class AppDocumentController: ObservableObject {
         if case let .bool(aec) = legacy["echoCancellation"] {
             next.echoCancellation = aec
         }
+        if case let .bool(mono) = legacy["mixToMono"] {
+            next.mixToMono = mono
+        }
+        if case let .string(lp) = legacy["loudnessPreset"] ?? legacy["recordingNormalization"] {
+            next.loudnessPreset = EditorCompositionSettings.normalizedLoudnessPreset(lp)
+        } else if case .null = legacy["loudnessTargetLufs"] {
+            next.loudnessPreset = "off"
+        } else if let lufs = num("loudnessTargetLufs") {
+            next.loudnessPreset = EditorCompositionSettings.loudnessPreset(fromTargetLufs: lufs)
+        }
         composition = next
         LiveAudioEngine.shared.setVoiceEnhanceEnabled(next.voiceEnhance)
+        LiveAudioEngine.shared.setMixToMonoEnabled(next.mixToMono)
         if next.echoCancellation {
             pollEchoCancellationIfNeeded()
         } else {
@@ -1898,6 +2008,7 @@ public final class AppDocumentController: ObservableObject {
         playing.toggle()
         syncAudioAssetsToEngine()
         LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
+        LiveAudioEngine.shared.setMixToMonoEnabled(composition.mixToMono)
         refreshAudioMix(force: true)
         let effectiveRate = (latestAudioPlan?.playbackRate ?? 1.0) * playbackRate
         lastAppliedMasterParams = (effectiveRate, lastKept, loopEnabled)
@@ -2904,7 +3015,11 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public var coalescedLayoutPills: [CoalescedLayoutPill] {
-        TimelinePillCoalescer.coalesceLayouts(document.layoutRegions ?? [], corePills: coreTimelinePillsSnapshot?.layouts)
+        TimelinePillCoalescer.coalesceLayouts(
+            document.layoutRegions ?? [],
+            corePills: coreTimelinePillsSnapshot?.layouts,
+            defaultPipAnchor: Self.webcamAnchorKebab(from: composition.webcamAnchor)
+        )
     }
 
     public func siblingZoomIds(for id: String) -> [String] {
@@ -3042,32 +3157,89 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
-    public func activeLayoutPreset(at sec: Double) -> LayoutPresetModel {
+    public static func webcamAnchorKebab(from swiftAnchor: String) -> String {
+        switch swiftAnchor {
+        case "TopLeft", "top-left": return "top-left"
+        case "TopCenter", "Top", "top": return "top"
+        case "TopRight", "top-right": return "top-right"
+        case "MiddleLeft", "Left", "left": return "left"
+        case "Center", "center": return "center"
+        case "MiddleRight", "Right", "right": return "right"
+        case "BottomLeft", "bottom-left": return "bottom-left"
+        case "BottomCenter", "Bottom", "bottom": return "bottom"
+        default: return "bottom-right"
+        }
+    }
+
+    public static func webcamAnchorSwift(from kebab: String) -> String {
+        switch kebab.lowercased() {
+        case "top-left", "topleft": return "TopLeft"
+        case "top", "top-center", "topcenter": return "TopCenter"
+        case "top-right", "topright": return "TopRight"
+        case "left", "middle-left", "middleleft": return "MiddleLeft"
+        case "center", "middle-center", "middlecenter": return "Center"
+        case "right", "middle-right", "middleright": return "MiddleRight"
+        case "bottom-left", "bottomleft": return "BottomLeft"
+        case "bottom", "bottom-center", "bottomcenter": return "BottomCenter"
+        default: return "BottomRight"
+        }
+    }
+
+    public func activeLayoutState(at sec: Double) -> (preset: LayoutPresetModel, pipAnchorKebab: String?) {
+        let defaultAnchor = Self.webcamAnchorKebab(from: composition.webcamAnchor)
         let pills = coalescedLayoutPills
-        guard !pills.isEmpty else { return composition.layoutPreset }
+        guard !pills.isEmpty else {
+            return (
+                composition.layoutPreset,
+                composition.layoutPreset == .pictureInPicture ? defaultAnchor : nil
+            )
+        }
         let ms = sec * 1000.0
-        if let region = pills.first(where: { ms >= $0.startMs && ms < $0.endMs }) {
-            return region.preset
+        let matched = pills.first(where: { ms >= $0.startMs && ms < $0.endMs })
+            ?? pills.last(where: { abs(ms - $0.endMs) <= 50.0 })
+        if let region = matched {
+            let anc: String? = region.preset == .pictureInPicture
+                ? (region.representative.pipAnchor ?? defaultAnchor)
+                : nil
+            return (region.preset, anc)
         }
-        if let last = pills.last, abs(ms - last.endMs) <= 50.0 {
-            return last.preset
+        return (
+            composition.layoutPreset,
+            composition.layoutPreset == .pictureInPicture ? defaultAnchor : nil
+        )
+    }
+
+    public func activeLayoutPreset(at sec: Double) -> LayoutPresetModel {
+        activeLayoutState(at: sec).preset
+    }
+
+    public func selectDefaultLayoutTile(_ tile: LayoutTileChoice) {
+        mutateComposition { comp in
+            comp.layoutPreset = tile.preset
+            if let swiftAnchor = tile.pipAnchorSwift {
+                comp.webcamAnchor = swiftAnchor
+            }
         }
-        return composition.layoutPreset
     }
 
     @discardableResult
     public func addOrUpdateLayoutRegion(
         preset: LayoutPresetModel,
+        pipAnchor: String? = nil,
         at startSec: Double? = nil,
         durationSec: Double = 4.0
     ) -> String {
         _ = durationSec
         let tSec = max(0.0, startSec ?? timelineSec)
-        if let outcome = applyCoreCommand([
+        var cmd: [String: Any] = [
             "type": "addLayoutChange",
             "timeSec": tSec,
             "preset": preset.rawValue,
-        ]) {
+        ]
+        if preset == .pictureInPicture, let pipAnchor, !pipAnchor.isEmpty {
+            cmd["pipAnchor"] = Self.webcamAnchorKebab(from: pipAnchor)
+        }
+        if let outcome = applyCoreCommand(cmd) {
             let resolvedId = outcome.createdId
                 ?? coalescedLayoutPills.first(where: {
                     let ms = tSec * 1000.0
@@ -3083,14 +3255,23 @@ public final class AppDocumentController: ObservableObject {
         return ""
     }
 
-    /// Changes the preset of an existing layout partition segment through `openscreen-core::commands::SetLayoutPreset`.
-    public func setLayoutRegionPreset(id: String, preset: LayoutPresetModel) {
+    /// Changes the preset (and optional PiP corner) of an existing layout segment
+    /// through `openscreen-core::commands::SetLayoutPreset`.
+    public func setLayoutRegionPreset(
+        id: String,
+        preset: LayoutPresetModel,
+        pipAnchor: String? = nil
+    ) {
         let canonicalId = coalescedLayoutPills.first(where: { $0.contains(id: id) })?.id ?? id
-        guard let outcome = applyCoreCommand([
+        var cmd: [String: Any] = [
             "type": "setLayoutPreset",
             "id": canonicalId,
             "preset": preset.rawValue,
-        ]) else { return }
+        ]
+        if preset == .pictureInPicture, let pipAnchor, !pipAnchor.isEmpty {
+            cmd["pipAnchor"] = Self.webcamAnchorKebab(from: pipAnchor)
+        }
+        guard let outcome = applyCoreCommand(cmd) else { return }
         if let selectedId = outcome.createdId,
            (document.layoutRegions ?? []).contains(where: { $0.id == selectedId }) {
             if case .layoutRegion = selection {

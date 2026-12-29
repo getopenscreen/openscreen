@@ -306,6 +306,8 @@ fn document_mutating_panel_actions_always_set_scene_dirty() {
         InspectorControlAction::SetOutputGain(140.0),
         InspectorControlAction::ToggleVoiceEnhance,
         InspectorControlAction::ToggleEchoCancellation,
+        InspectorControlAction::ToggleMixToMono,
+        InspectorControlAction::SetLoudnessPreset(openscreen_core::document::LoudnessPreset::YouTube),
         InspectorControlAction::ToggleCaptions,
         InspectorControlAction::SelectCaptionStyle(1),
         InspectorControlAction::SelectCaptionDisplayLang(Some("fr".into())),
@@ -731,6 +733,10 @@ fn p0_3_style_preset_persists_all_fields_including_3d_cursor_theme() {
             cursor_3d: true,
             click_bounce: false,
             click_impact: true,
+            loudness_preset: Some(openscreen_core::document::LoudnessPreset::YouTube),
+            lut_preset: Some("cinematic-warm".into()),
+            lut_custom_path: None,
+            lut_intensity: 0.75,
         },
     };
     state.style_presets.push(preset);

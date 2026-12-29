@@ -5,6 +5,7 @@ use anyhow::{ensure, Result};
 use openscreen_core::{
     commands::{CommandHistory, DocumentCommand},
     document::{AxcutAsset, AxcutClip, AxcutDocument, LayoutPreset},
+    layout_regions::LayoutTile,
     timeline::{
         clamp_span_against_neighbours,
         pills::{self, EditableRegion},
@@ -16,6 +17,7 @@ pub enum TimelineEdit {
     ImportAudio(f64, Box<AxcutAsset>),
     Speed(f64),
     Layout(f64, LayoutPreset),
+    LayoutTile(f64, LayoutTile),
     AutoZoom,
     SmartCuts,
     AutoFocus,
@@ -49,6 +51,10 @@ impl TimelineEdit {
         match self {
             Self::Layout(sec, preset) => {
                 let next = super::tools::change_layout(doc, sec, preset)?;
+                history.push_snapshot("Change layout", std::mem::replace(doc, next));
+            }
+            Self::LayoutTile(sec, tile) => {
+                let next = super::tools::change_layout_tile(doc, sec, tile)?;
                 history.push_snapshot("Change layout", std::mem::replace(doc, next));
             }
             Self::ImportAudio(sec, asset) => {

@@ -1990,6 +1990,12 @@ unsafe fn run_multi_inner(
                     s.audio.voice_enhance
                         && s.clips.iter().any(|c| c.sounds.iter().any(|cs| cs.is_voice))
                 });
+                let mix_to_mono = scene.as_ref().is_some_and(|s| s.audio.mix_to_mono);
+                let normalization = scene
+                    .as_ref()
+                    .map_or(crate::scene::SceneAudioNormalization::Default, |s| {
+                        s.audio.resolved_normalization()
+                    });
                 let source_start_sec = clip.source_start_sec;
                 let segments = speed_segments.to_vec();
                 let audio_control = control.clone();
@@ -2003,6 +2009,8 @@ unsafe fn run_multi_inner(
                         &segments,
                         out_fps as f64,
                         voice_enhance_per_clip,
+                        mix_to_mono,
+                        normalization,
                         &audio_control,
                     )
                 });
@@ -2089,7 +2097,7 @@ unsafe fn run_multi_inner(
     );
     {
         let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioFinish);
-        let assembled_audio = assemble_export_audio(clip_pcm, &audio_plan, scene.as_ref());
+        let assembled_audio = assemble_export_audio(clip_pcm, &audio_plan, scene.as_ref(), control)?;
         audio_encoder.encode(&assembled_audio, octx)?;
     }
 

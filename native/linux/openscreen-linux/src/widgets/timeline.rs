@@ -3566,17 +3566,45 @@ fn draw_timeline_static_lanes_fitted(
                     let _ = cr.fill();
                 }
                 TimelineTrackLane::Layout => {
-                    // Mini layout screen badge (solid emerald for Camera only, outlined+dot for PiP)
-                    if pill.label.eq_ignore_ascii_case("camera only") {
-                        crate::theme::set_brand_source(cr, 0.95);
-                        rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
-                        let _ = cr.fill();
-                    } else {
-                        cr.set_source_rgba(0.32, 0.88, 0.67, 0.78);
-                        rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
-                        let _ = cr.stroke();
-                        cr.rectangle(ix + 0.5, cy + 0.2, 2.8, 2.2);
-                        let _ = cr.fill();
+                    // Mini layout screen badge matching all 8 first-class tiles (`#1627`)
+                    match pill.label.as_str() {
+                        "camera-only" | "Camera only" => {
+                            crate::theme::set_brand_source(cr, 0.95);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.fill();
+                        }
+                        "dual-frame" | "Dual frame" => {
+                            cr.set_source_rgba(0.32, 0.88, 0.67, 0.78);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.stroke();
+                            cr.rectangle(ix + 0.3, cy - 2.4, 3.4, 4.8);
+                            let _ = cr.fill();
+                        }
+                        "vertical-stack" | "Vertical stack" => {
+                            cr.set_source_rgba(0.32, 0.88, 0.67, 0.78);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.stroke();
+                            cr.rectangle(ix - 3.5, cy + 0.4, 7.0, 2.2);
+                            let _ = cr.fill();
+                        }
+                        "no-webcam" | "No webcam" => {
+                            cr.set_source_rgba(0.32, 0.88, 0.67, 0.55);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.stroke();
+                        }
+                        other => {
+                            cr.set_source_rgba(0.32, 0.88, 0.67, 0.78);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.stroke();
+                            let (dx, dy) = match other {
+                                "pip-bottom-left" => (-3.3, 0.2),
+                                "pip-top-left" => (-3.3, -2.4),
+                                "pip-top-right" => (0.5, -2.4),
+                                _ => (0.5, 0.2), // pip-bottom-right / default PiP
+                            };
+                            cr.rectangle(ix + dx, cy + dy, 2.8, 2.2);
+                            let _ = cr.fill();
+                        }
                     }
                 }
                 TimelineTrackLane::ShaderEffect | TimelineTrackLane::Clip => {}
@@ -3622,11 +3650,15 @@ fn draw_timeline_static_lanes_fitted(
             let display_label = if pill.lane == TimelineTrackLane::Layout {
                 let cat = catalog();
                 match pill.label.as_str() {
-                    "Picture in picture" => cat.t_or("timeline.layouts.picture-in-picture", "Picture in picture"),
-                    "Dual frame" => cat.t_or("timeline.layouts.dual-frame", "Dual frame"),
-                    "Vertical stack" => cat.t_or("timeline.layouts.vertical-stack", "Vertical stack"),
-                    "Camera only" => cat.t_or("timeline.layouts.camera-only", "Camera only"),
-                    "No webcam" => cat.t_or("timeline.layouts.no-webcam", "No webcam"),
+                    "pip-bottom-right" => cat.t_or("timeline.layouts.pip-bottom-right", "PiP · Bottom right"),
+                    "pip-bottom-left" => cat.t_or("timeline.layouts.pip-bottom-left", "PiP · Bottom left"),
+                    "pip-top-left" => cat.t_or("timeline.layouts.pip-top-left", "PiP · Top left"),
+                    "pip-top-right" => cat.t_or("timeline.layouts.pip-top-right", "PiP · Top right"),
+                    "picture-in-picture" | "Picture in picture" => cat.t_or("timeline.layouts.picture-in-picture", "Picture in picture"),
+                    "dual-frame" | "Dual frame" => cat.t_or("timeline.layouts.dual-frame", "Side by side"),
+                    "vertical-stack" | "Vertical stack" => cat.t_or("timeline.layouts.vertical-stack", "Top / bottom"),
+                    "camera-only" | "Camera only" => cat.t_or("timeline.layouts.camera-only", "Camera only"),
+                    "no-webcam" | "No webcam" => cat.t_or("timeline.layouts.no-webcam", "Screen only"),
                     _ => pill.label.clone(),
                 }
             } else {

@@ -25,6 +25,7 @@ pub mod ffi_abi;
 pub mod fonts;
 pub mod keystrokes;
 pub mod layout_regions;
+pub mod lut;
 pub mod markers;
 pub mod narration;
 pub mod narration_clips;

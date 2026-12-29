@@ -366,6 +366,14 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
             .any(|(id, _)| *id == "touch"),
         "Cursor style picker must include Touch theme"
     );
+    assert_eq!(
+        win.inspector.mix_to_mono_sw.widget_name().as_str(),
+        "aud.mix_to_mono"
+    );
+    assert_eq!(
+        win.inspector.loudness_preset_dd.widget_name().as_str(),
+        "aud.loudness_preset"
+    );
     let _ = &win.inspector.cursor_touch_trail_sw;
     let _ = &win.inspector.cursor_click_sound_sw;
     assert_eq!(
@@ -406,17 +414,29 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &win.chat.switch_harness_btn;
     let _ = &win.chat.stop_btn;
     let _ = &win.chat.undo_ai_btn;
+    assert!(
+        find_widget_by_name(win.inspector.root.upcast_ref(), "fx.color_lut").is_some(),
+        "Inspector Effects tab must wire fx.color_lut dropdown"
+    );
+    assert!(
+        find_widget_by_name(win.inspector.root.upcast_ref(), "fx.color_lut.import").is_some(),
+        "Inspector Effects tab must wire fx.color_lut.import button"
+    );
     for id in [
         "rail.tabs_canonical",
         "fx.background",
         "fx.format_and_fill",
         "fx.frame_and_polish",
+        "fx.color_lut",
         "lay.presets_and_transform",
+        "lay.pip_positioned_presets",
         "lay.onnx_bg_mode",
         "lay.bg_keying_method",
         "lay.framing_crop_interactive",
         "aud.controls",
         "insp.audio.echo_cancellation",
+        "aud.mix_to_mono",
+        "aud.loudness_preset",
         "cur.controls",
         "cur.touch_trail",
         "cur.click_sound",

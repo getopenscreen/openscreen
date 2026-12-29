@@ -62,28 +62,17 @@ pub type PlanarPcm = Vec<Vec<f32>>;
 ///
 /// The bound mirrors `AUDIO_GAIN_DB_LIMIT` in editorSettings.ts. The result stays the same
 /// length so video and following clips cannot drift.
-/// Apply Studio Neural Voice Enhance (`VoiceEnhanceDsp`) in place on a planar PCM buffer.
+/// Apply Studio Neural Voice Enhance (`VoiceEnhanceDsp::process_export_48k`) in place on a
+/// 48 kHz planar PCM buffer, preserving length and timeline origin (30 ms lookahead alignment
+/// & partial final hop flush, `Issue #1852`).
 pub(crate) fn apply_voice_enhance_planar(pcm: &mut PlanarPcm) {
-    if pcm.first().map_or(0, Vec::len) == 0 {
-        return;
-    }
-    let mut dsp =
-        openscreen_core::audio_dsp::VoiceEnhanceDsp::new(AUDIO_OUTPUT_SAMPLE_RATE as f32);
-    if pcm.len() >= 2 {
-        dsp.warm_up_stereo();
-        let (first, rest) = pcm.split_at_mut(1);
-        dsp.process_planar_stereo(&mut first[0], &mut rest[0]);
-        for ch in &mut rest[1..] {
-            dsp.reset();
-            dsp.process_mono(ch);
-        }
-    } else {
-        dsp.warm_up_mono();
-        for channel in pcm.iter_mut() {
-            dsp.reset();
-            dsp.process_mono(channel);
-        }
-    }
+    openscreen_core::audio_dsp::VoiceEnhanceDsp::process_export_48k(pcm);
+}
+
+/// Downmix stereo planar PCM (`pcm.len() >= 2`) in place to balanced mono `m = 0.5 * (L + R)`
+/// across both L and R channels (`Issue #1868`).
+pub(crate) fn apply_mix_to_mono_planar(pcm: &mut PlanarPcm) {
+    openscreen_core::audio_dsp::mix_planar_stereo_to_mono(pcm);
 }
 
 pub fn finish_audio(mut pcm: PlanarPcm, settings: SceneAudio) -> PlanarPcm {
@@ -93,6 +82,12 @@ pub fn finish_audio(mut pcm: PlanarPcm, settings: SceneAudio) -> PlanarPcm {
     }
     for channel in pcm.iter_mut() {
         channel.resize(samples, 0.0);
+    }
+
+    if settings.mix_to_mono {
+        // Downmix stereo -> balanced mono BEFORE Voice Enhance, gain trim, and true-peak limiter
+        // so DeepFilterNet3 and the limiter see balanced mono on R-only / L-only XLR captures.
+        apply_mix_to_mono_planar(&mut pcm);
     }
 
     if settings.voice_enhance {
@@ -578,11 +573,12 @@ const LOUDNESS_MAX_WINDOWS: usize = 24 * 60;
 /// Integrated loudness of every audio track in `path`, mixed exactly as the export mixes
 /// them (`decode_clip_audio`), over the whole file. `Ok(None)`: no audio, or only silence.
 pub fn measure_file_loudness(path: &str) -> Result<Option<f64>> {
-    measure_file_loudness_inner(path, None)
+    measure_file_loudness_inner(path, false, None)
 }
 
 fn measure_file_loudness_inner(
     path: &str,
+    mix_to_mono: bool,
     control: Option<&ExportControl>,
 ) -> Result<Option<f64>> {
     let mut meter = LoudnessMeter::new();
@@ -591,11 +587,14 @@ fn measure_file_loudness_inner(
             ctrl.check()?;
         }
         let start = window as f64 * LOUDNESS_WINDOW_SEC;
-        let Some((pcm, more)) =
+        let Some((mut pcm, more)) =
             decode_audio_window(path, start, start + LOUDNESS_WINDOW_SEC, control)?
         else {
             return Ok(None);
         };
+        if mix_to_mono {
+            apply_mix_to_mono_planar(&mut pcm);
+        }
         // The last window is zero-padded past the end of the file; silence never clears
         // the absolute gate, so the padding does not move the result.
         meter.push(&pcm);
@@ -608,9 +607,15 @@ fn measure_file_loudness_inner(
 
 /// The gain, in dB, that takes audio measured at `loudness` to the target: negative for a
 /// hot recording, positive up to `LOUDNESS_MAX_BOOST_DB` for a quiet one, 0 for silence.
+#[cfg(test)]
 fn loudness_gain_for(loudness: Option<f64>) -> f32 {
+    loudness_gain_for_target(loudness, LOUDNESS_TARGET_LUFS)
+}
+
+/// A preset changes only the target level, not the source measurement or boost cap.
+pub fn loudness_gain_for_target(loudness: Option<f64>, target_lufs: f64) -> f32 {
     loudness.map_or(0.0, |lufs| {
-        (LOUDNESS_TARGET_LUFS - lufs).min(LOUDNESS_MAX_BOOST_DB) as f32
+        (target_lufs - lufs).min(LOUDNESS_MAX_BOOST_DB) as f32
     })
 }
 
@@ -626,25 +631,87 @@ fn loudness_gain_for(loudness: Option<f64>) -> f32 {
 /// every export job of every clip cut from the same file share one measurement. A file that
 /// cannot be read measures as 0 dB, the same degradation a clip without audio gets.
 pub fn loudness_gain_db(path: &str) -> f32 {
-    loudness_gain_db_inner(path, None).unwrap_or(0.0)
+    loudness_gain_db_for_target(path, LOUDNESS_TARGET_LUFS)
 }
 
 /// Cancellable variant of [`loudness_gain_db`]: aborts promptly when `control` is cancelled
 /// without caching a partial or aborted measurement.
 pub fn loudness_gain_db_cancellable(path: &str, control: &ExportControl) -> Result<f32> {
-    loudness_gain_db_inner(path, Some(control))
+    loudness_gain_db_for_target_cancellable(path, LOUDNESS_TARGET_LUFS, control)
 }
 
-fn loudness_gain_db_inner(path: &str, control: Option<&ExportControl>) -> Result<f32> {
+/// Cancellable variant targeting a selectable LUFS preset (`-23`, `-16`, `-14`, `-12`),
+/// sharing the same cached file loudness measurement.
+pub fn loudness_gain_db_for_target_cancellable(
+    path: &str,
+    target_lufs: f64,
+    control: &ExportControl,
+) -> Result<f32> {
+    loudness_gain_db_for_target_with_mono_cancellable(path, target_lufs, false, control)
+}
+
+/// Cancellable variant targeting a selectable LUFS preset with optional stereo→mono downmix
+/// applied before BS.1770-4 measurement so mono-downmixed captures hit the exact target LUFS.
+pub fn loudness_gain_db_for_target_with_mono_cancellable(
+    path: &str,
+    target_lufs: f64,
+    mix_to_mono: bool,
+    control: &ExportControl,
+) -> Result<f32> {
+    let target = validate_loudness_target(target_lufs);
+    cached_file_loudness(path, mix_to_mono, Some(control))
+        .map(|loudness| loudness_gain_for_target(loudness, target))
+}
+
+/// Calculate an alternative target from the same cached source measurement.
+/// The supported presets are -23, -16, -14 and -12 LUFS. Invalid targets use the
+/// existing voice default; silence and failed measurement retain unity gain.
+pub fn loudness_gain_db_for_target(path: &str, target_lufs: f64) -> f32 {
+    loudness_gain_db_for_target_with_mono(path, target_lufs, false)
+}
+
+/// Variant of [`loudness_gain_db_for_target`] that measures integrated loudness post-mono
+/// downmix when `mix_to_mono` is true (`Issue #1868` + `#1853` parity).
+pub fn loudness_gain_db_for_target_with_mono(
+    path: &str,
+    target_lufs: f64,
+    mix_to_mono: bool,
+) -> f32 {
+    let target = validate_loudness_target(target_lufs);
+    loudness_gain_for_target(
+        cached_file_loudness(path, mix_to_mono, None).unwrap_or(None),
+        target,
+    )
+}
+
+fn validate_loudness_target(target_lufs: f64) -> f64 {
+    if [-23.0, -16.0, -14.0, -12.0].contains(&target_lufs) {
+        target_lufs
+    } else {
+        LOUDNESS_TARGET_LUFS
+    }
+}
+
+fn cached_file_loudness(
+    path: &str,
+    mix_to_mono: bool,
+    control: Option<&ExportControl>,
+) -> Result<Option<f64>> {
     if let Some(ctrl) = control {
         ctrl.check()?;
     }
-    type Key = (String, u64, Option<SystemTime>);
-    static CACHE: OnceLock<Mutex<HashMap<Key, Arc<Mutex<Option<f32>>>>>> = OnceLock::new();
+    type Key = (String, u64, Option<SystemTime>, bool);
+    type MeasurementSlot = Arc<Mutex<Option<Option<f64>>>>;
+    static CACHE: OnceLock<Mutex<HashMap<Key, MeasurementSlot>>> = OnceLock::new();
     let Ok(metadata) = std::fs::metadata(path) else {
-        return Ok(0.0);
+        return Ok(None);
     };
-    let key = (path.to_owned(), metadata.len(), metadata.modified().ok());
+    let key = (
+        path.to_owned(),
+        metadata.len(),
+        metadata.modified().ok(),
+        mix_to_mono,
+    );
     let cell = CACHE
         .get_or_init(Default::default)
         .lock()
@@ -661,25 +728,24 @@ fn loudness_gain_db_inner(path: &str, control: Option<&ExportControl>) -> Result
     if let Some(cached) = *slot {
         return Ok(cached);
     }
-    match measure_file_loudness_inner(path, control) {
+    match measure_file_loudness_inner(path, mix_to_mono, control) {
         Ok(loudness) => {
-            let gain = loudness_gain_for(loudness);
-            *slot = Some(gain);
-            Ok(gain)
+            *slot = Some(loudness);
+            Ok(loudness)
         }
         Err(error) if error.downcast_ref::<ExportCancelled>().is_some() => Err(error),
         Err(error) => {
             eprintln!("[audio] loudness of {path} not measured ({error:#}); left as recorded");
-            *slot = Some(0.0);
-            Ok(0.0)
+            *slot = Some(None);
+            Ok(None)
         }
     }
 }
 
 fn acquire_loudness_slot<'a>(
-    cell: &'a Mutex<Option<f32>>,
+    cell: &'a Mutex<Option<Option<f64>>>,
     control: Option<&ExportControl>,
-) -> Result<MutexGuard<'a, Option<f32>>> {
+) -> Result<MutexGuard<'a, Option<Option<f64>>>> {
     let Some(ctrl) = control else {
         return Ok(cell
             .lock()
@@ -2076,13 +2142,19 @@ pub(crate) fn assemble_export_audio(
     clips: Vec<Option<PlanarPcm>>,
     plan: &AudioConcatPlan,
     scene: Option<&Scene>,
-) -> PlanarPcm {
+    control: &ExportControl,
+) -> Result<PlanarPcm> {
     let mut recording = assemble_owned_pcm(clips, plan);
     let Some(scene) = scene else {
-        return finish_audio(recording, SceneAudio::default());
+        return Ok(finish_audio(recording, SceneAudio::default()));
     };
     mute_recording(&mut recording, &scene.primary_mutes);
-    let with_tracks = mix_external_tracks(recording, &scene.audio_tracks);
+    let with_tracks = mix_external_tracks_with_mono(
+        recording,
+        &scene.audio_tracks,
+        scene.audio.mix_to_mono,
+        control,
+    )?;
     // When any clip carries separated voice/system stems (`is_voice == true`), `decode_clip_sounds`
     // has already run `VoiceEnhanceDsp` cleanly on the voice stem alone so stereo system audio
     // stays untouched; skip the post-mix bus pass to avoid double-processing or mangling system audio.
@@ -2095,7 +2167,10 @@ pub(crate) fn assemble_export_audio(
     if separated_voice_enhanced {
         finish_settings.voice_enhance = false;
     }
-    finish_audio(mix_click_hits(with_tracks, &scene.click_sound), finish_settings)
+    Ok(finish_audio(
+        mix_click_hits(with_tracks, &scene.click_sound),
+        finish_settings,
+    ))
 }
 
 /// Follow a level line drawn in the timeline: `[second, level]` points, straight from one
@@ -2217,23 +2292,38 @@ pub fn assemble_concatenated_pcm(
 /// Voiceovers go in first, because they are part of what the music ducks under: once they
 /// are summed, the programme IS the voice — the recording's own audio plus every take — and
 /// `duck_curve` reads it to lower each music bed while someone speaks.
-pub fn mix_external_tracks(mut programme: PlanarPcm, tracks: &[SceneAudioTrack]) -> PlanarPcm {
+pub fn mix_external_tracks(
+    programme: PlanarPcm,
+    tracks: &[SceneAudioTrack],
+    control: &ExportControl,
+) -> Result<PlanarPcm> {
+    mix_external_tracks_with_mono(programme, tracks, false, control)
+}
+
+fn mix_external_tracks_with_mono(
+    mut programme: PlanarPcm,
+    tracks: &[SceneAudioTrack],
+    mix_to_mono: bool,
+    control: &ExportControl,
+) -> Result<PlanarPcm> {
+    control.check()?;
     if programme.first().map_or(true, Vec::is_empty) {
-        return programme;
+        return Ok(programme);
     }
     let (voice, music): (Vec<&SceneAudioTrack>, Vec<&SceneAudioTrack>) = tracks
         .iter()
         .partition(|track| track.kind == SceneAudioTrackKind::Voiceover);
     for track in voice {
-        overlay_external_track(&mut programme, track, &[]);
+        overlay_external_track(&mut programme, track, &[], mix_to_mono, control)?;
     }
     if !music.is_empty() {
         let duck = duck_curve(&programme);
         for track in music {
-            overlay_external_track(&mut programme, track, &duck);
+            overlay_external_track(&mut programme, track, &duck, mix_to_mono, control)?;
         }
     }
-    programme
+    control.check()?;
+    Ok(programme)
 }
 
 /// Apply Transcript silences to the assembled recording, before overlaying the
@@ -2252,13 +2342,20 @@ pub(crate) fn mute_recording(programme: &mut PlanarPcm, spans: &[[f64; 2]]) {
 }
 
 /// One entry of `mix_external_tracks`: decode its window, level it, sum it in under `duck`.
-fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, duck: &[f32]) {
+fn overlay_external_track(
+    programme: &mut PlanarPcm,
+    track: &SceneAudioTrack,
+    duck: &[f32],
+    mix_to_mono: bool,
+    control: &ExportControl,
+) -> Result<()> {
+    control.check()?;
     let programme_len = programme.first().map(Vec::len).unwrap_or(0);
     let offset = (track.start_sec.max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round() as usize;
     // A track that starts at or past the programme end contributes nothing —
     // skip it before decoding anything.
     if offset >= programme_len {
-        return;
+        return Ok(());
     }
     let trim_start = track.trim_start_sec.max(0.0);
     // Cap the decode window at the room left in the programme. Everything past
@@ -2274,7 +2371,7 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     // stays an empty window and is skipped below before any decode.
     let trim_end_full = match track.trim_end_sec {
         Some(e) if e.is_finite() => e,
-        Some(_) => return,
+        Some(_) => return Ok(()),
         None => trim_start + remaining_sec * rate,
     };
     let trim_end = trim_end_full.min(trim_start + remaining_sec * rate);
@@ -2284,7 +2381,7 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     let full_len =
         ((trim_end_full - trim_start).max(0.0) / rate * AUDIO_OUTPUT_SAMPLE_RATE as f64) as usize;
     if trim_end <= trim_start {
-        return;
+        return Ok(());
     }
     let mut decoded = match decode_clip_audio(&track.path, trim_start, trim_end) {
         Ok(Some(pcm)) if rate != 1.0 => {
@@ -2293,7 +2390,7 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
             stretch_pcm_to_length(&pcm, samples.min(programme_len - offset))
         }
         Ok(Some(pcm)) => pcm,
-        _ => return,
+        _ => return Ok(()),
     };
     for line in &track.lines {
         apply_line(&mut decoded, line, 0.0);
@@ -2302,9 +2399,14 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     // -12 here floored every quiet bed at a tenth of the attenuation asked for.
     // A voiceover is voice, levelled like the recording (see `loudness_gain_db`); its
     // own gain then trims from there, exactly as the preview applies it.
-    let normalisation = match track.kind {
-        SceneAudioTrackKind::Voiceover => loudness_gain_db(track.heard_as.as_deref().unwrap_or(&track.path)),
-        SceneAudioTrackKind::Music => 0.0,
+    let normalisation = match track.normalization.target(track.kind) {
+        Some(target) => loudness_gain_db_for_target_with_mono_cancellable(
+            track.heard_as.as_deref().unwrap_or(&track.path),
+            target,
+            mix_to_mono,
+            control,
+        )?,
+        None => 0.0,
     };
     let gain = 10.0f32.powf((track.gain_db.clamp(-60.0, 12.0) + normalisation) / 20.0);
     overlay_track_pcm(
@@ -2317,6 +2419,7 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
         full_len,
         duck,
     );
+    Ok(())
 }
 
 /// How much of a hit file gets decoded. The bundled samples are a few hundred milliseconds;
@@ -3067,7 +3170,9 @@ mod tests {
             vec![Some(recording.clone()), Some(recording)],
             &plan,
             Some(&scene),
-        );
+            &ExportControl::default(),
+        )
+        .unwrap();
         let _ = std::fs::remove_file(path);
         for channel in mixed {
             assert_eq!(channel.len(), 9600);
@@ -3108,7 +3213,7 @@ mod tests {
         }];
         // The empty window is skipped before any decode, so the programme is
         // untouched even though the path does not exist.
-        let out = mix_external_tracks(programme, &tracks);
+        let out = mix_external_tracks(programme, &tracks, &ExportControl::default()).unwrap();
         assert_eq!(out[0], vec![0.4, 0.4]);
     }
 
@@ -3126,8 +3231,36 @@ mod tests {
             trim_end_sec: Some(3600.0),
             ..Default::default()
         }];
-        let out = mix_external_tracks(programme, &tracks);
+        let out = mix_external_tracks(programme, &tracks, &ExportControl::default()).unwrap();
         assert_eq!(out[0], vec![0.4, 0.4]);
+    }
+
+    #[test]
+    fn mix_external_tracks_propagates_export_cancellation() {
+        use crate::scene::SceneAudioNormalization;
+        let path = std::env::temp_dir().join(format!(
+            "openscreen-import-cancel-{}.wav",
+            std::process::id()
+        ));
+        let samples = tone_segments(&[(-23.0, 3.0)]);
+        write_wav(&path, &samples);
+        let track = SceneAudioTrack {
+            path: path.to_str().unwrap().into(),
+            trim_end_sec: Some(3.0),
+            normalization: SceneAudioNormalization::Web,
+            ..Default::default()
+        };
+        let programme = vec![vec![0.0; samples[0].len()]; 2];
+        let control = ExportControl::default();
+        control.cancel();
+        let error = mix_external_tracks(programme.clone(), &[track.clone()], &control)
+            .expect_err("cancelled export must not finish mixing");
+        assert!(error.downcast_ref::<ExportCancelled>().is_some());
+
+        let mixed = mix_external_tracks(programme, &[track], &ExportControl::default()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let measured = loudness_of(&mixed).unwrap();
+        assert!((measured + 14.0).abs() < 0.3, "retry measured {measured:.3} LUFS");
     }
 
     #[test]
@@ -3404,6 +3537,104 @@ mod tests {
         // A room-noise recording at −50 LUFS is raised 12 dB, not 34.
         assert_eq!(loudness_gain_for(Some(-50.0)), LOUDNESS_MAX_BOOST_DB as f32);
         assert_eq!(loudness_gain_for(None), 0.0);
+    }
+
+    #[test]
+    fn normalization_presets_share_measurement_and_keep_silence_and_boost_limits() {
+        let mut prev = f32::NEG_INFINITY;
+        for target in [-23.0, -16.0, -14.0, -12.0] {
+            let gain = loudness_gain_for_target(Some(-20.0), target);
+            assert_eq!(gain, (target + 20.0) as f32);
+            assert!(gain > prev, "gain must increase monotonically across presets");
+            prev = gain;
+            assert_eq!(
+                loudness_gain_for_target(Some(-70.0), target),
+                LOUDNESS_MAX_BOOST_DB as f32
+            );
+            assert_eq!(loudness_gain_for_target(None, target), 0.0);
+        }
+        assert_eq!(loudness_gain_db_for_target("/no/such/recording.wav", -14.0), 0.0);
+    }
+
+    #[test]
+    fn imported_track_normalization_changes_export_to_selected_targets() {
+        use crate::scene::SceneAudioNormalization;
+        let path = std::env::temp_dir().join(format!(
+            "openscreen-presets-{}.wav",
+            std::process::id()
+        ));
+        let samples = tone_segments(&[(-23.0, 3.0)]);
+        write_wav(&path, &samples);
+        let initial = measure_file_loudness(path.to_str().unwrap()).unwrap().unwrap();
+        for (normalization, target) in [
+            (SceneAudioNormalization::Broadcast, -23.0),
+            (SceneAudioNormalization::Podcast, -16.0),
+            (SceneAudioNormalization::Web, -14.0),
+            (SceneAudioNormalization::Shorts, -12.0),
+            (SceneAudioNormalization::Off, initial),
+        ] {
+            let track = SceneAudioTrack {
+                path: path.to_str().unwrap().into(),
+                trim_end_sec: Some(3.0),
+                normalization,
+                ..Default::default()
+            };
+            let out = mix_external_tracks(
+                vec![vec![0.0; samples[0].len()]; 2],
+                &[track],
+                &ExportControl::default(),
+            )
+            .unwrap();
+            let measured = loudness_of(&out).unwrap();
+            assert!((measured - target).abs() < 0.3, "{measured:.3} LUFS vs {target}");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn recording_audio_jobs_apply_selected_presets_and_off() {
+        use crate::scene::SceneAudioNormalization;
+        let path = std::env::temp_dir().join(format!(
+            "openscreen-recording-presets-{}.wav",
+            std::process::id()
+        ));
+        let samples = tone_segments(&[(-23.0, 3.0)]);
+        write_wav(&path, &samples);
+        let control = ExportControl::default();
+        let segment = SpeedSegment {
+            start_sec: 0.0,
+            end_sec: 3.0,
+            speed: 1.0,
+            output_start_sec: 0.0,
+            first_frame: 0,
+            frame_count: 90,
+        };
+        for (preset, target) in [
+            (SceneAudioNormalization::Default, -16.0),
+            (SceneAudioNormalization::Broadcast, -23.0),
+            (SceneAudioNormalization::Podcast, -16.0),
+            (SceneAudioNormalization::Web, -14.0),
+            (SceneAudioNormalization::Shorts, -12.0),
+            (SceneAudioNormalization::Off, loudness_of(&samples).unwrap()),
+        ] {
+            let out = crate::audio_jobs::decode_and_stretch_clip_audio(
+                0,
+                path.to_str().unwrap(),
+                &[],
+                0.0,
+                3.0,
+                &[segment],
+                30.0,
+                false,
+                false,
+                preset,
+                &control,
+            )
+            .expect("recording audio decoded");
+            let measured = loudness_of(&out).unwrap();
+            assert!((measured - target).abs() < 0.3, "{measured:.3} LUFS vs {target}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A 16-bit stereo 48 kHz WAV of `pcm`: ffmpeg reads it, so the test walks the same
@@ -4009,12 +4240,72 @@ mod tests {
             trim_end_sec: None,
             ..Default::default()
         }];
-        let out = mix_external_tracks(planar(&[0.0; 4800]), &tracks);
+        let out = mix_external_tracks(planar(&[0.0; 4800]), &tracks, &ExportControl::default()).unwrap();
         let _ = std::fs::remove_file(&wav);
         assert!(
             out[0][1000] > 0.25,
             "trim_end_sec=None must play across programme instead of silently dropping: {}",
             out[0][1000]
+        );
+    }
+
+    #[test]
+    fn finish_audio_mix_to_mono_balances_right_only_stereo_before_voice_enhance() {
+        let n = 2 * AUDIO_OUTPUT_SAMPLE_RATE as usize;
+        let left = vec![0.0_f32; n];
+        // Gliding harmonic voiced speech envelope on R-only (L = silence): DeepFilterNet3
+        // suppresses single stationary sines as hum, so use speech-like harmonics.
+        let right: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / AUDIO_OUTPUT_SAMPLE_RATE as f32;
+                let syllable = (2.0 * PI * 3.5 * t).sin().max(0.0);
+                let glide = 2.5 * (2.0 * PI * 2.2 * t).sin();
+                let voice: f32 = (1..=16)
+                    .map(|h| {
+                        let h = h as f32;
+                        (h * (2.0 * PI * 150.0 * t + glide)).sin() / h
+                    })
+                    .sum();
+                0.20 * syllable * voice
+            })
+            .collect();
+
+        // Plain mix_to_mono: L == R == 0.5 * R_in
+        let mono_plain = finish_audio(
+            vec![left.clone(), right.clone()],
+            SceneAudio {
+                mix_to_mono: true,
+                ..Default::default()
+            },
+        );
+        for i in 0..n {
+            assert!((mono_plain[0][i] - right[i] * 0.5).abs() < 1e-6);
+            assert!((mono_plain[1][i] - right[i] * 0.5).abs() < 1e-6);
+            assert_eq!(mono_plain[0][i], mono_plain[1][i]);
+        }
+
+        // Combined with voice_enhance: DeepFilterNet3 sees balanced mono and outputs identical L == R!
+        let mono_enh = finish_audio(
+            vec![left, right],
+            SceneAudio {
+                mix_to_mono: true,
+                voice_enhance: true,
+                ..Default::default()
+            },
+        );
+        let max_lr_diff = mono_enh[0]
+            .iter()
+            .zip(&mono_enh[1])
+            .map(|(l, r)| (l - r).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_lr_diff < 1e-5,
+            "expected balanced L==R after mix_to_mono + voice_enhance, got max_diff={max_lr_diff}"
+        );
+        let rms_l = (mono_enh[0][n / 2..].iter().map(|s| s * s).sum::<f32>() / (n / 2) as f32).sqrt();
+        assert!(
+            rms_l > 0.02,
+            "expected audible balanced speech on left channel, got rms={rms_l}"
         );
     }
 }

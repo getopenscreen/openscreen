@@ -58,6 +58,10 @@ struct Layer {
 // Le maillage de Prism Glow (mode 15), rempli de `prism_mesh.rs` : un uniform et non des tables
 // dans le shader, que lavapipe recopierait a chaque pixel de chaque calque (cf. `PrismMesh`).
 @group(0) @binding(7) var<uniform> prism: PrismMesh;
+// LUT 3D empaquetee en bande 2D RGBA8 (`width = N*N`, `height = N`, texel `(b*N + r, g)`).
+@group(0) @binding(8) var texLut: texture_2d<f32>;
+// Parametres LUT : x = taille N (0 si inactif), y = intensite 0..1.
+@group(0) @binding(9) var<uniform> lut_params: vec4<f32>;
 
 // Plafond de la profondeur de champ du mode 8, en niveau de la pyramide demi-resolution.
 // Meme valeur que `DOF_MAX_LOD` du HLSL.
@@ -118,6 +122,31 @@ fn sample_yuv_level(uv: vec2<f32>) -> vec3<f32> {
     return yuv709_limited(y, cbcr);
 }
 
+// Applique la LUT 3D empaquetee en bande 2D (binding 8) par 2 lectures bilineaires sur les
+// tranches bleues encadrantes + interpolation lineaire + melange par `lut_params.y`.
+fn apply_color_lut(rgb: vec3<f32>) -> vec3<f32> {
+    let lut_size = lut_params.x;
+    let lut_intensity = lut_params.y;
+    if lut_intensity <= 0.0001 || lut_size < 1.5 {
+        return rgb;
+    }
+    let c = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let scale = lut_size - 1.0;
+    let b_coord = c.b * scale;
+    let b0 = floor(b_coord);
+    let b1 = min(b0 + 1.0, scale);
+    let fb = b_coord - b0;
+    let inv_w = 1.0 / (lut_size * lut_size);
+    let inv_h = 1.0 / lut_size;
+    let u0 = (b0 * lut_size + c.r * scale + 0.5) * inv_w;
+    let u1 = (b1 * lut_size + c.r * scale + 0.5) * inv_w;
+    let v = (c.g * scale + 0.5) * inv_h;
+    let s0 = textureSampleLevel(texLut, samp, vec2<f32>(u0, v), 0.0).rgb;
+    let s1 = textureSampleLevel(texLut, samp, vec2<f32>(u1, v), 0.0).rgb;
+    let graded = mix(s0, s1, fb);
+    return mix(rgb, graded, clamp(lut_intensity, 0.0, 1.0));
+}
+
 // Mode 18 -- l'ecran CADRE (ombre, cadre, metrage, appareil) floute comme UN objet rigide
 // (`FrameGeometry::screen_trail`), port 1:1 du HLSL. Binding 4 = son rendu isole, premultiplie,
 // a la taille de la sortie. Chaque tap retrouve le point de l'objet qui couvrait ce pixel plus tot
@@ -160,8 +189,8 @@ fn screen_trail(pout: vec2<f32>) -> vec4<f32> {
             let hs = layer.quad_px * 0.5;
             if sd_round_rect(f * layer.quad_px - hs, hs, layer.radius_px) < -2.0 {
                 let z = (f.x - 0.5) * layer.trail_mb.x + (f.y - 0.5) * layer.trail_mb.y;
-                let rgb = tilted_sample(mix(layer.src.xy, layer.src.zw, f),
-                                        layer.trail_mb.w * abs(z - layer.trail_mb.z));
+                let rgb = apply_color_lut(tilted_sample(mix(layer.src.xy, layer.src.zw, f),
+                                                        layer.trail_mb.w * abs(z - layer.trail_mb.z)));
                 let shade = 1.0 + layer.color.x * (f.x - 0.5) + layer.color.y * (f.y - 0.5);
                 acc = acc + vec4<f32>(clamp(rgb * shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
                 n = n + 1.0;
@@ -2596,18 +2625,23 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
                     let texel_uv = abs(layer.src.zw - layer.src.xy) / max(layer.quad_px, vec2<f32>(1.0));
                     rgb = decontaminate_webcam_edge(i.uv, valid_uv, texel_uv, rgb, person);
                 }
+                rgb = apply_color_lut(rgb);
                 rgb = mix(layer.color.rgb, rgb, person);
             } else if effect > 1.5 {
                 if person < 0.995 {
                     rgb = mix(blur_webcam_bg(i.uv, valid_uv, layer.fx.w, layer.quad_px, i.local), rgb, person);
                 }
+                rgb = apply_color_lut(rgb);
             } else {
                 if !use_chroma && person > 0.02 && person < 0.96 {
                     let texel_uv = abs(layer.src.zw - layer.src.xy) / max(layer.quad_px, vec2<f32>(1.0));
                     rgb = decontaminate_webcam_edge(i.uv, valid_uv, texel_uv, rgb, person);
                 }
+                rgb = apply_color_lut(rgb);
                 alpha_mask = person;
             }
+        } else {
+            rgb = apply_color_lut(rgb);
         }
     } else if layer.mode < 1.5 {
         // Mode 1 — couleur pleine.
@@ -2865,6 +2899,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
                 tilt_rgb = acc / f32(trail_taps);
             }
         }
+        tilt_rgb = apply_color_lut(tilt_rgb);
         if layer.dst_prev.w > 0.5 {
             // La lampe de la camera reelle : le cote proche un peu plus clair.
             let shade = 1.0 + layer.color.x * (rs.x - 0.5) + layer.color.y * (rs.y - 0.5);

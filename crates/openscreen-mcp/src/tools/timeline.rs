@@ -9,8 +9,8 @@ use openscreen_core::commands::{
     apply_command_raw, AnnotationPatch, DocumentCommand, ZoomRegionPatch,
 };
 use openscreen_core::document::{
-    AnnotationStyle, AnnotationType, BlurData, FigureData, LayoutPreset, Point2D, Rotation3DPreset,
-    Size2D, ZoomFocus, ZoomFocusMode,
+    AnnotationStyle, AnnotationType, BlurData, FigureData, Point2D, Rotation3DPreset, Size2D,
+    ZoomFocus, ZoomFocusMode,
 };
 use openscreen_core::layout_regions::layout_runs;
 use serde::de::DeserializeOwned;
@@ -164,7 +164,21 @@ pub(super) fn definitions() -> [McpToolDefinition; 5] {
                     "endSec": { "type": "number", "exclusiveMinimum": 0 },
                     "preset": {
                         "type": "string",
-                        "enum": ["picture-in-picture", "dual-frame", "vertical-stack", "camera-only", "no-webcam"]
+                        "enum": [
+                            "pip-bottom-right",
+                            "pip-bottom-left",
+                            "pip-top-left",
+                            "pip-top-right",
+                            "picture-in-picture",
+                            "dual-frame",
+                            "vertical-stack",
+                            "camera-only",
+                            "no-webcam"
+                        ]
+                    },
+                    "pipAnchor": {
+                        "type": "string",
+                        "enum": ["top-left", "top", "top-right", "left", "right", "bottom-left", "bottom", "bottom-right"]
                     }
                 },
                 "required": ["preset"]
@@ -586,10 +600,20 @@ fn move_zoom(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallTo
 
 fn set_layout_region(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
     let project_id = resolve_project_id(ctx, args)?;
-    let preset: LayoutPreset = match args.get("preset") {
-        Some(v) => serde_json::from_value(v.clone())?,
-        None => bail!("missing required string argument `preset`"),
+    let preset_raw = args
+        .get("preset")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("missing required string argument `preset`"))?;
+    let explicit_anchor = match args.get("pipAnchor") {
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| anyhow::anyhow!("`pipAnchor` must be a string"))?,
+        ),
+        None => None,
     };
+    let (preset, pip_anchor) =
+        openscreen_core::layout_regions::parse_layout_choice(preset_raw, explicit_anchor)
+            .ok_or_else(|| anyhow::anyhow!("invalid layout preset `{preset_raw}`"))?;
     let id = args.get("id").and_then(Value::as_str).map(ToOwned::to_owned);
     let start_sec = optional_finite(args, "startSec")?;
     let end_sec = optional_finite(args, "endSec")?;
@@ -615,6 +639,7 @@ fn set_layout_region(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<M
                 DocumentCommand::SetLayoutPreset {
                     id: region_id.clone(),
                     preset,
+                    pip_anchor,
                 },
             )?;
             let runs = layout_runs(doc);
@@ -627,6 +652,7 @@ fn set_layout_region(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<M
                     .and_then(|r| r.ids.first().cloned())
                     .unwrap_or(region_id),
                 "preset": preset,
+                "pipAnchor": matched.and_then(|r| openscreen_core::layout_regions::effective_pip_anchor(doc, &r.member)),
                 "startSec": matched.map(|r| r.start),
                 "endSec": matched.map(|r| r.end),
                 "totalLayoutRegions": doc.layout_regions.as_ref().map_or(0, Vec::len),
@@ -638,11 +664,16 @@ fn set_layout_region(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<M
         if before_runs.is_empty() {
             bail!("cannot set layout region on a timeline with no clips");
         }
-        let trailing_preset = end_sec.and_then(|e| {
+        let trailing_state = end_sec.and_then(|e| {
             before_runs
                 .iter()
                 .find(|r| e >= r.start && e < r.end - 0.001)
-                .map(|r| r.member.preset)
+                .map(|r| {
+                    (
+                        r.member.preset,
+                        openscreen_core::layout_regions::effective_pip_anchor(doc, &r.member),
+                    )
+                })
         });
 
         apply_command_raw(
@@ -650,13 +681,25 @@ fn set_layout_region(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<M
             DocumentCommand::AddLayoutChange {
                 time_sec: start,
                 preset,
+                pip_anchor,
             },
         )?;
 
         if let Some(end) = end_sec {
+            let resolved_anchor = if preset == openscreen_core::document::LayoutPreset::PictureInPicture {
+                pip_anchor.or_else(|| Some(openscreen_core::layout_regions::default_webcam_anchor(doc)))
+            } else {
+                None
+            };
             let mid_ids: Vec<String> = layout_runs(doc)
                 .into_iter()
-                .filter(|r| r.start > start + 0.001 && r.start < end - 0.001 && r.member.preset != preset)
+                .filter(|r| {
+                    r.start > start + 0.001
+                        && r.start < end - 0.001
+                        && (r.member.preset != preset
+                            || openscreen_core::layout_regions::effective_pip_anchor(doc, &r.member)
+                                != resolved_anchor)
+                })
                 .filter_map(|r| r.ids.into_iter().next())
                 .collect();
             for mid_id in mid_ids {
@@ -665,16 +708,18 @@ fn set_layout_region(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<M
                     DocumentCommand::SetLayoutPreset {
                         id: mid_id,
                         preset,
+                        pip_anchor,
                     },
                 )?;
             }
-            if let Some(restore_preset) = trailing_preset {
-                if restore_preset != preset {
+            if let Some((restore_preset, restore_anchor)) = trailing_state {
+                if restore_preset != preset || restore_anchor != resolved_anchor {
                     apply_command_raw(
                         doc,
                         DocumentCommand::AddLayoutChange {
                             time_sec: end,
                             preset: restore_preset,
+                            pip_anchor: restore_anchor,
                         },
                     )?;
                 }
@@ -692,6 +737,7 @@ fn set_layout_region(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<M
         Ok(json!({
             "layoutRegionId": region_id,
             "preset": preset,
+            "pipAnchor": active.and_then(|r| openscreen_core::layout_regions::effective_pip_anchor(doc, &r.member)),
             "startSec": active.map(|r| r.start),
             "endSec": active.map(|r| r.end),
             "totalLayoutRegions": doc.layout_regions.as_ref().map_or(0, Vec::len),

@@ -982,7 +982,11 @@ public struct V4TimelineView: View {
     }
 
     private func changeLayoutPopoverContent(palette p: ResolvedThemePalette, isFrench: Bool) -> some View {
-        let activePreset = controller.activeLayoutPreset(at: controller.timelineSec)
+        let activeState = controller.activeLayoutState(at: controller.timelineSec)
+        let activeTile = LayoutTileChoice.from(
+            preset: activeState.preset,
+            pipAnchorKebab: activeState.pipAnchorKebab
+        )
         let activeRegion = activeLayoutRegionAtPlayhead
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -999,42 +1003,50 @@ public struct V4TimelineView: View {
                     .background(p.surfaceHi, in: Capsule())
             }
 
-            VStack(spacing: 4) {
-                ForEach(LayoutPresetModel.allCases, id: \.self) { preset in
-                    let isCurrent = activePreset == preset
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(LayoutTileChoice.allCases) { tile in
+                    let isCurrent = activeTile == tile
                     Button {
-                        _ = controller.addOrUpdateLayoutRegion(preset: preset, at: controller.timelineSec)
+                        _ = controller.addOrUpdateLayoutRegion(
+                            preset: tile.preset,
+                            pipAnchor: tile.pipAnchorKebab,
+                            at: controller.timelineSec
+                        )
                         showLayoutPopover = false
                     } label: {
-                        HStack(spacing: 10) {
-                            TimelineLayoutPresetGlyph(preset: preset, active: isCurrent, palette: p)
-                            Text(i18n.layoutPresetLabel(preset))
-                                .font(.system(size: 12.5, weight: isCurrent ? .semibold : .medium))
+                        VStack(spacing: 5) {
+                            TimelineLayoutPresetGlyph(
+                                preset: tile.preset,
+                                pipAnchorKebab: tile.pipAnchorKebab,
+                                active: isCurrent,
+                                palette: p
+                            )
+                            Text(i18n.layoutTileShortLabel(tile))
+                                .font(.system(size: 10, weight: isCurrent ? .semibold : .medium))
                                 .foregroundStyle(p.fgEmphasis)
-                            Spacer()
-                            if isCurrent {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(p.brand)
-                            }
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 5)
                         .background(
                             isCurrent ? p.accentSoft : p.surface2.opacity(0.65),
                             in: RoundedRectangle(cornerRadius: 7)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 7)
-                                .stroke(isCurrent ? p.brand.opacity(0.65) : p.borderSoft, lineWidth: 1)
+                                .stroke(isCurrent ? p.brand.opacity(0.75) : p.borderSoft, lineWidth: 1)
                         )
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.osPlain)
+                    .help(osNative: i18n.layoutTileLabel(tile))
                 }
             }
 
-            if let activeRegion {
+            if let activeRegion,
+               (controller.coalescedLayoutPills.firstIndex(where: { $0.contains(id: activeRegion.id) }) ?? 0) > 0 {
                 Divider().overlay(p.border)
                 Button {
                     controller.deleteLayoutRegion(id: activeRegion.id)
@@ -1055,7 +1067,7 @@ public struct V4TimelineView: View {
             }
         }
         .padding(12)
-        .frame(width: 248)
+        .frame(width: 344)
         .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.borderHi, lineWidth: 1))
         .openScreenNativePopoverBackground(solidFill: p.surface1)
@@ -1892,7 +1904,9 @@ public struct V4TimelineView: View {
                     let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
                     let x = pillX(forStartSec: span.startSec, width: w)
                     let selected = controller.selection == .layoutRegion(id: region.id)
-                    let title = i18n.layoutPresetLabel(region.preset)
+                    let defaultAnchorKebab = AppDocumentController.webcamAnchorKebab(from: controller.composition.webcamAnchor)
+                    let effectiveAnchor = region.preset == .pictureInPicture ? (region.pipAnchor ?? defaultAnchorKebab) : nil
+                    let title = i18n.layoutRegionLabel(preset: region.preset, pipAnchorKebab: effectiveAnchor)
                     let isContiguous = (boundaryCtx?.hasAdjacentPrev ?? false) || (boundaryCtx?.hasAdjacentNext ?? false)
                     let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
 
@@ -1996,11 +2010,15 @@ public struct V4TimelineView: View {
                     }
                     .contextMenu {
                         let canDelete = (controller.coalescedLayoutPills.firstIndex(where: { $0.contains(id: region.id) }) ?? 0) > 0
-                        ForEach(LayoutPresetModel.allCases, id: \.self) { preset in
+                        ForEach(LayoutTileChoice.allCases) { tile in
                             Button {
-                                controller.setLayoutRegionPreset(id: region.id, preset: preset)
+                                controller.setLayoutRegionPreset(
+                                    id: region.id,
+                                    preset: tile.preset,
+                                    pipAnchor: tile.pipAnchorKebab
+                                )
                             } label: {
-                                Text(i18n.layoutPresetLabel(preset))
+                                Text(i18n.layoutTileLabel(tile))
                             }
                         }
                         if canDelete {

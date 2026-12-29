@@ -168,7 +168,11 @@
 		"dual-frame": "Yan yana",
 		"vertical-stack": "Üst / alt",
 		"camera-only": "Yalnızca kamera",
-		"no-webcam": "Yalnızca ekran"
+		"no-webcam": "Yalnızca ekran",
+		"pip-bottom-right": "Resim içinde resim · Sağ alt",
+		"pip-bottom-left": "Resim içinde resim · Sol alt",
+		"pip-top-left": "Resim içinde resim · Sol üst",
+		"pip-top-right": "Resim içinde resim · Sağ üst"
 	},
 	"markerTitle": "{{time}} işareti"
 }

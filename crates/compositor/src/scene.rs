@@ -136,16 +136,20 @@ pub struct SceneLayout {
     pub webcam_radius_frac: Option<f32>,
 }
 
+pub(crate) fn anchor_fractions_for(anchor: &str) -> [f32; 2] {
+    let side = |low: bool, high: bool| if low { 0.0 } else if high { 1.0 } else { 0.5 };
+    [
+        side(anchor.ends_with("left"), anchor.ends_with("right")),
+        side(anchor.starts_with("top"), anchor.starts_with("bottom")),
+    ]
+}
+
 impl SceneLayout {
     /// L'ancre de la caméra en fractions de sa boîte, par axe : 0, 0,5 ou 1, la part de la place
     /// libre qu'elle laisse d'un côté (`webcamAnchorFractions`, TS). Le centre sans ancre.
     pub fn webcam_anchor_fractions(&self) -> [f32; 2] {
         let Some(anchor) = self.webcam_anchor.as_deref() else { return [0.5, 0.5] };
-        let side = |low: bool, high: bool| if low { 0.0 } else if high { 1.0 } else { 0.5 };
-        [
-            side(anchor.ends_with("left"), anchor.ends_with("right")),
-            side(anchor.starts_with("top"), anchor.starts_with("bottom")),
-        ]
+        anchor_fractions_for(anchor)
     }
 }
 
@@ -183,11 +187,15 @@ pub struct SceneLayoutRegion {
     pub layout: ResolvedClipLayout,
     pub webcam_reactive_zoom: bool,
     #[serde(default)]
+    pub webcam_anchor: Option<String>,
+    #[serde(default)]
     pub from_layout: Option<ResolvedClipLayout>,
     #[serde(default)]
     pub from_preset: Option<String>,
     #[serde(default)]
     pub from_webcam_reactive_zoom: Option<bool>,
+    #[serde(default)]
+    pub from_webcam_anchor: Option<String>,
     /// Last contained-layout exit in source time. A zoom crossing it keeps its viewport.
     #[serde(default)]
     pub keep_screen_clip_from_sec: Option<f32>,
@@ -204,6 +212,7 @@ pub struct SampledLayout<'a> {
     pub screen_cover_mix: f32,
     pub webcam_reactive_zoom: f32,
     pub webcam_shadow: f32,
+    pub webcam_anchor_fractions: Option<[f32; 2]>,
     pub keep_screen_clip_from_sec: Option<f32>,
 }
 
@@ -221,11 +230,25 @@ impl SceneLayoutRegion {
         let mut screen_cover_mix = enabled(layout.screen_cover);
         let mut reactive = enabled(self.webcam_reactive_zoom);
         let mut webcam_shadow = shadow(&self.preset);
+        let target_anchor = self.webcam_anchor.as_deref().map(anchor_fractions_for);
+        let mut sampled_anchor = target_anchor;
         if let Some(from) = self.from_layout.as_ref() {
             screen_cover_mix = mix(enabled(from.screen_cover), screen_cover_mix);
             reactive = mix(enabled(self.from_webcam_reactive_zoom.unwrap_or(self.webcam_reactive_zoom)), reactive);
             webcam_shadow = mix(shadow(self.from_preset.as_deref().unwrap_or(&self.preset)), webcam_shadow);
             if linear < 1.0 {
+                match (
+                    self.from_webcam_anchor.as_deref().map(anchor_fractions_for),
+                    target_anchor,
+                ) {
+                    (Some(a), Some(b)) => {
+                        sampled_anchor = Some([mix(a[0], b[0]), mix(a[1], b[1])]);
+                    }
+                    (Some(a), None) => {
+                        sampled_anchor = Some(a);
+                    }
+                    _ => {}
+                }
                 let rect = |a: SceneRect, b: SceneRect| SceneRect {
                     x: mix(a.x, b.x), y: mix(a.y, b.y),
                     width: mix(a.width, b.width), height: mix(a.height, b.height),
@@ -250,13 +273,16 @@ impl SceneLayoutRegion {
                     _ => Some(mix(from.webcam_radius_frac.unwrap_or(0.0),
                         layout.webcam_radius_frac.unwrap_or(0.0))),
                 };
-                layout.webcam_shape = Some("rectangle".to_owned());
+                if from.webcam_shape != self.layout.webcam_shape {
+                    layout.webcam_shape = Some("rectangle".to_owned());
+                }
             }
         }
         SampledLayout { preset: &self.preset, layout, from_layout: self.from_layout.as_ref(),
             hard_cut: self.from_layout.is_none() || self.transition_sec <= 0.0,
             keep_screen_clip_from_sec: self.keep_screen_clip_from_sec,
-            progress, screen_cover_mix, webcam_reactive_zoom: reactive, webcam_shadow }
+            progress, screen_cover_mix, webcam_reactive_zoom: reactive, webcam_shadow,
+            webcam_anchor_fractions: sampled_anchor }
     }
 }
 
@@ -283,8 +309,8 @@ fn blur_amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> 
     })
 }
 
-/// Effets de cadre (padding, blur, ombre, coins, motion blur).
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// Effets de cadre (padding, blur, ombre, coins, motion blur, LUT de colorimétrie).
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneEffects {
     /// 0..1 inset supplémentaire de l'écran.
@@ -325,6 +351,10 @@ pub struct SceneEffects {
     /// ne s'applique qu'aux zooms inclinés, où il suit l'angle réel.
     #[serde(default = "default_true")]
     pub depth_of_field: bool,
+    /// LUT 3D de colorimétrie (préréglage intégré ou fichier `.cube`) appliquée aux calques
+    /// vidéo (écran + webcam) avec mélange par `intensity`. Absent = aucun étalonnage.
+    #[serde(default)]
+    pub color_lut: Option<openscreen_core::lut::ColorLutSettings>,
 }
 
 fn default_true() -> bool {
@@ -868,6 +898,48 @@ pub struct SceneCrop {
 ///
 /// The field carries `#[serde(default)]`: a payload from a build that predates it must
 /// degrade to "that stage is neutral", not fail the whole scene.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SceneAudioNormalization {
+    #[default]
+    Default,
+    #[serde(alias = "none")]
+    Off,
+    #[serde(rename = "-23", alias = "broadcast", alias = "-23.0")]
+    Broadcast,
+    #[serde(rename = "-16", alias = "podcast", alias = "voice", alias = "-16.0")]
+    Podcast,
+    #[serde(rename = "-14", alias = "youtube", alias = "web", alias = "-14.0")]
+    Web,
+    #[serde(rename = "-12", alias = "loud", alias = "shorts", alias = "reels", alias = "-12.0")]
+    Shorts,
+}
+
+impl SceneAudioNormalization {
+    pub fn target(self, kind: SceneAudioTrackKind) -> Option<f64> {
+        match self {
+            Self::Default if kind == SceneAudioTrackKind::Voiceover => {
+                Some(crate::audio::LOUDNESS_TARGET_LUFS)
+            }
+            Self::Default | Self::Off => None,
+            Self::Broadcast => Some(-23.0),
+            Self::Podcast => Some(-16.0),
+            Self::Web => Some(-14.0),
+            Self::Shorts => Some(-12.0),
+        }
+    }
+
+    pub fn from_target_lufs(target: Option<f64>) -> Self {
+        match target {
+            Some(v) if (v - -23.0).abs() < 1e-6 => Self::Broadcast,
+            Some(v) if (v - -16.0).abs() < 1e-6 => Self::Podcast,
+            Some(v) if (v - -14.0).abs() < 1e-6 => Self::Web,
+            Some(v) if (v - -12.0).abs() < 1e-6 => Self::Shorts,
+            _ => Self::Default,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneAudio {
@@ -877,6 +949,26 @@ pub struct SceneAudio {
     pub voice_enhance: bool,
     #[serde(default)]
     pub echo_cancellation: bool,
+    #[serde(default)]
+    pub mix_to_mono: bool,
+    #[serde(default, alias = "recordingNormalization")]
+    pub loudness_preset: SceneAudioNormalization,
+    #[serde(default)]
+    pub loudness_target_lufs: Option<f64>,
+}
+
+impl SceneAudio {
+    pub fn resolved_normalization(self) -> SceneAudioNormalization {
+        if self.loudness_preset != SceneAudioNormalization::Default {
+            return self.loudness_preset;
+        }
+        SceneAudioNormalization::from_target_lufs(self.loudness_target_lufs)
+    }
+
+    pub fn resolved_loudness_target(self) -> Option<f64> {
+        self.resolved_normalization()
+            .target(SceneAudioTrackKind::Voiceover)
+    }
 }
 
 /// One imported audio track (issue #350) mixed over the assembled programme —
@@ -924,6 +1016,9 @@ pub struct SceneAudioTrack {
     /// The file whose loudness a voiceover follows, when it is not its own.
     #[serde(default)]
     pub heard_as: Option<String>,
+    /// Target loudness normalization preset for this track (`Default` keeps kind default).
+    #[serde(default)]
+    pub normalization: SceneAudioNormalization,
 }
 
 /// `AxcutAudioTrack["kind"]` on the app side.
@@ -2049,5 +2144,39 @@ mod cursor_break_tests {
         assert_eq!(none_with_ck.shader_code(), 0.0);
         assert!(!none_with_ck.uses_chroma_key());
         assert!(!none_with_ck.needs_ai_segmentation());
+    }
+
+    #[test]
+    fn vk_layer_wgsl_parses_and_validates_with_lut_bindings() {
+        const LAYER_WGSL: &str = include_str!("vk_shaders/layer.wgsl");
+        for models in [false, true] {
+            let src = format!("const LAYER_MODELS: bool = {models};\n{LAYER_WGSL}");
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("layer.wgsl (models={models}) parse failed:\n{}", e.emit_to_string(&src)));
+            let mut validator = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            );
+            validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("layer.wgsl (models={models}) validation failed: {e:#}"));
+        }
+    }
+
+    #[test]
+    fn scene_effects_parses_optional_color_lut_backwards_compatibly() {
+        let without: SceneEffects = serde_json::from_str(
+            r#"{"padding":0.1,"blur":false,"shadow":0.5,"roundnessFrac":0.02,"motionBlur":0.0}"#,
+        )
+        .expect("legacy SceneEffects without colorLut");
+        assert!(without.color_lut.is_none());
+
+        let with_lut: SceneEffects = serde_json::from_str(
+            r#"{"padding":0.1,"blur":false,"shadow":0.5,"roundnessFrac":0.02,"motionBlur":0.0,"colorLut":{"preset":"teal-orange","intensity":0.75}}"#,
+        )
+        .expect("SceneEffects with colorLut");
+        let lut = with_lut.color_lut.expect("color_lut present");
+        assert_eq!(lut.resolved_builtin_id(), Some("teal-orange"));
+        assert!((lut.effective_intensity() - 0.75).abs() < 1e-6);
     }
 }

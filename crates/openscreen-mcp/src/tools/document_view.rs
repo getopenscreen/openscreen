@@ -15,7 +15,7 @@ use openscreen_core::document::{
     AnnotationType, AssetKind, AxcutAnnotationRegion, AxcutAsset, AxcutAudioTrack, AxcutDocument,
     BlurData, FigureData, FontWeightKind, LayoutPreset, ZoomFocusMode, ZoomSource,
 };
-use openscreen_core::layout_regions::layout_runs;
+use openscreen_core::layout_regions::{effective_pip_anchor, layout_runs};
 use openscreen_core::scene::{effective_zoom_scale, zoom_scale_for_depth, DEFAULT_WALLPAPER};
 use openscreen_core::style_math::{
     collect_native_formats, format_fill_availability, is_auto_format_available,
@@ -777,6 +777,10 @@ pub(super) struct EffectiveEditorSettings {
     pub background_blur: f64,
     pub motion_blur_amount: f64,
     pub depth_of_field: bool,
+    pub lut_preset: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lut_custom_path: Option<String>,
+    pub lut_intensity: f64,
     pub border_radius: f64,
     pub padding: f64,
     pub webcam_layout_preset: String,
@@ -798,6 +802,10 @@ pub(super) struct EffectiveEditorSettings {
     pub webcam_blur_intensity: f64,
     pub audio_gain_db: f64,
     pub recording_muted: bool,
+    pub mix_to_mono: bool,
+    pub loudness_preset: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loudness_target_lufs: Option<f64>,
     pub auto_focus_all: bool,
     pub cursor: CursorSettingsView,
 }
@@ -1055,6 +1063,19 @@ pub(super) fn read_effective_editor_settings(doc: &AxcutDocument) -> EffectiveEd
         }
     };
 
+    let color_lut = openscreen_core::lut::read_color_lut_settings(legacy, doc.color_lut.as_ref());
+    let lut_preset = color_lut
+        .as_ref()
+        .map(openscreen_core::lut::ColorLutSettings::canonical_preset_id)
+        .unwrap_or_else(|| openscreen_core::lut::LUT_PRESET_NONE.to_owned());
+    let lut_custom_path = color_lut
+        .as_ref()
+        .and_then(|c| c.resolved_custom_path().map(ToOwned::to_owned));
+    let lut_intensity = color_lut
+        .as_ref()
+        .map(|c| c.effective_intensity() as f64)
+        .unwrap_or_else(|| get_f64("lutIntensity", 0.0, 1.0, 1.0));
+
     EffectiveEditorSettings {
         wallpaper,
         wallpaper_motion,
@@ -1066,6 +1087,9 @@ pub(super) fn read_effective_editor_settings(doc: &AxcutDocument) -> EffectiveEd
         background_blur,
         motion_blur_amount: get_f64("motionBlurAmount", 0.0, 1.0, 0.2),
         depth_of_field: get_bool("depthOfField", true),
+        lut_preset,
+        lut_custom_path,
+        lut_intensity,
         border_radius: get_f64("borderRadius", 0.0, 64.0, 40.0),
         padding: get_f64("padding", 0.0, 100.0, 50.0),
         webcam_layout_preset,
@@ -1087,6 +1111,9 @@ pub(super) fn read_effective_editor_settings(doc: &AxcutDocument) -> EffectiveEd
         webcam_blur_intensity: get_f64("webcamBlurIntensity", 0.0, 1.0, 0.5),
         audio_gain_db: get_f64("audioGainDb", -12.0, 12.0, 0.0),
         recording_muted: get_bool("recordingMuted", false) || get_bool("muteRecording", false),
+        mix_to_mono: doc.mix_to_mono(),
+        loudness_preset: doc.loudness_preset().as_str().to_owned(),
+        loudness_target_lufs: doc.loudness_target_lufs(),
         auto_focus_all: doc.auto_focus_all(),
         cursor: CursorSettingsView {
             show: get_bool("cursorShow", true),
@@ -1175,6 +1202,12 @@ pub(super) fn inactive_settings(doc: &AxcutDocument) -> Map<String, Value> {
         out.insert(
             "depthOfField".into(),
             json!("It only blurs a 3D-tilted zoom (rotationPreset), and there is none."),
+        );
+    }
+    if s.lut_preset == openscreen_core::lut::LUT_PRESET_NONE && s.lut_custom_path.is_none() {
+        out.insert(
+            "lutIntensity".into(),
+            json!("No color grade LUT is active (lutPreset is none)."),
         );
     }
 
@@ -1552,12 +1585,15 @@ pub(super) fn build_current_document_json(doc: &AxcutDocument) -> Value {
     let layout_segments: Vec<Value> = layout_runs(doc)
         .into_iter()
         .map(|r| {
-            json!({
-                "id": r.ids[0],
-                "startSec": round3(r.start),
-                "endSec": round3(r.end),
-                "preset": r.member.preset,
-            })
+            let mut obj = Map::new();
+            obj.insert("id".into(), json!(r.ids[0]));
+            obj.insert("startSec".into(), json!(round3(r.start)));
+            obj.insert("endSec".into(), json!(round3(r.end)));
+            obj.insert("preset".into(), json!(r.member.preset));
+            if let Some(anc) = effective_pip_anchor(doc, &r.member) {
+                obj.insert("pipAnchor".into(), json!(anc));
+            }
+            Value::Object(obj)
         })
         .collect();
 
@@ -1595,7 +1631,7 @@ pub(super) fn build_current_document_json(doc: &AxcutDocument) -> Value {
     json!({
         "timeBaseNote": "clips and trims are in source-time seconds; zooms, speedRegions, annotations, effects and audioTracks are in virtual (edited-timeline) seconds.",
         "zoomNote": format!("renderedScale is what the viewer sees (depth is an ordinal: {depth_legend}). When customScale is set, depthIsOverridden is true."),
-        "layoutNote": "layoutSegments use RAW document-timeline seconds and form a continuous partition. Camera presets require linked webcam footage (assets[].hasCameraTrack).",
+        "layoutNote": "layoutSegments use RAW document-timeline seconds and form a continuous partition. Positioned PiP segments carry `pipAnchor` (`bottom-right`, `bottom-left`, `top-left`, `top-right`, etc.). Camera presets require linked webcam footage (assets[].hasCameraTrack).",
         "cursorNote": "assets[].hasCursorTelemetry is three-valued: true (readable sidecar), false (checked and absent), null (could not inspect from here).",
         "project": {
             "id": doc.project.id,

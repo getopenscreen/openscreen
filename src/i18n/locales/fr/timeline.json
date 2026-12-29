@@ -168,7 +168,11 @@
 		"dual-frame": "Côte à côte",
 		"vertical-stack": "Empilé",
 		"camera-only": "Caméra seule",
-		"no-webcam": "Écran seul"
+		"no-webcam": "Écran seul",
+		"pip-bottom-right": "Incrustation · Bas droite",
+		"pip-bottom-left": "Incrustation · Bas gauche",
+		"pip-top-left": "Incrustation · Haut gauche",
+		"pip-top-right": "Incrustation · Haut droite"
 	},
 	"markerTitle": "Marqueur à {{time}}"
 }

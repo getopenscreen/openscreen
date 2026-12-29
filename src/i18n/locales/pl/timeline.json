@@ -168,7 +168,11 @@
 		"dual-frame": "Obok siebie",
 		"vertical-stack": "Góra / dół",
 		"camera-only": "Tylko kamera",
-		"no-webcam": "Tylko ekran"
+		"no-webcam": "Tylko ekran",
+		"pip-bottom-right": "Obraz w obrazie · Prawy dolny",
+		"pip-bottom-left": "Obraz w obrazie · Lewy dolny",
+		"pip-top-left": "Obraz w obrazie · Lewy górny",
+		"pip-top-right": "Obraz w obrazie · Prawy górny"
 	},
 	"markerTitle": "Znacznik na {{time}}"
 }

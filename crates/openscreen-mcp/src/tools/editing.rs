@@ -22,9 +22,9 @@ use openscreen_core::document::{
     ZoomFocus, ZoomFocusMode, ZoomSource,
 };
 use openscreen_core::layout_regions::{
-    add_layout_change as core_add_layout_change, layout_runs,
-    move_layout_boundary as core_move_layout_boundary, parse_layout_preset,
-    set_default_layout_preset, set_layout_preset as core_set_layout_preset,
+    add_layout_change_with_anchor as core_add_layout_change_with_anchor, effective_pip_anchor,
+    layout_runs, move_layout_boundary as core_move_layout_boundary, parse_layout_choice,
+    set_default_layout_preset, set_layout_segment as core_set_layout_segment,
 };
 use openscreen_core::scene::{
     build_scene_description, compute_export_dimensions, effective_zoom_scale,
@@ -200,6 +200,23 @@ fn set_editor_settings_schema(layout_enum: &Value) -> Value {
         ("backgroundBlur", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
         ("motionBlurAmount", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
         ("depthOfField", json!({ "type": "boolean" })),
+        ("lutPreset", json!({
+            "type": "string",
+            "description": "Built-in color grading LUT preset ID (`none`, `crisp-studio`, `cinematic-warm`, `teal-orange`, `moody-film`, `kodak-2383`, `fuji-classic`, `clean-bw`) or `custom` / `custom:<path>`."
+        })),
+        ("lutCustomPath", json!({
+            "type": ["string", "null"],
+            "description": "Absolute filesystem path to an Adobe `.cube` LUT file (or null/empty to clear)."
+        })),
+        ("lutIntensity", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
+        ("colorLut", json!({
+            "type": ["object", "null"],
+            "properties": {
+                "preset": { "type": ["string", "null"] },
+                "customPath": { "type": ["string", "null"] },
+                "intensity": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+        })),
         ("borderRadius", json!({ "type": "number", "minimum": 0, "maximum": 64 })),
         ("padding", json!({ "type": "number", "minimum": 0, "maximum": 100 })),
         ("webcamLayoutPreset", json!({ "type": "string", "enum": layout_enum })),
@@ -221,6 +238,9 @@ fn set_editor_settings_schema(layout_enum: &Value) -> Value {
         ("webcamBlurIntensity", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
         ("audioGainDb", json!({ "type": "number", "minimum": -12, "maximum": 12 })),
         ("recordingMuted", json!({ "type": "boolean" })),
+        ("mixToMono", json!({ "type": "boolean" })),
+        ("loudnessPreset", json!({ "type": "string", "enum": ["off", "broadcast", "podcast", "youtube", "loud"] })),
+        ("loudnessTargetLufs", json!({ "type": ["number", "null"], "enum": [-23, -16, -14, -12, null] })),
         ("autoFocusAll", json!({ "type": "boolean" })),
         ("cursor", cursor_schema),
     ] {
@@ -277,6 +297,10 @@ pub(super) fn definitions() -> Vec<McpToolDefinition> {
         open_world_hint: false,
     };
     let layout_enum = json!([
+        "pip-bottom-right",
+        "pip-bottom-left",
+        "pip-top-left",
+        "pip-top-right",
         "picture-in-picture",
         "dual-frame",
         "vertical-stack",
@@ -535,7 +559,7 @@ pub(super) fn definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "addLayoutChange",
-            description: "Add a layout partition change at raw timeline time `atSec` (or `timeSec`/`startSec`) with `preset`. Camera presets require linked webcam footage.",
+            description: "Add a layout partition change at raw timeline time `atSec` (or `timeSec`/`startSec`) with `preset` (including positioned PiP tiles `pip-bottom-right`, `pip-bottom-left`, `pip-top-left`, `pip-top-right`, or `picture-in-picture` + optional `pipAnchor`). Camera presets require linked webcam footage.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -543,7 +567,8 @@ pub(super) fn definitions() -> Vec<McpToolDefinition> {
                     "atSec": { "type": "number", "minimum": 0 },
                     "timeSec": { "type": "number", "minimum": 0 },
                     "startSec": { "type": "number", "minimum": 0 },
-                    "preset": { "type": "string", "enum": layout_enum }
+                    "preset": { "type": "string", "enum": layout_enum },
+                    "pipAnchor": { "type": "string", "enum": WEBCAM_ANCHORS }
                 },
                 "required": ["preset"]
             }),
@@ -551,14 +576,15 @@ pub(super) fn definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "setLayoutPreset",
-            description: "Change one layout segment's `preset` by `id` (or `layoutId`), merging equal neighbors and refusing unchanged no-ops.",
+            description: "Update one layout segment's `preset` (including positioned PiP tiles or optional `pipAnchor`) by `id` (or `layoutId`), merging equal neighbors and refusing unchanged no-ops.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "projectId": project_id,
                     "id": { "type": "string" },
                     "layoutId": { "type": "string" },
-                    "preset": { "type": "string", "enum": layout_enum }
+                    "preset": { "type": "string", "enum": layout_enum },
+                    "pipAnchor": { "type": "string", "enum": WEBCAM_ANCHORS }
                 },
                 "required": ["preset"]
             }),
@@ -636,7 +662,7 @@ pub(super) fn definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "setEditorSettings",
-            description: "Apply a validated EditorSettingsPatch (wallpaper, frame, padding, shadow, borderRadius, motionBlur, webcam layout/shape/size/anchor/crop/background, cursor, audioGainDb, recordingMuted, autoFocusAll). Rejects arbitrary local file paths or web URLs in wallpaper fields and reports effective settings + inactive knobs.",
+            description: "Apply a validated EditorSettingsPatch (wallpaper, frame, padding, shadow, borderRadius, motionBlur, webcam layout/shape/size/anchor/crop/background, cursor, audioGainDb, recordingMuted, mixToMono, loudnessPreset, loudnessTargetLufs, autoFocusAll). Rejects arbitrary local file paths or web URLs in wallpaper fields and reports effective settings + inactive knobs.",
             input_schema: set_editor_settings_schema(&layout_enum),
             annotations: write.clone(),
         },
@@ -3524,12 +3550,15 @@ fn layout_segments_json(doc: &AxcutDocument) -> Value {
         layout_runs(doc)
             .into_iter()
             .map(|r| {
-                json!({
-                    "id": r.ids[0],
-                    "startSec": round3(r.start),
-                    "endSec": round3(r.end),
-                    "preset": r.member.preset,
-                })
+                let mut obj = Map::new();
+                obj.insert("id".into(), json!(r.ids[0]));
+                obj.insert("startSec".into(), json!(round3(r.start)));
+                obj.insert("endSec".into(), json!(round3(r.end)));
+                obj.insert("preset".into(), json!(r.member.preset));
+                if let Some(anc) = effective_pip_anchor(doc, &r.member) {
+                    obj.insert("pipAnchor".into(), json!(anc));
+                }
+                Value::Object(obj)
             })
             .collect(),
     )
@@ -3547,8 +3576,15 @@ fn add_layout_change_tool(
         .ok_or_else(|| anyhow::anyhow!("missing required number `atSec` (or `timeSec`/`startSec`)"))?;
     ensure!(time_sec >= 0.0, "layout change time must be non-negative");
     let preset_str = require_str(args, "preset")?;
-    let preset = parse_layout_preset(preset_str)
-        .ok_or_else(|| anyhow::anyhow!("invalid layout `preset` `{preset_str}`"))?;
+    let explicit_anchor = match args.get("pipAnchor") {
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| anyhow::anyhow!("`pipAnchor` must be a string"))?,
+        ),
+        None => None,
+    };
+    let (preset, pip_anchor) = parse_layout_choice(preset_str, explicit_anchor)
+        .ok_or_else(|| anyhow::anyhow!("invalid layout `preset` `{preset_str}` / `pipAnchor`"))?;
 
     apply_project_mutation(ctx, name, &project_id, true, |doc| {
         let runs = layout_runs(doc);
@@ -3561,7 +3597,7 @@ fn add_layout_change_tool(
         if preset != LayoutPreset::NoWebcam {
             check_camera_under_span(doc, time_sec, run.end.min(time_sec + 0.001))?;
         }
-        let next = core_add_layout_change(doc, time_sec, preset);
+        let next = core_add_layout_change_with_anchor(doc, time_sec, preset, pip_anchor);
         if next == *doc {
             bail!("This layout already applies here; nothing to change.");
         }
@@ -3578,8 +3614,15 @@ fn set_layout_preset_tool(
     let project_id = resolve_project_id(ctx, args)?;
     let layout_id = require_id_alias(args, "id", "layoutId")?.to_owned();
     let preset_str = require_str(args, "preset")?;
-    let preset = parse_layout_preset(preset_str)
-        .ok_or_else(|| anyhow::anyhow!("invalid layout `preset` `{preset_str}`"))?;
+    let explicit_anchor = match args.get("pipAnchor") {
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| anyhow::anyhow!("`pipAnchor` must be a string"))?,
+        ),
+        None => None,
+    };
+    let (preset, pip_anchor) = parse_layout_choice(preset_str, explicit_anchor)
+        .ok_or_else(|| anyhow::anyhow!("invalid layout `preset` `{preset_str}` / `pipAnchor`"))?;
 
     apply_project_mutation(ctx, name, &project_id, true, |doc| {
         let runs = layout_runs(doc);
@@ -3592,7 +3635,7 @@ fn set_layout_preset_tool(
         if preset != LayoutPreset::NoWebcam {
             check_camera_under_span(doc, run.start, run.end)?;
         }
-        let next = core_set_layout_preset(doc, &layout_id, preset);
+        let next = core_set_layout_segment(doc, &layout_id, preset, pip_anchor);
         if next == *doc {
             bail!("This passage already uses this layout; nothing to change.");
         }
@@ -4126,6 +4169,10 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
         "backgroundBlur",
         "motionBlurAmount",
         "depthOfField",
+        "lutPreset",
+        "lutCustomPath",
+        "lutIntensity",
+        "colorLut",
         "borderRadius",
         "padding",
         "webcamLayoutPreset",
@@ -4147,6 +4194,10 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
         "webcamBlurIntensity",
         "audioGainDb",
         "recordingMuted",
+        "mixToMono",
+        "loudnessPreset",
+        "loudnessTargetLufs",
+        "recordingNormalization",
         "autoFocusAll",
         "cursor",
     ];
@@ -4223,6 +4274,7 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
     check_bounded("shadowIntensity", 0.0, 1.0, &mut writes, &mut applied_keys)?;
     check_bounded("backgroundBlur", 0.0, 1.0, &mut writes, &mut applied_keys)?;
     check_bounded("motionBlurAmount", 0.0, 1.0, &mut writes, &mut applied_keys)?;
+    check_bounded("lutIntensity", 0.0, 1.0, &mut writes, &mut applied_keys)?;
     check_bounded("borderRadius", 0.0, 64.0, &mut writes, &mut applied_keys)?;
     check_bounded("padding", 0.0, 100.0, &mut writes, &mut applied_keys)?;
     check_bounded("webcamRoundness", 0.0, 1.0, &mut writes, &mut applied_keys)?;
@@ -4238,6 +4290,7 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
         "webcamMirrored",
         "webcamReactiveZoom",
         "recordingMuted",
+        "mixToMono",
         "autoFocusAll",
     ] {
         if let Some(v) = patch_obj.get(bool_key) {
@@ -4252,15 +4305,191 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
         }
     }
 
+    if let Some(v) = patch_obj
+        .get("loudnessPreset")
+        .or_else(|| patch_obj.get("recordingNormalization"))
+    {
+        let s = v
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("`loudnessPreset` must be a string"))?;
+        let preset = openscreen_core::document::LoudnessPreset::parse_str(s).ok_or_else(|| {
+            anyhow::anyhow!(
+                "invalid `loudnessPreset` `{s}` (expected off, broadcast, podcast, youtube, or loud)"
+            )
+        })?;
+        writes.insert("loudnessPreset".into(), json!(preset.as_str()));
+        match preset.target_lufs() {
+            Some(lufs) => {
+                writes.insert("loudnessTargetLufs".into(), json!(lufs));
+            }
+            None => {
+                writes.insert("loudnessTargetLufs".into(), Value::Null);
+            }
+        }
+        applied_keys.push("loudnessPreset".into());
+    } else if let Some(v) = patch_obj.get("loudnessTargetLufs") {
+        let preset = if v.is_null() {
+            openscreen_core::document::LoudnessPreset::Off
+        } else {
+            let n = v
+                .as_f64()
+                .ok_or_else(|| anyhow::anyhow!("`loudnessTargetLufs` must be a number or null"))?;
+            openscreen_core::document::LoudnessPreset::from_target_lufs(Some(n)).ok_or_else(
+                || {
+                    anyhow::anyhow!(
+                        "`loudnessTargetLufs` must be -23, -16, -14, -12, or null (got {n})"
+                    )
+                },
+            )?
+        };
+        writes.insert("loudnessPreset".into(), json!(preset.as_str()));
+        match preset.target_lufs() {
+            Some(lufs) => {
+                writes.insert("loudnessTargetLufs".into(), json!(lufs));
+            }
+            None => {
+                writes.insert("loudnessTargetLufs".into(), Value::Null);
+            }
+        }
+        applied_keys.push("loudnessTargetLufs".into());
+    }
+
+    if let Some(v) = patch_obj.get("colorLut") {
+        if v.is_null() {
+            writes.insert("lutPreset".into(), json!(openscreen_core::lut::LUT_PRESET_NONE));
+            writes.insert("lutCustomPath".into(), Value::Null);
+            writes.insert("lutIntensity".into(), json!(1.0));
+            applied_keys.push("colorLut".into());
+        } else {
+            let obj = v
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("`colorLut` must be an object or null"))?;
+            if let Some(p) = obj.get("preset") {
+                if p.is_null() {
+                    writes.insert("lutPreset".into(), json!(openscreen_core::lut::LUT_PRESET_NONE));
+                } else {
+                    let s = p
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("`colorLut.preset` must be a string"))?
+                        .trim();
+                    if let Some(rest) = s.strip_prefix(openscreen_core::lut::LUT_CUSTOM_PREFIX) {
+                        let cp = rest.trim();
+                        ensure!(!cp.is_empty(), "`colorLut.preset` custom path cannot be empty");
+                        openscreen_core::lut::validate_cube_file(std::path::Path::new(cp))?;
+                        writes.insert("lutPreset".into(), json!(openscreen_core::lut::LUT_PRESET_CUSTOM));
+                        writes.insert("lutCustomPath".into(), json!(cp));
+                    } else {
+                        ensure!(
+                            openscreen_core::lut::is_builtin_lut_id(s)
+                                || s == openscreen_core::lut::LUT_PRESET_CUSTOM,
+                            "invalid `colorLut.preset` `{s}`"
+                        );
+                        writes.insert("lutPreset".into(), json!(s));
+                        if s != openscreen_core::lut::LUT_PRESET_CUSTOM {
+                            writes.insert("lutCustomPath".into(), Value::Null);
+                        }
+                    }
+                }
+            }
+            if let Some(cp_val) = obj.get("customPath") {
+                if cp_val.is_null() {
+                    writes.insert("lutCustomPath".into(), Value::Null);
+                } else {
+                    let cp = cp_val
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("`colorLut.customPath` must be a string or null"))?
+                        .trim();
+                    if cp.is_empty() {
+                        writes.insert("lutCustomPath".into(), Value::Null);
+                    } else {
+                        openscreen_core::lut::validate_cube_file(std::path::Path::new(cp))?;
+                        writes.insert("lutPreset".into(), json!(openscreen_core::lut::LUT_PRESET_CUSTOM));
+                        writes.insert("lutCustomPath".into(), json!(cp));
+                    }
+                }
+            }
+            if let Some(iv) = obj.get("intensity") {
+                let n = iv
+                    .as_f64()
+                    .ok_or_else(|| anyhow::anyhow!("`colorLut.intensity` must be a number"))?;
+                ensure!(
+                    n.is_finite() && (0.0..=1.0).contains(&n),
+                    "`colorLut.intensity` must be in [0, 1] (got {n})"
+                );
+                writes.insert("lutIntensity".into(), json!(n));
+            }
+            applied_keys.push("colorLut".into());
+        }
+    }
+
+    if let Some(v) = patch_obj.get("lutPreset") {
+        let s = v
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("`lutPreset` must be a string"))?
+            .trim();
+        if let Some(rest) = s.strip_prefix(openscreen_core::lut::LUT_CUSTOM_PREFIX) {
+            let cp = rest.trim();
+            ensure!(!cp.is_empty(), "`lutPreset` custom path cannot be empty");
+            openscreen_core::lut::validate_cube_file(std::path::Path::new(cp))?;
+            writes.insert("lutPreset".into(), json!(openscreen_core::lut::LUT_PRESET_CUSTOM));
+            writes.insert("lutCustomPath".into(), json!(cp));
+        } else {
+            ensure!(
+                openscreen_core::lut::is_builtin_lut_id(s)
+                    || s == openscreen_core::lut::LUT_PRESET_CUSTOM,
+                "invalid `lutPreset` `{s}`; expected one of: {}, custom",
+                openscreen_core::lut::BUILTIN_LUT_IDS.join(", ")
+            );
+            writes.insert("lutPreset".into(), json!(s));
+            if s != openscreen_core::lut::LUT_PRESET_CUSTOM && patch_obj.get("lutCustomPath").is_none() {
+                writes.insert("lutCustomPath".into(), Value::Null);
+            }
+        }
+        applied_keys.push("lutPreset".into());
+    }
+
+    if let Some(v) = patch_obj.get("lutCustomPath") {
+        if v.is_null() {
+            writes.insert("lutCustomPath".into(), Value::Null);
+            if patch_obj.get("lutPreset").is_none() && current.lut_preset == openscreen_core::lut::LUT_PRESET_CUSTOM {
+                writes.insert("lutPreset".into(), json!(openscreen_core::lut::LUT_PRESET_NONE));
+            }
+        } else {
+            let cp = v
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("`lutCustomPath` must be a string or null"))?
+                .trim();
+            if cp.is_empty() {
+                writes.insert("lutCustomPath".into(), Value::Null);
+                if patch_obj.get("lutPreset").is_none() && current.lut_preset == openscreen_core::lut::LUT_PRESET_CUSTOM {
+                    writes.insert("lutPreset".into(), json!(openscreen_core::lut::LUT_PRESET_NONE));
+                }
+            } else {
+                openscreen_core::lut::validate_cube_file(std::path::Path::new(cp))?;
+                writes.insert("lutCustomPath".into(), json!(cp));
+                if patch_obj.get("lutPreset").is_none() {
+                    writes.insert("lutPreset".into(), json!(openscreen_core::lut::LUT_PRESET_CUSTOM));
+                }
+            }
+        }
+        applied_keys.push("lutCustomPath".into());
+    }
+
     let mut new_layout_preset: Option<LayoutPreset> = None;
     if let Some(v) = patch_obj.get("webcamLayoutPreset") {
         let s = v
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("`webcamLayoutPreset` must be a string"))?;
-        let preset = parse_layout_preset(s)
+        let (preset, pip_anchor) = parse_layout_choice(s, None)
             .ok_or_else(|| anyhow::anyhow!("invalid `webcamLayoutPreset` `{s}`"))?;
-        writes.insert("webcamLayoutPreset".into(), json!(s));
+        writes.insert("webcamLayoutPreset".into(), json!(preset.as_str()));
         applied_keys.push("webcamLayoutPreset".into());
+        if let Some(anc) = pip_anchor {
+            if patch_obj.get("webcamAnchor").is_none() {
+                writes.insert("webcamAnchor".into(), json!(anc.as_str()));
+                applied_keys.push("webcamAnchor".into());
+            }
+        }
         new_layout_preset = Some(preset);
     }
 
@@ -4640,6 +4869,12 @@ struct PresetLook {
     background_blur: f64,
     motion_blur_amount: f64,
     depth_of_field: bool,
+    #[serde(default = "default_preset_lut")]
+    lut_preset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lut_custom_path: Option<String>,
+    #[serde(default = "default_preset_lut_intensity")]
+    lut_intensity: f64,
     border_radius: f64,
     padding: f64,
     webcam_layout_preset: String,
@@ -4655,6 +4890,8 @@ struct PresetLook {
     cursor_show: bool,
     cursor_auto_hide: bool,
     cursor_theme: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loudness_preset: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -4664,6 +4901,14 @@ struct LoadedStylePreset {
     built_in: bool,
     for_new_projects: bool,
     look: PresetLook,
+}
+
+fn default_preset_lut() -> String {
+    openscreen_core::lut::LUT_PRESET_NONE.to_owned()
+}
+
+fn default_preset_lut_intensity() -> f64 {
+    1.0
 }
 
 fn factory_preset_look() -> PresetLook {
@@ -4677,6 +4922,9 @@ fn factory_preset_look() -> PresetLook {
         background_blur: 0.0,
         motion_blur_amount: 0.2,
         depth_of_field: true,
+        lut_preset: openscreen_core::lut::LUT_PRESET_NONE.to_owned(),
+        lut_custom_path: None,
+        lut_intensity: 1.0,
         border_radius: 40.0,
         padding: 50.0,
         webcam_layout_preset: "picture-in-picture".to_owned(),
@@ -4706,6 +4954,7 @@ fn factory_preset_look() -> PresetLook {
         cursor_show: true,
         cursor_auto_hide: false,
         cursor_theme: "default".to_owned(),
+        loudness_preset: None,
     }
 }
 
@@ -4720,6 +4969,9 @@ fn preset_look_from_settings(s: &EffectiveEditorSettings) -> PresetLook {
         background_blur: s.background_blur,
         motion_blur_amount: s.motion_blur_amount,
         depth_of_field: s.depth_of_field,
+        lut_preset: s.lut_preset.clone(),
+        lut_custom_path: s.lut_custom_path.clone(),
+        lut_intensity: s.lut_intensity,
         border_radius: s.border_radius,
         padding: s.padding,
         webcam_layout_preset: s.webcam_layout_preset.clone(),
@@ -4746,6 +4998,7 @@ fn preset_look_from_settings(s: &EffectiveEditorSettings) -> PresetLook {
         cursor_show: s.cursor.show,
         cursor_auto_hide: s.cursor.auto_hide,
         cursor_theme: s.cursor.theme.clone(),
+        loudness_preset: Some(s.loudness_preset.clone()),
     }
 }
 
@@ -4835,6 +5088,32 @@ fn parse_saved_preset_value(val: &Value, fallback_id: Option<&str>) -> Option<Lo
             .filter(|id| CURSOR_THEME_ENTRIES.iter().any(|(tid, _)| tid == id))
             .unwrap_or("default")
             .to_owned();
+        let loudness_preset = app
+            .get("loudnessPreset")
+            .and_then(Value::as_str)
+            .and_then(openscreen_core::document::LoudnessPreset::parse_str)
+            .map(|p| p.as_str().to_owned());
+        let lut_preset = app
+            .get("lutPreset")
+            .and_then(Value::as_str)
+            .filter(|id| {
+                openscreen_core::lut::is_builtin_lut_id(id)
+                    || *id == openscreen_core::lut::LUT_PRESET_CUSTOM
+            })
+            .unwrap_or(openscreen_core::lut::LUT_PRESET_NONE)
+            .to_owned();
+        let lut_custom_path = app
+            .get("lutCustomPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let lut_intensity = app
+            .get("lutIntensity")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1.0))
+            .unwrap_or(1.0);
         PresetLook {
             wallpaper,
             wallpaper_motion,
@@ -4844,9 +5123,13 @@ fn parse_saved_preset_value(val: &Value, fallback_id: Option<&str>) -> Option<Lo
             shadow_intensity,
             background_blur: bg_blur,
             motion_blur_amount,
+            lut_preset,
+            lut_custom_path,
+            lut_intensity,
             border_radius,
             padding,
             cursor_theme,
+            loudness_preset,
             ..base
         }
     };
@@ -4965,7 +5248,16 @@ fn list_style_presets_tool(ctx: &McpCoreContext, args: &Value) -> Result<McpCall
     let rows = load_all_style_presets(ctx);
     let active_id = rows
         .iter()
-        .find(|r| r.look == current_look)
+        .find(|r| {
+            let mut candidate = current_look.clone();
+            if r.look.loudness_preset.is_none() {
+                candidate.loudness_preset = None;
+            }
+            if (r.look.lut_intensity - candidate.lut_intensity).abs() <= 1e-4 {
+                candidate.lut_intensity = r.look.lut_intensity;
+            }
+            r.look == candidate
+        })
         .map(|r| r.id.clone());
 
     let presets: Vec<Value> = rows
@@ -5027,6 +5319,22 @@ fn apply_style_preset_tool(
         patch.insert("backgroundBlur".into(), json!(look.background_blur));
         patch.insert("motionBlurAmount".into(), json!(look.motion_blur_amount));
         patch.insert("depthOfField".into(), json!(look.depth_of_field));
+        if let Some(cp) = look.lut_custom_path.as_deref() {
+            if std::path::Path::new(cp).is_file() {
+                patch.insert("lutPreset".into(), json!(look.lut_preset));
+                patch.insert("lutCustomPath".into(), json!(cp));
+            } else {
+                patch.insert(
+                    "lutPreset".into(),
+                    json!(openscreen_core::lut::LUT_PRESET_NONE),
+                );
+                patch.insert("lutCustomPath".into(), Value::Null);
+            }
+        } else {
+            patch.insert("lutPreset".into(), json!(look.lut_preset));
+            patch.insert("lutCustomPath".into(), Value::Null);
+        }
+        patch.insert("lutIntensity".into(), json!(look.lut_intensity));
         patch.insert("borderRadius".into(), json!(look.border_radius));
         patch.insert("padding".into(), json!(look.padding));
         patch.insert("webcamLayoutPreset".into(), json!(look.webcam_layout_preset));
@@ -5056,6 +5364,9 @@ fn apply_style_preset_tool(
                 "touchTrail": look.cursor.touch_trail,
             }),
         );
+        if let Some(ref lp) = look.loudness_preset {
+            patch.insert("loudnessPreset".into(), json!(lp));
+        }
 
         apply_editor_settings_patch(doc, &patch)?;
         let inactive = inactive_settings(doc);
@@ -5531,6 +5842,24 @@ mod tests {
             &json!({ "projectId": pid, "id": seg1_id, "preset": "dual-frame" }),
         );
         assert!(!lp.is_error, "{}", lp.first_text());
+        let lp_val: Value = serde_json::from_str(&lp.first_text()).unwrap();
+        assert_eq!(lp_val["layoutSegments"][1]["preset"], "dual-frame");
+
+        // Positioned PiP layout change (`pip-top-right`) creates a distinct PiP segment (#1627)
+        let pip_tr = call_tool(
+            &ctx,
+            "addLayoutChange",
+            &json!({ "projectId": pid, "atSec": 3.0, "preset": "pip-top-right" }),
+        );
+        assert!(!pip_tr.is_error, "{}", pip_tr.first_text());
+        let pip_val: Value = serde_json::from_str(&pip_tr.first_text()).unwrap();
+        let pip_segs = pip_val["layoutSegments"].as_array().unwrap();
+        assert_eq!(pip_segs.len(), 3);
+        assert_eq!(pip_segs[0]["preset"], "picture-in-picture");
+        assert_eq!(pip_segs[0]["pipAnchor"], "bottom-right");
+        assert_eq!(pip_segs[1]["preset"], "picture-in-picture");
+        assert_eq!(pip_segs[1]["pipAnchor"], "top-right");
+        assert_eq!(pip_segs[2]["preset"], "dual-frame");
 
         // Audio: addAudio + setAudio
         let aud = call_tool(
@@ -5726,6 +6055,168 @@ mod tests {
             &json!({ "projectId": pid, "webcamChromaKeyColor": "green" }),
         )
         .is_error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mix_to_mono_and_loudness_preset_round_trip_via_mcp_editor_settings() {
+        let (dir, ctx, pid) = setup_project(false, false);
+
+        // Defaults preserve backward compatibility: mixToMono = false, loudnessPreset = "podcast" (-16 LUFS).
+        let doc0 = ctx.store.get_project(&pid).unwrap();
+        let s0 = read_effective_editor_settings(&doc0);
+        assert!(!s0.mix_to_mono);
+        assert_eq!(s0.loudness_preset, "podcast");
+        assert_eq!(s0.loudness_target_lufs, Some(-16.0));
+
+        // Update mixToMono + loudnessPreset via setEditorSettings
+        let res = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({
+                "projectId": pid,
+                "mixToMono": true,
+                "loudnessPreset": "youtube"
+            }),
+        );
+        assert!(!res.is_error, "{}", res.first_text());
+        let v: Value = serde_json::from_str(&res.first_text()).unwrap();
+        assert_eq!(v["settings"]["mixToMono"], true);
+        assert_eq!(v["settings"]["loudnessPreset"], "youtube");
+        assert_eq!(v["settings"]["loudnessTargetLufs"], -14.0);
+
+        // Set loudnessPreset to "off" -> loudnessTargetLufs omitted/null
+        let off_res = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({
+                "projectId": pid,
+                "loudnessPreset": "off"
+            }),
+        );
+        assert!(!off_res.is_error, "{}", off_res.first_text());
+        let off_v: Value = serde_json::from_str(&off_res.first_text()).unwrap();
+        assert_eq!(off_v["settings"]["loudnessPreset"], "off");
+        assert!(off_v["settings"]["loudnessTargetLufs"].is_null());
+
+        // Set via loudnessTargetLufs (-23 -> broadcast, -12 -> loud)
+        let bc_res = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({
+                "projectId": pid,
+                "loudnessTargetLufs": -23.0
+            }),
+        );
+        assert!(!bc_res.is_error, "{}", bc_res.first_text());
+        let bc_v: Value = serde_json::from_str(&bc_res.first_text()).unwrap();
+        assert_eq!(bc_v["settings"]["loudnessPreset"], "broadcast");
+        assert_eq!(bc_v["settings"]["loudnessTargetLufs"], -23.0);
+
+        // Invalid preset rejected cleanly
+        assert!(call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({ "projectId": pid, "loudnessPreset": "cinema" }),
+        )
+        .is_error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn color_lut_settings_and_custom_cube_validation_work() {
+        let (dir, ctx, pid) = setup_project(true, true);
+
+        // Built-in preset + intensity round-trip
+        let res = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({
+                "projectId": pid,
+                "lutPreset": "teal-orange",
+                "lutIntensity": 0.65
+            }),
+        );
+        assert!(!res.is_error, "{}", res.first_text());
+        let val: Value = serde_json::from_str(&res.first_text()).unwrap();
+        assert_eq!(val["settings"]["lutPreset"], "teal-orange");
+        assert!((val["settings"]["lutIntensity"].as_f64().unwrap() - 0.65).abs() < 1e-5);
+        assert!(val["inactive"]["lutIntensity"].is_null());
+
+        // Unknown built-in preset is rejected cleanly
+        assert!(call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({ "projectId": pid, "lutPreset": "not-a-lut" }),
+        )
+        .is_error);
+
+        // Valid custom .cube file succeeds
+        let cube_path = dir.join("studio_grade.cube");
+        std::fs::write(
+            &cube_path,
+            "TITLE \"Studio\"\nLUT_3D_SIZE 2\n\
+             0 0 0\n1 0 0\n0 1 0\n1 1 0\n\
+             0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+        )
+        .unwrap();
+        let custom_res = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({
+                "projectId": pid,
+                "lutCustomPath": cube_path.to_string_lossy().to_string(),
+                "lutIntensity": 0.8
+            }),
+        );
+        assert!(!custom_res.is_error, "{}", custom_res.first_text());
+        let cv: Value = serde_json::from_str(&custom_res.first_text()).unwrap();
+        assert_eq!(cv["settings"]["lutPreset"], "custom");
+        assert_eq!(
+            cv["settings"]["lutCustomPath"],
+            cube_path.to_string_lossy().to_string()
+        );
+
+        // Malformed custom .cube file is refused cleanly
+        let bad_cube = dir.join("broken.cube");
+        std::fs::write(&bad_cube, "LUT_3D_SIZE 4\n0 0 0\n").unwrap();
+        assert!(call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({
+                "projectId": pid,
+                "lutCustomPath": bad_cube.to_string_lossy().to_string()
+            }),
+        )
+        .is_error);
+
+        // Resetting to "none" clears active LUT and reports lutIntensity inactive
+        let reset_res = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({ "projectId": pid, "lutPreset": "none", "lutIntensity": 0.5 }),
+        );
+        assert!(!reset_res.is_error, "{}", reset_res.first_text());
+        let rv: Value = serde_json::from_str(&reset_res.first_text()).unwrap();
+        assert_eq!(rv["settings"]["lutPreset"], "none");
+        assert!(rv["inactive"]["lutIntensity"].is_string());
+
+        // Factory preset resets color LUT cleanly
+        let _ = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({ "projectId": pid, "lutPreset": "clean-bw", "lutIntensity": 1.0 }),
+        );
+        let ap_res = call_tool(
+            &ctx,
+            "applyStylePreset",
+            &json!({ "projectId": pid, "presetId": FACTORY_STYLE_PRESET_ID }),
+        );
+        assert!(!ap_res.is_error, "{}", ap_res.first_text());
+        let after_doc = ctx.store.get_project(&pid).unwrap();
+        assert_eq!(read_effective_editor_settings(&after_doc).lut_preset, "none");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

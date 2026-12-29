@@ -1338,14 +1338,59 @@
           ]
         },
         {
+          "id": "fx.color_lut",
+          "group": "Effects",
+          "label": "Color grade (LUT): 8 built-in presets, Import .cube…, Intensity slider (0–100%), Reset",
+          "i18nKey": "settings.effects.colorGrade",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "options": [
+            "None",
+            "Crisp Studio",
+            "Cinematic Warm",
+            "Teal & Orange",
+            "Moody Film",
+            "Film 2383",
+            "Classic Chrome",
+            "Clean B&W",
+            "Custom .cube"
+          ],
+          "notes": "Issue #1869 GPU-accelerated 3D LUT color grading on footage layers with 100% Preview==Export parity"
+        },
+        {
           "id": "lay.presets_and_transform",
           "group": "Camera / Layout",
-          "label": "5 layout presets, Mirror, Shrink on zoom, Shadow, Shape (Square/Original) + Roundness, 9-grid, Size",
+          "label": "8 layout tiles (4 positioned PiP corners + Side by side, Top / bottom, Camera only, Screen only), Mirror, Shrink on zoom, Shadow, Shape (Square/Original) + Roundness, 9-grid, Size",
           "kind": "slider",
           "scope": "all",
           "visibility": [
             "when_edit_mode"
           ]
+        },
+        {
+          "id": "lay.pip_positioned_presets",
+          "group": "Camera / Layout",
+          "label": "Positioned PiP layout tiles (Bottom-right, Bottom-left, Top-left, Top-right) on equal footing with DualFrame, VerticalStack, CameraOnly & NoWebcam in Layout Inspector, Timeline Change Layout popover & Selected Layout segment pane",
+          "i18nKey": "settings.layout.preset",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "options": [
+            "PiP Bottom-Right",
+            "PiP Bottom-Left",
+            "PiP Top-Left",
+            "PiP Top-Right",
+            "Side by side",
+            "Top / bottom",
+            "Camera only",
+            "Screen only"
+          ],
+          "notes": "Issue #1627 — PiP is chosen together with its corner position as a first-class layout tile"
         },
         {
           "id": "lay.onnx_bg_mode",
@@ -1412,6 +1457,37 @@
             "when_edit_mode"
           ],
           "notes": "Pure-Rust WebRTC AEC3 on separated 48 kHz stems; shows subtle hint when clip has no system-audio reference"
+        },
+        {
+          "id": "aud.mix_to_mono",
+          "group": "Audio",
+          "label": "Mix stereo to mono (downmix L+R to balanced mono before Voice Enhance & limiter)",
+          "i18nKey": "settings.audio.mixToMono",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "notes": "Issue #1868: fixes single-channel R-only or L-only XLR/interface microphone captures identically in live preview and export"
+        },
+        {
+          "id": "aud.loudness_preset",
+          "group": "Audio",
+          "label": "Loudness normalization preset (Off / Broadcast -23 / Podcast -16 / YouTube -14 / Loud -12 LUFS)",
+          "i18nKey": "settings.audio.loudnessPreset",
+          "kind": "dropdown",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "options": [
+            "Off",
+            "Broadcast (−23 LUFS)",
+            "Podcast (−16 LUFS)",
+            "YouTube (−14 LUFS)",
+            "Loud (−12 LUFS)"
+          ],
+          "notes": "Issue #1853 / PR #1860: defaults to Podcast (-16 LUFS) for 100% backward compatibility; applies identically across preview, waveforms, Style Presets, and export"
         },
         {
           "id": "cur.controls",

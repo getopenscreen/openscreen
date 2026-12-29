@@ -136,7 +136,22 @@
 		"shadowNone": "None",
 		"shadowLight": "Light",
 		"shadowMedium": "Medium",
-		"shadowStrong": "Strong"
+		"shadowStrong": "Strong",
+		"colorGrade": "Color grade (LUT)",
+		"lutPreset": "Look",
+		"lutNone": "None",
+		"lutCrispStudio": "Crisp Studio",
+		"lutCinematicWarm": "Cinematic Warm",
+		"lutTealOrange": "Teal & Orange",
+		"lutMoodyFilm": "Moody Film",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "Clean B&W",
+		"lutCustom": "Custom LUT",
+		"lutImportCube": "Import .cube…",
+		"lutIntensity": "Intensity",
+		"lutReset": "Reset",
+		"lutInvalidFile": "Invalid .cube LUT file"
 	},
 	"stylePresets": {
 		"button": "Presets",
@@ -421,7 +436,16 @@
 		"echoCancellation": "Speaker echo cancellation",
 		"echoCancellationHint": "Remove speaker bleed from your microphone without ducking system audio",
 		"echoCancellationNoRef": "No system audio reference in this recording",
-		"echoCancellationProcessing": "Removing speaker echo…"
+		"echoCancellationProcessing": "Removing speaker echo…",
+		"mixToMono": "Mix stereo to mono",
+		"mixToMonoHint": "Combines left and right channels equally — fixes single-channel XLR or audio interface microphones",
+		"loudnessPreset": "Loudness normalization",
+		"loudnessPresetHint": "Target integrated loudness for voice playback and export",
+		"loudnessOff": "Off",
+		"loudnessBroadcast": "Broadcast (−23 LUFS)",
+		"loudnessPodcast": "Podcast (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "Loud (−12 LUFS)"
 	},
 	"language": {
 		"title": "Language"

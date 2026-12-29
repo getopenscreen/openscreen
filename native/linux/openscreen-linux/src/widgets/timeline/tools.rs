@@ -20,7 +20,7 @@ use openscreen_core::{
     document::{
         AssetKind, AudioTrackKind, AxcutAsset, AxcutDocument, AxcutRange, LayoutPreset,
     },
-    layout_regions::add_layout_change,
+    layout_regions::{add_layout_change, add_layout_change_with_anchor, LayoutTile, LAYOUT_TILES},
     store::next_unique_id,
     timeline::pills::sync_speed_cache,
 };
@@ -125,24 +125,34 @@ pub fn tool_callback_with_context(
             title.set_xalign(0.0);
             card.append(&title);
 
-            let presets = [
-                (LayoutPreset::PictureInPicture, cat.t_or("timeline.layouts.picture-in-picture", "Picture in picture")),
-                (LayoutPreset::DualFrame, cat.t_or("timeline.layouts.dual-frame", "Dual frame")),
-                (LayoutPreset::VerticalStack, cat.t_or("timeline.layouts.vertical-stack", "Vertical stack")),
-                (LayoutPreset::CameraOnly, cat.t_or("timeline.layouts.camera-only", "Camera only")),
-                (LayoutPreset::NoWebcam, cat.t_or("timeline.layouts.no-webcam", "No webcam")),
-            ];
-            for (preset, label) in presets {
+            let grid = gtk4::Grid::new();
+            grid.set_column_homogeneous(true);
+            grid.set_row_homogeneous(true);
+            grid.set_column_spacing(6);
+            grid.set_row_spacing(6);
+            for (idx, tile) in LAYOUT_TILES.iter().enumerate() {
+                let label = match tile {
+                    LayoutTile::PipBottomRight => cat.t_or("timeline.layouts.pip-bottom-right", "PiP · Bottom right"),
+                    LayoutTile::PipBottomLeft => cat.t_or("timeline.layouts.pip-bottom-left", "PiP · Bottom left"),
+                    LayoutTile::PipTopLeft => cat.t_or("timeline.layouts.pip-top-left", "PiP · Top left"),
+                    LayoutTile::PipTopRight => cat.t_or("timeline.layouts.pip-top-right", "PiP · Top right"),
+                    LayoutTile::DualFrame => cat.t_or("timeline.layouts.dual-frame", "Side by side"),
+                    LayoutTile::VerticalStack => cat.t_or("timeline.layouts.vertical-stack", "Top / bottom"),
+                    LayoutTile::CameraOnly => cat.t_or("timeline.layouts.camera-only", "Camera only"),
+                    LayoutTile::NoWebcam => cat.t_or("timeline.layouts.no-webcam", "Screen only"),
+                };
                 let b = gtk4::Button::with_label(&label);
                 b.add_css_class("openscreen-seg-btn");
                 let edit_c = Rc::clone(&edit);
                 let dlg = dialog.clone();
+                let chosen = *tile;
                 b.connect_clicked(move |_| {
                     dlg.close();
-                    edit_c(TimelineEdit::Layout(sec, preset));
+                    edit_c(TimelineEdit::LayoutTile(sec, chosen));
                 });
-                card.append(&b);
+                grid.attach(&b, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
             }
+            card.append(&grid);
 
             let cancel = gtk4::Button::with_label(&cat.t_or("settings.cancel", "Cancel"));
             cancel.add_css_class("flat");
@@ -402,6 +412,20 @@ pub(super) fn change_layout(
     let next = add_layout_change(doc, sec, preset);
     ensure!(
         next.layout_regions != doc.layout_regions,
+        "This layout is already active here."
+    );
+    Ok(next)
+}
+
+pub(super) fn change_layout_tile(
+    doc: &AxcutDocument,
+    sec: f64,
+    tile: LayoutTile,
+) -> Result<AxcutDocument> {
+    end_at(doc, sec, 0.)?;
+    let next = add_layout_change_with_anchor(doc, sec, tile.preset(), tile.pip_anchor());
+    ensure!(
+        next != *doc,
         "This layout is already active here."
     );
     Ok(next)

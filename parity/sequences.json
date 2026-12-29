@@ -2130,6 +2130,259 @@
 				"requirePreviewExportParity": true,
 				"forbidOsNativeAecDucking": true
 			}
+		},
+		{
+			"id": "AUD-MONO-LUFS-01",
+			"group": "Capture & Audio",
+			"surface": "AUD-MONO-LUFS-01 · Mix Stereo→Mono, Selectable LUFS Loudness Presets, Voice Enhance 30ms Export Alignment & ACP Cancel Pending Permissions",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-acp/src/client.rs",
+				"crates/openscreen-acp/tests/mock_acp_integration.rs",
+				"crates/openscreen-core/src/audio_dsp.rs",
+				"crates/openscreen-core/src/document.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/ffi_abi.rs",
+				"crates/openscreen-core/include/openscreen_core.h",
+				"crates/compositor/src/scene.rs",
+				"crates/compositor/src/audio.rs",
+				"crates/compositor/src/audio_jobs.rs",
+				"crates/compositor/src/pipeline_windows.rs",
+				"crates/compositor/src/pipeline_macos.rs",
+				"crates/compositor/src/pipeline_linux.rs",
+				"crates/openscreen-app/src/clip_wave.rs",
+				"crates/openscreen-app/src/live_mix.rs",
+				"crates/openscreen-app/src/presets_store.rs",
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/openscreen-mcp/src/tools/editing.rs",
+				"crates/openscreen-mcp/src/tools/document_view.rs",
+				"crates/openscreen-win/src/audio_wasapi.rs",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/src/ui_model.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Audio/LiveAudioEngine.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppDocumentController.swift",
+				"native/linux/openscreen-linux/src/audio.rs",
+				"native/linux/openscreen-linux/src/widgets/inspector.rs"
+			],
+			"platforms": [
+				"macos",
+				"windows",
+				"linux"
+			],
+			"preconditions": {
+				"launchMode": "editor",
+				"fixture": "stereo-right-only-mic-clip"
+			},
+			"actions": [
+				{
+					"id": "aud-mix-to-mono-live-and-export",
+					"type": "click",
+					"description": "Open Audio Inspector on a 2-channel recording with speech only on the right channel (L=0, R=voice), toggle aud.mix_to_mono ON alongside AI voice enhancement, audition live playback, and export MP4",
+					"expect": "Both live preview (WASAPI / CoreAudio / PipeWire) and exported MP4 downmix to balanced mono (m = 0.5*(L+R) -> L == R) before DeepFilterNet3 and limiter with zero unilateral silence"
+				},
+				{
+					"id": "aud-loudness-presets-parity",
+					"type": "click",
+					"description": "Switch aud.loudness_preset across Off, Broadcast (−23 LUFS), Podcast (−16 LUFS default), YouTube (−14 LUFS), and Loud (−12 LUFS), verify timeline waveform scaling, save/reapply a Style Preset, invoke MCP setEditorSettings, and export MP4 per target",
+					"expect": "Default preserves -16 LUFS identically; Off applies 0 dB loudness gain; -23/-16/-14/-12 LUFS shift live preview, clip waveforms, and exported integrated LUFS monotonically within ±0.5 LU"
+				},
+				{
+					"id": "aud-voice-enhance-30ms-alignment",
+					"type": "export",
+					"description": "Export a clip containing quiet speech and a partial final 10ms hop with AI voice enhancement ON",
+					"expect": "process_export_48k flushes the 1440-sample (30 ms) lookahead delay and final hop without shifting timeline sync or clipping low-SNR speech (-15/35/35 thresholds)"
+				},
+				{
+					"id": "acp-cancel-pending-permission",
+					"type": "click",
+					"description": "Start an ACP AI Chat turn that pauses on a permission card, click Stop (session/cancel), then send a follow-up prompt on the same session",
+					"expect": "Client immediately replies outcome=cancelled to pending and late in-flight permission requests so the agent ends the cancelled turn cleanly and the next turn prompts for permission normally"
+				}
+			],
+			"rubric": [
+				"audio-mix-to-mono-balanced",
+				"audio-lufs-preset-parity",
+				"voice-enhance-30ms-sync",
+				"acp-cancel-permission-cleanup"
+			],
+			"assertions": {
+				"requireAudioTrack": true,
+				"requireBalancedMonoLrDiffMax": 0.001,
+				"requireLufsMonotonicPresets": [
+					-23,
+					-16,
+					-14,
+					-12
+				],
+				"requireZeroLufsOffsetForOff": true,
+				"requireVoiceEnhanceZeroDelayShift": true,
+				"requireAcpCancelPermissionReply": true
+			}
+		},
+		{
+			"id": "LAY-PIP-POS-01",
+			"group": "Timeline & Preview",
+			"surface": "Positioned PiP First-Class Layout Tiles & Smooth Corner/Mode Transitions (#1627)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/document.rs",
+				"crates/openscreen-core/src/layout_regions.rs",
+				"crates/openscreen-core/src/commands.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-core/src/ffi_abi.rs",
+				"crates/compositor/src/scene.rs",
+				"crates/compositor/src/frame_geometry.rs",
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/openscreen-mcp/src/tools/editing.rs",
+				"crates/openscreen-mcp/src/tools/timeline.rs",
+				"crates/openscreen-mcp/src/tools/document_view.rs",
+				"crates/openscreen-win/src/ui_model.rs",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/src/win_gpu.rs",
+				"crates/openscreen-win/src/gpu_timeline.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AxcutDocumentModels.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppDocumentController.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/TimelineChatParityHelpers.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Preview/MetalPreviewContainerView.swift",
+				"native/linux/openscreen-linux/src/ui_state.rs",
+				"native/linux/openscreen-linux/src/gpu_surface.rs",
+				"native/linux/openscreen-linux/src/widgets/inspector.rs",
+				"native/linux/openscreen-linux/src/widgets/timeline.rs",
+				"native/linux/openscreen-linux/src/widgets/timeline/edit.rs",
+				"native/linux/openscreen-linux/src/widgets/timeline/tools.rs"
+			],
+			"platforms": [
+				"macos",
+				"windows",
+				"linux"
+			],
+			"preconditions": {
+				"editMode": true,
+				"hasWebcamTrack": true
+			},
+			"actions": [
+				{
+					"id": "lay-pip-select-bl-default",
+					"type": "click",
+					"description": "Open Layout Inspector and select the PiP · Bottom left first-class layout tile from the 8-tile grid",
+					"expect": "lay.pip_positioned_presets exposes all 8 first-class tiles (PiP Bottom-Right, PiP Bottom-Left, PiP Top-Left, PiP Top-Right, Side by side, Top / bottom, Camera only, Screen only); webcam PiP renders cleanly in the bottom-left corner"
+				},
+				{
+					"id": "lay-pip-add-tr-segment",
+					"type": "click",
+					"description": "Seek to mid-clip (t = 4s), open Timeline Change Layout popover (C), and choose PiP · Top right",
+					"expect": "LayoutLane appears with two distinct non-coalesced PiP pills (PiP · Bottom left [0..4s] and PiP · Top right [4..end]) without splitting the underlying clip"
+				},
+				{
+					"id": "lay-pip-smooth-corner-glide",
+					"type": "drag",
+					"description": "Scrub and play across the t = 4.0s..4.2s boundary between PiP · Bottom left and PiP · Top right",
+					"expect": "Camera bubble glides smoothly across the canvas (midpoint halfway at t = 4.1s) while screen footage stays continuous with zero flicker or jump"
+				},
+				{
+					"id": "lay-pip-add-dual-frame-segment",
+					"type": "click",
+					"description": "Seek to t = 8s, open Change Layout popover, and choose Side by side (DualFrame), then verify Undo/Redo",
+					"expect": "Third segment (Side by side) smoothly morphs from Top-Right PiP into Side-by-Side; Undo/Redo restores and re-applies each positioned PiP and Side-by-Side change cleanly"
+				},
+				{
+					"id": "lay-pip-export-preview-parity",
+					"type": "export",
+					"description": "Export MP4 covering PiP Bottom-Left -> smooth PiP Top-Right -> smooth Side-by-Side and inspect frames against Editor preview",
+					"expect": "Exported MP4 matches Editor preview frame-for-frame across all positioned PiP corners and transitions with zero aspect-ratio distortion or stale webcam frames"
+				}
+			],
+			"rubric": [
+				"preview-export-layout-parity",
+				"smooth-scrub-no-freeze",
+				"export-ffprobe-parity"
+			],
+			"assertions": {
+				"minDurationSec": 3,
+				"requireVideoTrack": true,
+				"requirePreviewExportParity": true
+			}
+		},
+		{
+			"id": "FX-LUT-01",
+			"group": "Effects & Color Grading",
+			"surface": "FX-LUT-01 · Color Grading LUTs Picker (Built-in Looks, Intensity Slider, Custom .cube Import & Preview == Export Parity)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/lut.rs",
+				"crates/openscreen-core/src/document.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-core/src/ffi_abi.rs",
+				"crates/openscreen-app/src/presets_store.rs",
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/openscreen-mcp/src/tools/editing.rs",
+				"crates/openscreen-mcp/src/tools/document_view.rs",
+				"crates/compositor/src/scene.rs",
+				"crates/compositor/src/shaders.hlsl",
+				"crates/compositor/src/shaders.metal",
+				"crates/compositor/src/vk_shaders/layer.wgsl",
+				"crates/compositor/src/compositor_windows.rs",
+				"crates/compositor/src/compositor_macos.rs",
+				"crates/compositor/src/compositor_linux.rs",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/src/ui_model.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppDocumentController.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AxcutDocumentModels.swift",
+				"native/linux/openscreen-linux/src/widgets/inspector.rs",
+				"native/linux/openscreen-linux/src/ui_state.rs"
+			],
+			"platforms": [
+				"macos",
+				"windows",
+				"linux"
+			],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "fx-lut-select-builtins",
+					"type": "click",
+					"description": "Open Effects inspector tab, open Color grade (LUT) picker (fx.color_lut), and cycle through Clean B&W, Teal & Orange, and Cinematic Warm presets",
+					"expect": "Live GPU preview updates immediately on screen and webcam footage (Clean B&W desaturates footage to monochrome while keeping wallpaper background, frame chrome, captions, and cursor uncorrupted; Cinematic Warm warms highlights)"
+				},
+				{
+					"id": "fx-lut-intensity-slider",
+					"type": "drag",
+					"description": "Drag the LUT Intensity slider from 100% down to 50% and 0%, then restore to 100%",
+					"expect": "Preview blends smoothly with original footage; 0% matches None pixel-for-pixel with zero flicker or texture upload hitch"
+				},
+				{
+					"id": "fx-lut-import-custom-cube",
+					"type": "click",
+					"description": "Click Import .cube…, select a valid Adobe .cube 3D LUT file (and verify a malformed .cube shows an error without crashing), then confirm filename appears in the LUT picker",
+					"expect": "Custom .cube LUT applies immediately to preview footage and persists across project save/reopen; Reset cleanly restores None"
+				},
+				{
+					"id": "fx-lut-export-mp4-parity",
+					"type": "export",
+					"description": "Apply a built-in LUT (e.g. Clean B&W or Teal & Orange at 85% intensity), export MP4 via hardware encoder, and compare exported frame against live Editor preview",
+					"expect": "Exported MP4 footage matches live GPU preview pixel-for-pixel across D3D11, Metal, and Vulkan with zero wallpaper/cursor/caption corruption"
+				}
+			],
+			"rubric": [
+				"os-chrome",
+				"export-ffprobe-parity"
+			],
+			"assertions": {
+				"minDurationSec": 3,
+				"requirePreviewExportParity": true
+			}
 		}
 	]
 }

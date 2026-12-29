@@ -79,6 +79,14 @@ struct Layer
 // de la section « Curseur modélisé » (`cursor_model_cb`). Mode 17 (appareil modelé) : en tête de
 // « Appareils modelés » (`device_frame_cb`), et résumé au-dessus de `device_frame` dans le HLSL.
 
+// Paramètres du LUT 3D de colorimétrie (`buffer(1)` sur `ps_main`, 16 octets).
+struct LutParams
+{
+    float size;
+    float intensity;
+    float2 _pad;
+};
+
 // `layer` est passé en `constant Layer& [[buffer(0)]]` à chaque entry point qui le lit
 // (cf. la note « DIFFÉRENCE STRUCTURELLE » en tête de fichier). Côté Rust, il est lié par
 // `set_vertex_bytes(0, …)` ET `set_fragment_bytes(0, …)` : `vs_main` le lit autant que
@@ -129,8 +137,34 @@ constant float DOF_MAX_LOD = 1.5;
 // Slots de texture, tenus par les paramètres des entry points :
 //   ps_main      : 0 = texY (Y, R8), 1 = texUV (CbCr, RG8), 2 = texImg (RGBA), 3 = texMask (RGBA16F),
 //                  4 = texSdf (champ du sprite de curseur, R16F, mode 15),
-//                  5 = texDof (pyramide de profondeur de champ, RGBA, modes 8 et 18)
+//                  5 = texDof (pyramide de profondeur de champ, RGBA, modes 8 et 18),
+//                  6 = texLut (LUT 3D empaquetée en bande 2D RGBA8, modes 0, 8 et 18)
 //   ps_fs_*      : 0 = rgbTex (RGBA)
+
+inline float3 apply_color_lut(float3 rgb,
+                              constant LutParams &lut,
+                              texture2d<float, access::sample> texLut)
+{
+    if (lut.intensity <= 0.0001 || lut.size < 1.5)
+    {
+        return rgb;
+    }
+    float3 c = clamp(rgb, 0.0, 1.0);
+    float scale = lut.size - 1.0;
+    float b_coord = c.b * scale;
+    float b0 = floor(b_coord);
+    float b1 = min(b0 + 1.0, scale);
+    float fb = b_coord - b0;
+    float inv_w = 1.0 / (lut.size * lut.size);
+    float inv_h = 1.0 / lut.size;
+    float u0 = (b0 * lut.size + c.r * scale + 0.5) * inv_w;
+    float u1 = (b1 * lut.size + c.r * scale + 0.5) * inv_w;
+    float v  = (c.g * scale + 0.5) * inv_h;
+    float3 s0 = texLut.sample(samp, float2(u0, v), level(0.0)).rgb;
+    float3 s1 = texLut.sample(samp, float2(u1, v), level(0.0)).rgb;
+    float3 graded = mix(s0, s1, fb);
+    return mix(rgb, graded, clamp(lut.intensity, 0.0, 1.0));
+}
 
 // =================================================================================
 // Helpers : conversions couleur, primitives SDF.
@@ -3744,7 +3778,10 @@ fragment float4 ps_main(VSOut i [[stage_in]],
                         texture2d<float, access::sample> texSdf [[texture(4)]],
                         // Pyramide de profondeur de champ (`tilted_sample`), lue par le mode 8 et
                         // par le repli du mode 18, qui garde texture(2) pour son rendu isolé.
-                        texture2d<float, access::sample> texDof [[texture(5)]])
+                        texture2d<float, access::sample> texDof [[texture(5)]],
+                        // LUT 3D empaquetée en bande 2D RGBA8 (`width = N*N`, `height = N`).
+                        constant LutParams &lut [[buffer(1)]],
+                        texture2d<float, access::sample> texLut [[texture(6)]])
 {
     // mode 20 : recopie d'un rendu 3D déjà prémultiplié en cache hors écran (curseur 3D ou
     // appareil), modulée par color.a et bornée par le rect de clip dans `dst_prev`.
@@ -3815,8 +3852,11 @@ fragment float4 ps_main(VSOut i [[stage_in]],
                                    layer.radius_px) < -2.0)
             {
                 float z = (f.x - 0.5) * layer.trail_mb.x + (f.y - 0.5) * layer.trail_mb.y;
-                float3 rgb = tilted_sample(mix(layer.src.xy, layer.src.zw, f),
-                                           layer.trail_mb.w * abs(z - layer.trail_mb.z), texY, texUV, texDof);
+                float3 rgb = apply_color_lut(
+                    tilted_sample(mix(layer.src.xy, layer.src.zw, f),
+                                  layer.trail_mb.w * abs(z - layer.trail_mb.z), texY, texUV, texDof),
+                    lut,
+                    texLut);
                 rgb = clamp(rgb * (1.0 + layer.color.x * (f.x - 0.5) + layer.color.y * (f.y - 0.5)), 0.0, 1.0);
                 acc += float4(rgb, 1.0);
                 n += 1.0;
@@ -4041,6 +4081,7 @@ fragment float4 ps_main(VSOut i [[stage_in]],
                 rgb = acc / float(taps);
             }
         }
+        rgb = apply_color_lut(rgb, lut, texLut);
         if (layer.dst_prev.w > 0.5)
         {
             // La lampe de la caméra réelle : le côté proche un peu plus clair.
@@ -4341,6 +4382,7 @@ fragment float4 ps_main(VSOut i [[stage_in]],
                     float2 texel_uv = abs(layer.src.zw - layer.src.xy) / max(layer.quad_px, float2(1.0));
                     rgb = decontaminate_webcam_edge(uv_now, valid_uv, texel_uv, rgb, person, texY, texUV, texMask);
                 }
+                rgb = apply_color_lut(rgb, lut, texLut);
                 rgb = mix(layer.color.rgb, rgb, person);
             }
             else if (effect > 1.5)
@@ -4349,6 +4391,7 @@ fragment float4 ps_main(VSOut i [[stage_in]],
                 {
                     rgb = mix(blur_webcam_bg(uv_now, valid_uv, layer.fx.w, layer.quad_px, i.local, use_chroma, layer.color.rgb, layer.trail_a, texY, texUV, texMask), rgb, person);
                 }
+                rgb = apply_color_lut(rgb, lut, texLut);
             }
             else
             {
@@ -4357,8 +4400,13 @@ fragment float4 ps_main(VSOut i [[stage_in]],
                     float2 texel_uv = abs(layer.src.zw - layer.src.xy) / max(layer.quad_px, float2(1.0));
                     rgb = decontaminate_webcam_edge(uv_now, valid_uv, texel_uv, rgb, person, texY, texUV, texMask);
                 }
+                rgb = apply_color_lut(rgb, lut, texLut);
                 alpha_mask = person;
             }
+        }
+        else
+        {
+            rgb = apply_color_lut(rgb, lut, texLut);
         }
     }
     else

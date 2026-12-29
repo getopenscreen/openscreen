@@ -477,6 +477,11 @@ struct EffectsControls {
     pad_scale: gtk4::Scale,
     rad_scale: gtk4::Scale,
     mb_scale: gtk4::Scale,
+    lut_dropdown: gtk4::DropDown,
+    lut_custom_path_cache: RefCell<Option<String>>,
+    lut_reset_btn: gtk4::Button,
+    lut_intensity_row: gtk4::Box,
+    lut_intensity_scale: gtk4::Scale,
 }
 
 struct LayoutControls {
@@ -528,6 +533,8 @@ struct AudioControls {
     voice_enhance_sw: gtk4::Switch,
     echo_cancellation_sw: gtk4::Switch,
     echo_cancellation_hint: gtk4::Label,
+    mix_to_mono_sw: gtk4::Switch,
+    loudness_preset_dd: gtk4::DropDown,
 }
 
 struct CursorControls {
@@ -607,6 +614,8 @@ pub struct FloatingInspectorWidget {
     pub cursor_theme_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     pub voice_enhance_sw: gtk4::Switch,
     pub echo_cancellation_sw: gtk4::Switch,
+    pub mix_to_mono_sw: gtk4::Switch,
+    pub loudness_preset_dd: gtk4::DropDown,
     pub webcam_crop_reset_btn: gtk4::Button,
     pub webcam_bg_mode_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     pub webcam_keying_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
@@ -1002,6 +1011,8 @@ impl FloatingInspectorWidget {
         let cursor_theme_buttons = cursor_controls.theme_buttons.clone();
         let voice_enhance_sw = audio_controls.voice_enhance_sw.clone();
         let echo_cancellation_sw = audio_controls.echo_cancellation_sw.clone();
+        let mix_to_mono_sw = audio_controls.mix_to_mono_sw.clone();
+        let loudness_preset_dd = audio_controls.loudness_preset_dd.clone();
         let webcam_crop_reset_btn = layout_controls.crop_reset_btn.clone();
         let webcam_bg_mode_buttons = layout_controls.bg_mode_buttons.clone();
         let webcam_keying_buttons = layout_controls.bg_keying_buttons.clone();
@@ -1033,6 +1044,8 @@ impl FloatingInspectorWidget {
             cursor_theme_buttons,
             voice_enhance_sw,
             echo_cancellation_sw,
+            mix_to_mono_sw,
+            loudness_preset_dd,
             webcam_crop_reset_btn,
             webcam_bg_mode_buttons,
             webcam_keying_buttons,
@@ -1063,10 +1076,10 @@ impl FloatingInspectorWidget {
         self.locale_reg.apply(catalog);
         self.transcript_pane.apply_locale();
         let doc = self.session.doc.borrow().clone();
-        let preset = read_camera_preset(&doc);
+        let active_key = read_camera_tile_key(&doc);
         self.layout_controls
             .preset_name_lbl
-            .set_text(&camera_preset_label(catalog, &preset));
+            .set_text(&camera_preset_label(catalog, &active_key));
         *self.layout_controls.no_webcam_text.borrow_mut() =
             catalog.t_or("settings.layout.noWebcam", "No webcam");
         *self.layout_controls.loading_webcam_text.borrow_mut() = catalog.t_or(
@@ -1532,19 +1545,77 @@ impl FloatingInspectorWidget {
         if (self.effects_controls.mb_scale.value() - mb).abs() > 0.25 {
             self.effects_controls.mb_scale.set_value(mb);
         }
+
+        let active_lut =
+            openscreen_core::lut::read_color_lut_settings(le, doc.color_lut.as_ref());
+        let custom_path = active_lut
+            .as_ref()
+            .and_then(|c| c.resolved_custom_path().map(ToOwned::to_owned));
+        let preset_id = active_lut
+            .as_ref()
+            .map(openscreen_core::lut::ColorLutSettings::canonical_preset_id)
+            .unwrap_or_else(|| openscreen_core::lut::LUT_PRESET_NONE.to_owned());
+        let intensity_pct = active_lut
+            .as_ref()
+            .map(|c| f64::from(c.effective_intensity()) * 100.0)
+            .unwrap_or(100.0);
+        let is_active = active_lut.is_some();
+
+        let prev_custom = self.effects_controls.lut_custom_path_cache.borrow().clone();
+        if prev_custom != custom_path {
+            let cat = self.locale.borrow();
+            let mut labels: Vec<String> = openscreen_core::lut::BUILTIN_LUT_PRESETS
+                .iter()
+                .map(|s| cat.t_or(s.i18n_key, s.label))
+                .collect();
+            if let Some(cp) = custom_path.as_deref() {
+                let fname = std::path::Path::new(cp)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(cp);
+                labels.push(fname.to_owned());
+            }
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let model = gtk4::StringList::new(&refs);
+            self.effects_controls.lut_dropdown.set_model(Some(&model));
+            *self.effects_controls.lut_custom_path_cache.borrow_mut() = custom_path.clone();
+        }
+        let target_idx: u32 = if custom_path.is_some()
+            && preset_id == openscreen_core::lut::LUT_PRESET_CUSTOM
+        {
+            openscreen_core::lut::BUILTIN_LUT_PRESETS.len() as u32
+        } else {
+            openscreen_core::lut::BUILTIN_LUT_PRESETS
+                .iter()
+                .position(|s| s.id == preset_id)
+                .unwrap_or(0) as u32
+        };
+        if self.effects_controls.lut_dropdown.selected() != target_idx {
+            self.effects_controls.lut_dropdown.set_selected(target_idx);
+        }
+        self.effects_controls.lut_reset_btn.set_visible(is_active);
+        self.effects_controls.lut_intensity_row.set_visible(is_active);
+        if (self.effects_controls.lut_intensity_scale.value() - intensity_pct).abs() > 0.25 {
+            self.effects_controls
+                .lut_intensity_scale
+                .set_value(intensity_pct);
+        }
     }
 
     fn sync_layout_controls(&self, doc: &AxcutDocument) {
         let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
         let preset = read_camera_preset(doc);
+        let tile_key = read_camera_tile_key(doc);
         let cat = self.locale.borrow();
         self.layout_controls
             .preset_name_lbl
-            .set_text(&camera_preset_label(&cat, &preset));
+            .set_text(&camera_preset_label(&cat, &tile_key));
         drop(cat);
         for &(val, ref btn) in &self.layout_controls.preset_buttons {
-            if val == preset && !btn.is_active() {
-                btn.set_active(true);
+            let should_be_active = val == tile_key;
+            if btn.is_active() != should_be_active {
+                btn.set_active(should_be_active);
             }
             if let Some(child) = btn.child() {
                 child.queue_draw();
@@ -1753,6 +1824,19 @@ impl FloatingInspectorWidget {
         }
         let has_ref = openscreen_core::take_sounds::doc_has_aec_reference(doc);
         self.audio_controls.echo_cancellation_hint.set_visible(!has_ref);
+        let mix_mono = doc.mix_to_mono();
+        if self.audio_controls.mix_to_mono_sw.is_active() != mix_mono {
+            self.audio_controls.mix_to_mono_sw.set_active(mix_mono);
+        }
+        let target_idx = openscreen_core::document::LoudnessPreset::ALL
+            .iter()
+            .position(|&p| p == doc.loudness_preset())
+            .unwrap_or(2) as u32;
+        if self.audio_controls.loudness_preset_dd.selected() != target_idx {
+            self.audio_controls
+                .loudness_preset_dd
+                .set_selected(target_idx);
+        }
     }
 
     pub fn cursor_size_scale(&self) -> &gtk4::Scale {
@@ -4069,65 +4153,89 @@ impl FloatingInspectorWidget {
     }
 
     fn populate_layout_region_controls(&self, cat: &LocaleCatalog, region_id: &str) {
-        let cur_preset = self
-            .session
-            .doc
-            .borrow()
-            .layout_regions
-            .as_ref()
-            .and_then(|v| v.iter().find(|r| r.id == region_id))
-            .map(|r| r.preset)
-            .unwrap_or(LayoutPreset::PictureInPicture);
+        use openscreen_core::layout_regions::{
+            effective_pip_anchor, layout_runs, set_layout_segment, LayoutTile, LAYOUT_TILES,
+        };
+        let doc_snap = self.session.doc.borrow().clone();
+        let runs = layout_runs(&doc_snap);
+        let seg_idx = runs
+            .iter()
+            .position(|r| r.ids.iter().any(|x| x == region_id))
+            .unwrap_or(0);
+        let cur_tile = runs.get(seg_idx).and_then(|r| {
+            LayoutTile::from_preset_and_anchor(
+                r.member.preset,
+                effective_pip_anchor(&doc_snap, &r.member),
+            )
+        });
 
-        let p_row = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        let grid = gtk4::Grid::new();
+        grid.set_column_homogeneous(true);
+        grid.set_row_homogeneous(true);
+        grid.set_column_spacing(4);
+        grid.set_row_spacing(4);
         let mut first: Option<gtk4::ToggleButton> = None;
-        for (preset, val) in [
-            (LayoutPreset::PictureInPicture, "picture-in-picture"),
-            (LayoutPreset::DualFrame, "dual-frame"),
-            (LayoutPreset::VerticalStack, "vertical-stack"),
-            (LayoutPreset::CameraOnly, "camera-only"),
-            (LayoutPreset::NoWebcam, "no-webcam"),
-        ] {
-            let b = gtk4::ToggleButton::with_label(&camera_preset_label(cat, val));
+        for (idx, tile) in LAYOUT_TILES.iter().enumerate() {
+            let val = tile.as_str();
+            let b = gtk4::ToggleButton::new();
             b.add_css_class("openscreen-seg-btn");
+            b.set_hexpand(true);
+            b.set_size_request(0, 32);
+            b.set_tooltip_text(Some(&camera_preset_label(cat, val)));
+            let pic = gtk4::DrawingArea::new();
+            pic.set_content_width(28);
+            pic.set_content_height(20);
+            pic.set_halign(gtk4::Align::Center);
+            pic.set_valign(gtk4::Align::Center);
+            let btn_w = b.downgrade();
+            pic.set_draw_func(move |_, cr, w, h| {
+                let active = btn_w.upgrade().is_some_and(|tb| tb.is_active());
+                draw_camera_preset_pictogram(cr, w as f64, h as f64, val, active);
+            });
+            b.set_child(Some(&pic));
             if let Some(f) = &first {
                 b.set_group(Some(f));
             } else {
                 first = Some(b.clone());
             }
-            if cur_preset == preset {
+            if cur_tile == Some(*tile) {
                 b.set_active(true);
             }
             let sess = self.session.clone();
             let rid = region_id.to_string();
+            let chosen = *tile;
+            let pic_ref = pic.clone();
             b.connect_toggled(move |btn| {
+                pic_ref.queue_draw();
                 if !btn.is_active() {
                     return;
                 }
                 sess.commit("Change layout region", |d| {
-                    *d = openscreen_core::layout_regions::set_layout_preset(d, &rid, preset);
+                    *d = set_layout_segment(d, &rid, chosen.preset(), chosen.pip_anchor());
                     true
                 });
             });
-            p_row.append(&b);
+            grid.attach(&b, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
         }
-        self.selection_body.append(&p_row);
+        self.selection_body.append(&grid);
 
-        let del_btn = gtk4::Button::with_label(
-            &cat.t_or("timeline.layouts.removeChange", "Remove layout change"),
-        );
-        del_btn.add_css_class("openscreen-danger-btn");
-        {
-            let sess = self.session.clone();
-            let rid = region_id.to_string();
-            let clear_cb = Rc::clone(&self.on_clear_selection);
-            del_btn.connect_clicked(move |_| {
-                if sess.remove_layout_change(&rid) {
-                    clear_cb();
-                }
-            });
+        if seg_idx > 0 {
+            let del_btn = gtk4::Button::with_label(
+                &cat.t_or("timeline.layouts.removeChange", "Remove layout change"),
+            );
+            del_btn.add_css_class("openscreen-danger-btn");
+            {
+                let sess = self.session.clone();
+                let rid = region_id.to_string();
+                let clear_cb = Rc::clone(&self.on_clear_selection);
+                del_btn.connect_clicked(move |_| {
+                    if sess.remove_layout_change(&rid) {
+                        clear_cb();
+                    }
+                });
+            }
+            self.selection_body.append(&del_btn);
         }
-        self.selection_body.append(&del_btn);
     }
 }
 
@@ -4855,6 +4963,23 @@ fn wire_subtitle_export_button(
     });
 }
 
+/// Canonical 5 layout modes exposed by `openscreen_core::document::LayoutPreset`
+/// (expanded into the 8 first-class tiles in `openscreen_core::layout_regions::LAYOUT_TILES`).
+const CANONICAL_LAYOUT_PRESETS: [(LayoutPreset, &str); 5] = [
+    (LayoutPreset::PictureInPicture, "picture-in-picture"),
+    (LayoutPreset::DualFrame, "dual-frame"),
+    (LayoutPreset::VerticalStack, "vertical-stack"),
+    (LayoutPreset::CameraOnly, "camera-only"),
+    (LayoutPreset::NoWebcam, "no-webcam"),
+];
+
+fn canonical_layout_preset_key(preset: LayoutPreset) -> &'static str {
+    CANONICAL_LAYOUT_PRESETS
+        .iter()
+        .find_map(|&(p, key)| (p == preset).then_some(key))
+        .unwrap_or("picture-in-picture")
+}
+
 fn read_camera_preset(doc: &AxcutDocument) -> String {
     let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
     if let Some(p) = le
@@ -4868,18 +4993,36 @@ fn read_camera_preset(doc: &AxcutDocument) -> String {
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     if show {
-        "picture-in-picture".to_string()
+        canonical_layout_preset_key(LayoutPreset::PictureInPicture).to_string()
     } else {
-        "no-webcam".to_string()
+        canonical_layout_preset_key(LayoutPreset::NoWebcam).to_string()
     }
+}
+
+fn read_camera_tile_key(doc: &AxcutDocument) -> String {
+    let preset_str = read_camera_preset(doc);
+    let preset = openscreen_core::layout_regions::parse_layout_preset(&preset_str)
+        .unwrap_or(LayoutPreset::PictureInPicture);
+    let anchor = if preset == LayoutPreset::PictureInPicture {
+        Some(openscreen_core::layout_regions::default_webcam_anchor(doc))
+    } else {
+        None
+    };
+    openscreen_core::layout_regions::LayoutTile::from_preset_and_anchor(preset, anchor)
+        .map(|t| t.as_str().to_string())
+        .unwrap_or(preset_str)
 }
 
 fn camera_preset_label(cat: &LocaleCatalog, preset: &str) -> String {
     match preset {
-        "dual-frame" => cat.t_or("settings.layout.dualFrame", "Dual frame"),
-        "vertical-stack" => cat.t_or("settings.layout.verticalStack", "Vertical stack"),
+        "pip-bottom-right" => cat.t_or("timeline.layouts.pip-bottom-right", "PiP · Bottom right"),
+        "pip-bottom-left" => cat.t_or("timeline.layouts.pip-bottom-left", "PiP · Bottom left"),
+        "pip-top-left" => cat.t_or("timeline.layouts.pip-top-left", "PiP · Top left"),
+        "pip-top-right" => cat.t_or("timeline.layouts.pip-top-right", "PiP · Top right"),
+        "dual-frame" => cat.t_or("timeline.layouts.dual-frame", "Side by side"),
+        "vertical-stack" => cat.t_or("timeline.layouts.vertical-stack", "Top / bottom"),
         "camera-only" => cat.t_or("timeline.layouts.camera-only", "Camera only"),
-        "no-webcam" => cat.t_or("settings.layout.noWebcam", "No webcam"),
+        "no-webcam" => cat.t_or("timeline.layouts.no-webcam", "Screen only"),
         _ => cat.t_or("settings.layout.pictureInPicture", "Picture in picture"),
     }
 }
@@ -6233,6 +6376,178 @@ fn build_effects_page(
     }
     page.append(&mb_row);
 
+    // Color Grade (LUT) section (`fx.color_lut`, issue #1869)
+    let lut_hdr = gtk4::Label::new(Some(
+        &cat.t_or("settings.effects.colorGrade", "Color grade (LUT)"),
+    ));
+    lut_hdr.add_css_class("heading");
+    lut_hdr.set_xalign(0.0);
+    reg.bind_label(&lut_hdr, "settings.effects.colorGrade", "Color grade (LUT)");
+    page.append(&lut_hdr);
+
+    let lut_names: Vec<String> = openscreen_core::lut::BUILTIN_LUT_PRESETS
+        .iter()
+        .map(|s| cat.t_or(s.i18n_key, s.label))
+        .collect();
+    let lut_name_refs: Vec<&str> = lut_names.iter().map(String::as_str).collect();
+    let lut_dropdown = gtk4::DropDown::from_strings(&lut_name_refs);
+    lut_dropdown.set_widget_name("fx.color_lut");
+    lut_dropdown.set_hexpand(true);
+    let lut_error_lbl = gtk4::Label::new(None);
+    lut_error_lbl.add_css_class("error");
+    lut_error_lbl.set_xalign(0.0);
+    lut_error_lbl.set_wrap(true);
+    lut_error_lbl.set_visible(false);
+
+    {
+        let sess = session.clone();
+        let err_lbl = lut_error_lbl.clone();
+        lut_dropdown.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some(spec) = openscreen_core::lut::BUILTIN_LUT_PRESETS.get(idx) {
+                err_lbl.set_visible(false);
+                let id = spec.id;
+                sess.commit("Change color grade LUT", |d| {
+                    d.color_lut = None;
+                    set_legacy_editor_field(d, "lutPreset", serde_json::json!(id));
+                    remove_legacy_editor_field(d, "lutCustomPath");
+                    true
+                });
+            }
+        });
+    }
+    page.append(&lut_dropdown);
+
+    let lut_actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let lut_import_btn = gtk4::Button::with_label(
+        &cat.t_or("settings.effects.lutImportCube", "Import .cube…"),
+    );
+    lut_import_btn.set_widget_name("fx.color_lut.import");
+    lut_import_btn.set_hexpand(true);
+    reg.bind_button(
+        &lut_import_btn,
+        "settings.effects.lutImportCube",
+        "Import .cube…",
+    );
+
+    let lut_reset_btn =
+        gtk4::Button::with_label(&cat.t_or("settings.effects.lutReset", "Reset"));
+    lut_reset_btn.set_widget_name("fx.color_lut.reset");
+    lut_reset_btn.set_visible(false);
+    reg.bind_button(&lut_reset_btn, "settings.effects.lutReset", "Reset");
+
+    {
+        let sess = session.clone();
+        let err_lbl = lut_error_lbl.clone();
+        let invalid_msg = cat.t_or("settings.effects.lutInvalidFile", "Invalid .cube LUT file");
+        lut_import_btn.connect_clicked(move |btn| {
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("3D LUT (*.cube)"));
+            filter.add_suffix("cube");
+            let dlg = gtk4::FileDialog::builder()
+                .title("Import .cube LUT")
+                .default_filter(&filter)
+                .build();
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let sess_c = sess.clone();
+            let err_c = err_lbl.clone();
+            let inv_c = invalid_msg.clone();
+            dlg.open(parent.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        match openscreen_core::lut::validate_cube_file(&path) {
+                            Ok(_) => {
+                                err_c.set_visible(false);
+                                let p = path.to_string_lossy().to_string();
+                                sess_c.commit("Import custom LUT", |d| {
+                                    d.color_lut = None;
+                                    set_legacy_editor_field(
+                                        d,
+                                        "lutPreset",
+                                        serde_json::json!(openscreen_core::lut::LUT_PRESET_CUSTOM),
+                                    );
+                                    set_legacy_editor_field(
+                                        d,
+                                        "lutCustomPath",
+                                        serde_json::json!(p),
+                                    );
+                                    true
+                                });
+                            }
+                            Err(err) => {
+                                err_c.set_text(&format!("{inv_c}: {err}"));
+                                err_c.set_visible(true);
+                            }
+                        }
+                    }
+                }
+            });
+        });
+    }
+    {
+        let sess = session.clone();
+        let err_lbl = lut_error_lbl.clone();
+        lut_reset_btn.connect_clicked(move |_| {
+            err_lbl.set_visible(false);
+            sess.commit("Reset color grade LUT", |d| {
+                d.color_lut = None;
+                set_legacy_editor_field(
+                    d,
+                    "lutPreset",
+                    serde_json::json!(openscreen_core::lut::LUT_PRESET_NONE),
+                );
+                remove_legacy_editor_field(d, "lutCustomPath");
+                set_legacy_editor_field(d, "lutIntensity", serde_json::json!(1.0));
+                true
+            });
+        });
+    }
+    lut_actions_row.append(&lut_import_btn);
+    lut_actions_row.append(&lut_reset_btn);
+    page.append(&lut_actions_row);
+    page.append(&lut_error_lbl);
+
+    let (lut_intensity_row, lut_intensity_scale) = make_labeled_scale_loc(
+        "settings.effects.lutIntensity",
+        "Intensity",
+        cat,
+        reg,
+        0.0,
+        100.0,
+        100.0,
+        "%",
+    );
+    lut_intensity_row.set_widget_name("fx.color_lut.intensity");
+    lut_intensity_row.set_visible(false);
+    {
+        let sess = session.clone();
+        lut_intensity_scale.connect_value_changed(move |s| {
+            let norm = pct_to_unit_scalar(s.value());
+            sess.commit_slider("LUT intensity", |d| {
+                let effective = openscreen_core::lut::read_color_lut_settings(
+                    d.legacy_editor.as_ref().and_then(|v| v.as_object()),
+                    d.color_lut.as_ref(),
+                );
+                d.color_lut = None;
+                if let Some(lut) = effective {
+                    set_legacy_editor_field(
+                        d,
+                        "lutPreset",
+                        serde_json::json!(lut.canonical_preset_id()),
+                    );
+                    if let Some(cp) = lut.resolved_custom_path() {
+                        set_legacy_editor_field(d, "lutCustomPath", serde_json::json!(cp));
+                    } else {
+                        remove_legacy_editor_field(d, "lutCustomPath");
+                    }
+                }
+                set_legacy_editor_field(d, "lutIntensity", serde_json::json!(norm));
+                true
+            });
+        });
+    }
+    page.append(&lut_intensity_row);
+
     (
         page,
         EffectsControls {
@@ -6275,6 +6590,11 @@ fn build_effects_page(
             pad_scale,
             rad_scale,
             mb_scale,
+            lut_dropdown,
+            lut_custom_path_cache: RefCell::new(None),
+            lut_reset_btn,
+            lut_intensity_row,
+            lut_intensity_scale,
         },
     )
 }
@@ -6327,12 +6647,19 @@ fn draw_camera_preset_pictogram(
 
     cr.set_line_width(1.25);
     match preset {
-        "picture-in-picture" => {
+        "picture-in-picture" | "pip-bottom-right" | "pip-bottom-left" | "pip-top-left"
+        | "pip-top-right" => {
             rounded_rect_cairo(cr, fx, fy, fw, fh, 2.0);
             cr.set_source_rgba(sr, sg, sb, sa * 0.85);
             let _ = cr.stroke();
             cr.set_source_rgba(fr, fg, fb, fa);
-            cr.arc(fx + fw - 4.8, fy + fh - 4.5, 2.3, 0.0, std::f64::consts::TAU);
+            let (cx, cy) = match preset {
+                "pip-bottom-left" => (fx + 4.8, fy + fh - 4.5),
+                "pip-top-left" => (fx + 4.8, fy + 4.5),
+                "pip-top-right" => (fx + fw - 4.8, fy + 4.5),
+                _ => (fx + fw - 4.8, fy + fh - 4.5),
+            };
+            cr.arc(cx, cy, 2.3, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
         }
         "dual-frame" => {
@@ -6590,7 +6917,8 @@ fn build_layout_page(
     p_l.add_css_class("heading");
     reg.bind_label(&p_l, "settings.layout.preset", "Preset");
     let init_preset = read_camera_preset(&session.doc.borrow());
-    let preset_name_lbl = gtk4::Label::new(Some(&camera_preset_label(cat, &init_preset)));
+    let init_tile_key = read_camera_tile_key(&session.doc.borrow());
+    let preset_name_lbl = gtk4::Label::new(Some(&camera_preset_label(cat, &init_tile_key)));
     preset_name_lbl.add_css_class("openscreen-muted");
     preset_hdr.append(&p_l);
     preset_hdr.append(&preset_name_lbl);
@@ -6608,16 +6936,21 @@ fn build_layout_page(
     let webcam_all_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     let webcam_pip_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
 
-    let preset_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    // 8 first-class layout tiles (`lay.pip_positioned_presets`, 4×2 grid: 4 positioned PiP corners + 4 modes)
+    let preset_grid = gtk4::Grid::new();
+    preset_grid.set_widget_name("layout-pip-positioned-presets");
+    preset_grid.set_column_homogeneous(true);
+    preset_grid.set_row_homogeneous(true);
+    preset_grid.set_column_spacing(4);
+    preset_grid.set_row_spacing(4);
     let mut first_p: Option<gtk4::ToggleButton> = None;
     let mut preset_buttons = Vec::new();
-    for val in [
-        "picture-in-picture",
-        "dual-frame",
-        "vertical-stack",
-        "camera-only",
-        "no-webcam",
-    ] {
+    for (idx, tile) in openscreen_core::layout_regions::LAYOUT_TILES
+        .iter()
+        .enumerate()
+    {
+        let val = tile.as_str();
+        let chosen = *tile;
         let b = gtk4::ToggleButton::new();
         b.add_css_class("openscreen-seg-btn");
         b.set_hexpand(true);
@@ -6639,7 +6972,7 @@ fn build_layout_page(
         } else {
             first_p = Some(b.clone());
         }
-        if val == init_preset {
+        if val == init_tile_key {
             b.set_active(true);
         }
         let sess = session.clone();
@@ -6654,19 +6987,21 @@ fn build_layout_page(
                 return;
             }
             lbl_ref.set_text(&camera_preset_label(&loc_ref.borrow(), val));
-            all_b.set_visible(val != "no-webcam");
-            pip_b.set_visible(val == "picture-in-picture");
+            all_b.set_visible(chosen.preset() != LayoutPreset::NoWebcam);
+            pip_b.set_visible(chosen.preset() == LayoutPreset::PictureInPicture);
             sess.commit("Change camera layout", |d| {
-                let next_preset = openscreen_core::layout_regions::parse_layout_preset(val)
-                    .unwrap_or(openscreen_core::document::LayoutPreset::PictureInPicture);
-                *d = openscreen_core::layout_regions::set_default_layout_preset(d, next_preset);
+                *d = openscreen_core::layout_regions::set_default_layout_with_anchor(
+                    d,
+                    chosen.preset(),
+                    chosen.pip_anchor(),
+                );
                 true
             });
         });
-        preset_row.append(&b);
+        preset_grid.attach(&b, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
         preset_buttons.push((val, b));
     }
-    page.append(&preset_row);
+    page.append(&preset_grid);
     webcam_all_box.set_visible(init_preset != "no-webcam");
     webcam_pip_box.set_visible(init_preset == "picture-in-picture");
 
@@ -8266,6 +8601,99 @@ fn build_audio_page(
     ));
     page.append(&echo_cancellation_hint);
 
+    let mono_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let mono_lbl = gtk4::Label::new(Some(&cat.t_or(
+        "settings.audio.mixToMono",
+        "Mix stereo to mono",
+    )));
+    mono_lbl.add_css_class("heading");
+    mono_lbl.set_hexpand(true);
+    mono_lbl.set_xalign(0.0);
+    reg.bind_label(&mono_lbl, "settings.audio.mixToMono", "Mix stereo to mono");
+    let mix_to_mono_sw = gtk4::Switch::new();
+    mix_to_mono_sw.set_widget_name("aud.mix_to_mono");
+    mix_to_mono_sw.set_active(session.doc.borrow().mix_to_mono());
+    mix_to_mono_sw.set_tooltip_text(Some(&cat.t_or(
+        "settings.audio.mixToMonoHint",
+        "Combines left and right channels equally — fixes single-channel XLR or audio interface microphones",
+    )));
+    {
+        let sess = session.clone();
+        mix_to_mono_sw.connect_state_set(move |_sw, requested| {
+            if sess.syncing.get() {
+                return gtk4::glib::Propagation::Proceed;
+            }
+            sess.commit("Mix stereo to mono", |d| {
+                set_legacy_editor_field(d, "mixToMono", serde_json::json!(requested));
+                true
+            });
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    mono_row.append(&mono_lbl);
+    mono_row.append(&mix_to_mono_sw);
+    page.append(&mono_row);
+
+    let lufs_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    let lufs_lbl = gtk4::Label::new(Some(&cat.t_or(
+        "settings.audio.loudnessPreset",
+        "Loudness normalization",
+    )));
+    lufs_lbl.add_css_class("heading");
+    lufs_lbl.set_xalign(0.0);
+    reg.bind_label(
+        &lufs_lbl,
+        "settings.audio.loudnessPreset",
+        "Loudness normalization",
+    );
+    let preset_labels: Vec<String> = openscreen_core::document::LoudnessPreset::ALL
+        .iter()
+        .map(|p| cat.t_or(p.i18n_key(), p.label_en()))
+        .collect();
+    let preset_label_refs: Vec<&str> = preset_labels.iter().map(String::as_str).collect();
+    let loudness_preset_dd = gtk4::DropDown::from_strings(&preset_label_refs);
+    loudness_preset_dd.set_widget_name("aud.loudness_preset");
+    loudness_preset_dd.set_tooltip_text(Some(&cat.t_or(
+        "settings.audio.loudnessPresetHint",
+        "Target integrated loudness for voice playback and export",
+    )));
+    let initial_lufs_idx = openscreen_core::document::LoudnessPreset::ALL
+        .iter()
+        .position(|&p| p == session.doc.borrow().loudness_preset())
+        .unwrap_or(2) as u32;
+    loudness_preset_dd.set_selected(initial_lufs_idx);
+    {
+        let sess = session.clone();
+        loudness_preset_dd.connect_selected_notify(move |dd| {
+            if sess.syncing.get() {
+                return;
+            }
+            let idx = dd.selected() as usize;
+            let Some(&preset) = openscreen_core::document::LoudnessPreset::ALL.get(idx) else {
+                return;
+            };
+            sess.commit("Loudness normalization", |d| {
+                set_legacy_editor_field(d, "loudnessPreset", serde_json::json!(preset.as_str()));
+                match preset.target_lufs() {
+                    Some(lufs) => {
+                        set_legacy_editor_field(d, "loudnessTargetLufs", serde_json::json!(lufs));
+                    }
+                    None => {
+                        set_legacy_editor_field(
+                            d,
+                            "loudnessTargetLufs",
+                            serde_json::Value::Null,
+                        );
+                    }
+                }
+                true
+            });
+        });
+    }
+    lufs_box.append(&lufs_lbl);
+    lufs_box.append(&loudness_preset_dd);
+    page.append(&lufs_box);
+
     let old_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     page.append(&old_box);
 
@@ -8277,6 +8705,8 @@ fn build_audio_page(
             voice_enhance_sw,
             echo_cancellation_sw,
             echo_cancellation_hint,
+            mix_to_mono_sw,
+            loudness_preset_dd,
         },
     )
 }

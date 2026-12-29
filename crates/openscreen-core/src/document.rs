@@ -20,6 +20,108 @@ pub const AXCUT_SCHEMA_VERSION: u32 = 9;
 pub const ANNOTATION_FONT_SIZE_MIN: f64 = 8.0;
 pub const ANNOTATION_FONT_SIZE_MAX: f64 = 200.0;
 
+/// Canonical integrated loudness normalization presets (`Issue #1853` / `PR #1860`).
+///
+/// Default is [`LoudnessPreset::Podcast`] (`-16 LUFS`), preserving 100% existing behavior.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LoudnessPreset {
+    Off,
+    #[serde(alias = "-23", alias = "-23.0")]
+    Broadcast,
+    #[default]
+    #[serde(alias = "default", alias = "voice", alias = "-16", alias = "-16.0")]
+    Podcast,
+    #[serde(alias = "web", alias = "-14", alias = "-14.0")]
+    YouTube,
+    #[serde(alias = "shorts", alias = "reels", alias = "-12", alias = "-12.0")]
+    Loud,
+}
+
+impl LoudnessPreset {
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Broadcast,
+        Self::Podcast,
+        Self::YouTube,
+        Self::Loud,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Broadcast => "broadcast",
+            Self::Podcast => "podcast",
+            Self::YouTube => "youtube",
+            Self::Loud => "loud",
+        }
+    }
+
+    /// Target integrated loudness in LUFS, or `None` when normalization is disabled (`Off`).
+    pub const fn target_lufs(self) -> Option<f64> {
+        match self {
+            Self::Off => None,
+            Self::Broadcast => Some(-23.0),
+            Self::Podcast => Some(-16.0),
+            Self::YouTube => Some(-14.0),
+            Self::Loud => Some(-12.0),
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Some(Self::Off),
+            "broadcast" | "-23" | "-23.0" => Some(Self::Broadcast),
+            "podcast" | "voice" | "default" | "-16" | "-16.0" => Some(Self::Podcast),
+            "youtube" | "web" | "-14" | "-14.0" => Some(Self::YouTube),
+            "loud" | "shorts" | "reels" | "-12" | "-12.0" => Some(Self::Loud),
+            _ => None,
+        }
+    }
+
+    pub fn from_target_lufs(target: Option<f64>) -> Option<Self> {
+        match target {
+            None => Some(Self::Off),
+            Some(v) if !v.is_finite() => None,
+            Some(v) if (v - -23.0).abs() < 1e-6 => Some(Self::Broadcast),
+            Some(v) if (v - -16.0).abs() < 1e-6 => Some(Self::Podcast),
+            Some(v) if (v - -14.0).abs() < 1e-6 => Some(Self::YouTube),
+            Some(v) if (v - -12.0).abs() < 1e-6 => Some(Self::Loud),
+            _ => None,
+        }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Off => "settings.audio.loudnessOff",
+            Self::Broadcast => "settings.audio.loudnessBroadcast",
+            Self::Podcast => "settings.audio.loudnessPodcast",
+            Self::YouTube => "settings.audio.loudnessYouTube",
+            Self::Loud => "settings.audio.loudnessLoud",
+        }
+    }
+
+    pub const fn label_en(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Broadcast => "Broadcast (−23 LUFS)",
+            Self::Podcast => "Podcast (−16 LUFS)",
+            Self::YouTube => "YouTube (−14 LUFS)",
+            Self::Loud => "Loud (−12 LUFS)",
+        }
+    }
+
+    pub const fn label_fr(self) -> &'static str {
+        match self {
+            Self::Off => "Désactivée",
+            Self::Broadcast => "Broadcast (−23 LUFS)",
+            Self::Podcast => "Podcast (−16 LUFS)",
+            Self::YouTube => "YouTube (−14 LUFS)",
+            Self::Loud => "Fort (−12 LUFS)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxcutDocument {
@@ -62,6 +164,9 @@ pub struct AxcutDocument {
     /// Mid-recording and user-authored timeline markers (PR #1575).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<crate::markers::AxcutTimelineMarker>,
+    /// Optional color grading LUT settings (issue #1869).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_lut: Option<crate::lut::ColorLutSettings>,
 }
 
 impl AxcutDocument {
@@ -113,6 +218,49 @@ impl AxcutDocument {
         for zoom in &mut self.zoom_ranges {
             zoom.focus_mode = Some(mode);
         }
+    }
+
+    /// Whether stereo audio is downmixed to balanced mono (`m = 0.5 * (L + R)`) before
+    /// Voice Enhance, gain trim, and limiting (`Issue #1868`, default `false`).
+    pub fn mix_to_mono(&self) -> bool {
+        self.legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("mixToMono"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Selected integrated loudness normalization preset (`Issue #1853` / `PR #1860`).
+    /// Defaults to [`LoudnessPreset::Podcast`] (`-16 LUFS`) to preserve existing behavior.
+    pub fn loudness_preset(&self) -> LoudnessPreset {
+        let Some(obj) = self.legacy_editor.as_ref().and_then(Value::as_object) else {
+            return LoudnessPreset::Podcast;
+        };
+        if let Some(raw) = obj
+            .get("loudnessPreset")
+            .or_else(|| obj.get("recordingNormalization"))
+            .and_then(Value::as_str)
+        {
+            if let Some(preset) = LoudnessPreset::parse_str(raw) {
+                return preset;
+            }
+        }
+        if let Some(val) = obj.get("loudnessTargetLufs") {
+            if val.is_null() {
+                return LoudnessPreset::Off;
+            }
+            if let Some(lufs) = val.as_f64() {
+                if let Some(preset) = LoudnessPreset::from_target_lufs(Some(lufs)) {
+                    return preset;
+                }
+            }
+        }
+        LoudnessPreset::Podcast
+    }
+
+    /// Resolved target integrated loudness in LUFS, or `None` when normalization is `Off`.
+    pub fn loudness_target_lufs(&self) -> Option<f64> {
+        self.loudness_preset().target_lufs()
     }
 }
 
@@ -1222,7 +1370,7 @@ pub struct AxcutAudioTrack {
     pub origin: RegionOrigin,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayoutPreset {
     #[default]
@@ -1241,6 +1389,72 @@ impl LayoutPreset {
             Self::VerticalStack => "vertical-stack",
             Self::CameraOnly => "camera-only",
             Self::NoWebcam => "no-webcam",
+        }
+    }
+}
+
+/// Canonical PiP anchor position on the 3×3 perimeter grid (`legacyEditor.webcamAnchor` & `#1627`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CameraAnchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    #[default]
+    BottomRight,
+}
+
+impl CameraAnchor {
+    /// The 4 first-class PiP corner positions exposed as layout tiles (`#1627`).
+    pub const CORNERS: [CameraAnchor; 4] = [
+        Self::BottomRight,
+        Self::BottomLeft,
+        Self::TopLeft,
+        Self::TopRight,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::Top => "top",
+            Self::TopRight => "top-right",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::BottomLeft => "bottom-left",
+            Self::Bottom => "bottom",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let norm = raw.trim().to_ascii_lowercase();
+        match norm.as_str() {
+            "top-left" | "topleft" | "tl" => Some(Self::TopLeft),
+            "top" | "top-center" | "topcenter" => Some(Self::Top),
+            "top-right" | "topright" | "tr" => Some(Self::TopRight),
+            "left" | "middle-left" | "middleleft" => Some(Self::Left),
+            "right" | "middle-right" | "middleright" => Some(Self::Right),
+            "bottom-left" | "bottomleft" | "bl" => Some(Self::BottomLeft),
+            "bottom" | "bottom-center" | "bottomcenter" => Some(Self::Bottom),
+            "bottom-right" | "bottomright" | "br" => Some(Self::BottomRight),
+            _ => None,
+        }
+    }
+
+    pub fn fractions(self) -> (f32, f32) {
+        match self {
+            Self::TopLeft => (0.0, 0.0),
+            Self::Top => (0.5, 0.0),
+            Self::TopRight => (1.0, 0.0),
+            Self::Left => (0.0, 0.5),
+            Self::Right => (1.0, 0.5),
+            Self::BottomLeft => (0.0, 1.0),
+            Self::Bottom => (0.5, 1.0),
+            Self::BottomRight => (1.0, 1.0),
         }
     }
 }
@@ -1272,6 +1486,10 @@ pub struct LayoutRegion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_end_sec: Option<f64>,
     pub preset: LayoutPreset,
+    /// Optional per-segment PiP corner/edge anchor (`#1627`).
+    /// `None` inherits `legacyEditor.webcamAnchor` for 100% v9 backwards compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pip_anchor: Option<CameraAnchor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_camera: Option<LegacyCameraMetadata>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1362,6 +1580,7 @@ pub fn create_empty_document(
         voice_spans: BTreeMap::new(),
         spoken_voices: BTreeMap::new(),
         markers: Vec::new(),
+        color_lut: None,
     }
 }
 

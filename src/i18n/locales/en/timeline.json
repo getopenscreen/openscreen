@@ -168,7 +168,11 @@
 		"dual-frame": "Side by side",
 		"vertical-stack": "Top / bottom",
 		"camera-only": "Camera only",
-		"no-webcam": "Screen only"
+		"no-webcam": "Screen only",
+		"pip-bottom-right": "PiP · Bottom right",
+		"pip-bottom-left": "PiP · Bottom left",
+		"pip-top-left": "PiP · Top left",
+		"pip-top-right": "PiP · Top right"
 	},
 	"markerTitle": "Marker at {{time}}"
 }

@@ -17,13 +17,14 @@ use crate::document::{
     AnnotationType, ArrowDirection, AudioTrackKind, AxcutAnnotationRegion, AxcutAsset,
     AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutShaderEffect, AxcutShaderEffectRange,
     BlurColor, BlurShape, BlurType, FontStyleKind, FontWeightKind, InsertedSpeechMode,
-    LayoutPreset, Rotation3DPreset, ShaderEffectEase, ShaderEffectKeyframe, ShaderEffectNamedEase,
-    ShaderEffectParam, ShaderEffectTarget as DocShaderEffectTarget, ShaderEffectValue,
-    TextAlignKind, TextAnimationKind, TextDecorationKind, ZoomFocusMode,
+    LayoutPreset, Rotation3DPreset, ShaderEffectEase, ShaderEffectKeyframe,
+    ShaderEffectNamedEase, ShaderEffectParam, ShaderEffectTarget as DocShaderEffectTarget,
+    ShaderEffectValue, TextAlignKind, TextAnimationKind, TextDecorationKind, ZoomFocusMode,
 };
 use crate::layout_regions::{
-    is_webcam_block_layout, legacy_camera_envelopes, parse_layout_preset, shown_layouts, silences,
-    resolve_webcam_layout_preset, resolve_webcam_reactive_zoom, LAYOUT_TRANSITION_SECONDS,
+    default_webcam_anchor, is_webcam_block_layout, legacy_camera_envelopes, parse_layout_preset,
+    resolve_webcam_layout_preset, resolve_webcam_reactive_zoom, shown_layouts, silences,
+    LAYOUT_TRANSITION_SECONDS,
 };
 use crate::store::next_unique_id;
 use crate::timeline::{
@@ -170,11 +171,15 @@ pub struct SceneLayoutRegion {
     pub layout: ResolvedClipLayout,
     pub webcam_reactive_zoom: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webcam_anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_layout: Option<ResolvedClipLayout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_webcam_reactive_zoom: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_webcam_anchor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_screen_clip_from_sec: Option<f32>,
     pub transition_start_sec: f32,
@@ -230,7 +235,7 @@ pub enum SceneFrameTheme {
     Dark,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneEffects {
     pub padding: f32,
@@ -247,6 +252,8 @@ pub struct SceneEffects {
     pub frame_theme: SceneFrameTheme,
     #[serde(default = "default_true")]
     pub depth_of_field: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_lut: Option<crate::lut::ColorLutSettings>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -519,6 +526,12 @@ pub struct SceneAudio {
     pub voice_enhance: bool,
     #[serde(default)]
     pub echo_cancellation: bool,
+    #[serde(default)]
+    pub mix_to_mono: bool,
+    #[serde(default, alias = "recordingNormalization")]
+    pub loudness_preset: crate::document::LoudnessPreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness_target_lufs: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -557,6 +570,9 @@ pub struct SceneAudioTrack {
     /// The file whose loudness a voiceover follows, when it is not its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard_as: Option<String>,
+    /// Target loudness normalization preset for this track (absent preserves kind default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization: Option<crate::document::LoudnessPreset>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -792,6 +808,21 @@ pub fn audio_gain_linear(doc: &AxcutDocument) -> f32 {
     } else {
         10.0_f32.powf(db / 20.0)
     }
+}
+
+/// Whether stereo audio is downmixed to balanced mono (`Issue #1868`, default `false`).
+pub fn mix_to_mono_enabled(doc: &AxcutDocument) -> bool {
+    doc.mix_to_mono()
+}
+
+/// Project loudness normalization preset (`Issue #1853` / `PR #1860`, default `Podcast` / `-16 LUFS`).
+pub fn loudness_preset(doc: &AxcutDocument) -> crate::document::LoudnessPreset {
+    doc.loudness_preset()
+}
+
+/// Project loudness target in LUFS, or `None` when normalization is `Off`.
+pub fn loudness_target_lufs(doc: &AxcutDocument) -> Option<f64> {
+    doc.loudness_target_lufs()
 }
 
 fn clip_sounds(
@@ -1227,6 +1258,7 @@ fn project_recording_audio(
     let segments: Vec<_> = visible.iter().map(|clip| {
         (clip, segment_raw_span_sec(clip, &doc.timeline.clips))
     }).collect();
+    let project_loudness = loudness_preset(doc);
     for (t, window) in audible_narration(doc, None) {
         mutes.push(window.raw);
         let Some(asset) = assets.get(t.asset_id.as_str()) else { continue };
@@ -1236,6 +1268,7 @@ fn project_recording_audio(
             fade_in_sec: t.fade_in_ms as f64 / 1000.0,
             fade_out_sec: t.fade_out_ms as f64 / 1000.0,
             kind: SceneAudioTrackKind::Voiceover,
+            normalization: Some(project_loudness),
             ..Default::default()
         };
         for (_, seg) in &segments {
@@ -1265,6 +1298,7 @@ fn project_recording_audio(
                     path,
                     heard_as: Some(mix.to_owned()),
                     kind: SceneAudioTrackKind::Voiceover,
+                    normalization: Some(project_loudness),
                     ..Default::default()
                 };
                 let replaced = kept.iter().fold(vec![raw], |rest, k| subtract_interval(&rest, *k));
@@ -1279,6 +1313,7 @@ fn project_recording_audio(
                 fade_in_sec: 0.02,
                 fade_out_sec: 0.04,
                 kind: SceneAudioTrackKind::Voiceover,
+                normalization: Some(project_loudness),
                 ..Default::default()
             };
             for part in kept {
@@ -1739,6 +1774,9 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .and_then(|m| m.get("echoCancellation"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let mix_to_mono = mix_to_mono_enabled(doc);
+    let project_loudness = loudness_preset(doc);
+    let project_loudness_target = project_loudness.target_lufs();
     // The clips already omit the recording when muted. Applying that switch
     // to the master gain would also silence narration, music and clicks.
     let output_gain_db = legacy
@@ -1769,6 +1807,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             playback_rate: None,
             lines: keys_line(piece.track, piece.source.start_sec),
             heard_as: None,
+            normalization: Some(project_loudness),
         });
     }
     // A voice that runs across clips also follows the line of the clip it is heard on.
@@ -1868,53 +1907,56 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         })
         .collect();
 
-    let resolve_clip_layout = |idx: usize, preset_str: &str| -> ResolvedClipLayout {
-        let ClipGeom {
-            sw,
-            sh,
-            has_cam,
-            cam_dims,
-        } = clip_geom[idx];
-        let eff_preset = if has_cam { preset_str } else { "no-webcam" };
-        let preset_is_block = matches!(eff_preset, "dual-frame" | "vertical-stack");
-        let clip_format_fill = format_follow_cursor
-            && !even_border
-            && !aspect_ratio_str.eq_ignore_ascii_case("native")
-            && frame == SceneFrame::None
-            && !preset_is_block
-            && {
-                let src_ar = sw / sh.max(1.0);
-                let out_ar = canvas_w / canvas_h.max(1.0);
-                ((src_ar / out_ar) - 1.0).abs() >= 0.01
-            };
-        compute_resolved_clip_layout(
-            (canvas_w, canvas_h),
-            max_content,
-            if clip_format_fill {
-                max_content
-            } else {
-                (sw, sh)
-            },
-            cam_dims,
-            eff_preset,
-            webcam_size_frac,
-            &webcam_anchor,
-            &webcam_shape,
-            eff_cam_roundness,
-            frame,
-            clip_format_fill,
-        )
-    };
+    let resolve_clip_layout =
+        |idx: usize, preset_str: &str, anchor_override: Option<&str>| -> ResolvedClipLayout {
+            let ClipGeom {
+                sw,
+                sh,
+                has_cam,
+                cam_dims,
+            } = clip_geom[idx];
+            let eff_preset = if has_cam { preset_str } else { "no-webcam" };
+            let eff_anchor = anchor_override.unwrap_or(webcam_anchor.as_str());
+            let preset_is_block = matches!(eff_preset, "dual-frame" | "vertical-stack");
+            let clip_format_fill = format_follow_cursor
+                && !even_border
+                && !aspect_ratio_str.eq_ignore_ascii_case("native")
+                && frame == SceneFrame::None
+                && !preset_is_block
+                && {
+                    let src_ar = sw / sh.max(1.0);
+                    let out_ar = canvas_w / canvas_h.max(1.0);
+                    ((src_ar / out_ar) - 1.0).abs() >= 0.01
+                };
+            compute_resolved_clip_layout(
+                (canvas_w, canvas_h),
+                max_content,
+                if clip_format_fill {
+                    max_content
+                } else {
+                    (sw, sh)
+                },
+                cam_dims,
+                eff_preset,
+                webcam_size_frac,
+                eff_anchor,
+                &webcam_shape,
+                eff_cam_roundness,
+                frame,
+                clip_format_fill,
+            )
+        };
 
     let base_preset_enum =
         parse_layout_preset(preset.as_str()).unwrap_or(LayoutPreset::PictureInPicture);
+    let default_anchor_enum = default_webcam_anchor(doc);
     let layout_by_clip: Vec<Option<ResolvedClipLayout>> = (0..visible.len())
         .map(|idx| {
             let clip_preset = visible[idx]
                 .forced_layout_preset()
                 .map(|p| resolve_webcam_layout_preset(p, clip_geom[idx].has_cam).as_str())
                 .unwrap_or(preset.as_str());
-            Some(resolve_clip_layout(idx, clip_preset))
+            Some(resolve_clip_layout(idx, clip_preset, None))
         })
         .collect();
 
@@ -1951,7 +1993,14 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                 .map(|lc| lc.base_preset)
                 .unwrap_or(proj.region.preset);
             let eff_preset = resolve_webcam_layout_preset(requested, has_cam);
-            let layout = resolve_clip_layout(clip_index, eff_preset.as_str());
+            let eff_anchor = (eff_preset == LayoutPreset::PictureInPicture).then(|| {
+                proj.region
+                    .pip_anchor
+                    .unwrap_or(default_anchor_enum)
+                    .as_str()
+                    .to_owned()
+            });
+            let layout = resolve_clip_layout(clip_index, eff_preset.as_str(), eff_anchor.as_deref());
             let previous = stored_layouts.iter().find(|r| {
                 r.clip_id == proj.region.clip_id
                     && r.source_end_sec.is_some()
@@ -1959,23 +2008,40 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                     && (r.source_end_sec.unwrap() - proj.region.source_start_sec.unwrap()).abs()
                         < 0.001
             });
-            let (from_layout, from_preset, from_webcam_reactive_zoom) =
+            let (from_layout, from_preset, from_webcam_reactive_zoom, from_webcam_anchor) =
                 if proj.region.legacy_camera.is_none() {
                     if let Some(prev) = previous.filter(|p| p.legacy_camera.is_none()) {
                         let prev_preset = resolve_webcam_layout_preset(prev.preset, has_cam);
-                        (
-                            Some(resolve_clip_layout(clip_index, prev_preset.as_str())),
-                            Some(prev_preset.as_str().to_owned()),
-                            Some(resolve_webcam_reactive_zoom(
-                                prev_preset,
-                                webcam_reactive_zoom,
-                            )),
-                        )
+                        let prev_anchor = (prev_preset == LayoutPreset::PictureInPicture).then(
+                            || {
+                                prev.pip_anchor
+                                    .unwrap_or(default_anchor_enum)
+                                    .as_str()
+                                    .to_owned()
+                            },
+                        );
+                        if prev_preset != eff_preset || prev_anchor != eff_anchor {
+                            (
+                                Some(resolve_clip_layout(
+                                    clip_index,
+                                    prev_preset.as_str(),
+                                    prev_anchor.as_deref(),
+                                )),
+                                Some(prev_preset.as_str().to_owned()),
+                                Some(resolve_webcam_reactive_zoom(
+                                    prev_preset,
+                                    webcam_reactive_zoom,
+                                )),
+                                prev_anchor,
+                            )
+                        } else {
+                            (None, None, None, None)
+                        }
                     } else {
-                        (None, None, None)
+                        (None, None, None, None)
                     }
                 } else {
-                    (None, None, None)
+                    (None, None, None, None)
                 };
             let keep_screen_clip_from_sec = stored_layouts
                 .iter()
@@ -2021,9 +2087,11 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                     eff_preset,
                     webcam_reactive_zoom,
                 ),
+                webcam_anchor: eff_anchor,
                 from_layout,
                 from_preset,
                 from_webcam_reactive_zoom,
+                from_webcam_anchor,
                 keep_screen_clip_from_sec,
                 transition_start_sec: src_start as f32,
                 transition_sec,
@@ -2045,7 +2113,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             let from = layout_regions[before].clone();
             let to = &mut layout_regions[after];
             if to.from_layout.is_some()
-                || from.preset == to.preset
+                || (from.preset == to.preset && from.webcam_anchor == to.webcam_anchor)
                 || !(silent(idx - 1, from.start_sec) || silent(idx, to.start_sec))
             {
                 continue;
@@ -2053,6 +2121,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             to.from_layout = Some(from.layout);
             to.from_preset = Some(from.preset);
             to.from_webcam_reactive_zoom = Some(from.webcam_reactive_zoom);
+            to.from_webcam_anchor = from.webcam_anchor;
             to.transition_start_sec = to.start_sec;
             to.transition_sec = LAYOUT_TRANSITION_SECONDS.min(f64::from(to.end_sec - to.start_sec) * 0.5) as f32;
         }
@@ -2064,47 +2133,55 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     // agnostic SSOT clips and receive the document's layout overlay identically to original footage.
     let has_forced_synth_clips = visible.iter().any(|c| c.forced_layout_preset().is_some());
     if has_forced_synth_clips {
-        let outgoing_preset_for = |clip_idx: usize, regions: &[SceneLayoutRegion]| -> LayoutPreset {
-            if let Some(forced) = visible[clip_idx].forced_layout_preset() {
-                return resolve_webcam_layout_preset(forced, clip_geom[clip_idx].has_cam);
-            }
-            if let Some(last_reg) = regions
-                .iter()
-                .filter(|r| r.clip_index == clip_idx)
-                .max_by(|a, b| a.end_sec.total_cmp(&b.end_sec))
-            {
-                if let Some(p) = parse_layout_preset(&last_reg.preset) {
-                    return p;
+        let outgoing_state_for =
+            |clip_idx: usize, regions: &[SceneLayoutRegion]| -> (LayoutPreset, Option<String>) {
+                if let Some(forced) = visible[clip_idx].forced_layout_preset() {
+                    return (
+                        resolve_webcam_layout_preset(forced, clip_geom[clip_idx].has_cam),
+                        None,
+                    );
                 }
-            }
-            resolve_webcam_layout_preset(base_preset_enum, clip_geom[clip_idx].has_cam)
-        };
+                if let Some(last_reg) = regions
+                    .iter()
+                    .filter(|r| r.clip_index == clip_idx)
+                    .max_by(|a, b| a.end_sec.total_cmp(&b.end_sec))
+                {
+                    if let Some(p) = parse_layout_preset(&last_reg.preset) {
+                        return (p, last_reg.webcam_anchor.clone());
+                    }
+                }
+                let p = resolve_webcam_layout_preset(base_preset_enum, clip_geom[clip_idx].has_cam);
+                let a = (p == LayoutPreset::PictureInPicture).then(|| webcam_anchor.clone());
+                (p, a)
+            };
 
         for idx in 0..visible.len() {
             let Some(forced_raw) = visible[idx].forced_layout_preset() else {
                 continue;
             };
             let forced_preset = resolve_webcam_layout_preset(forced_raw, clip_geom[idx].has_cam);
-            let forced_layout = resolve_clip_layout(idx, forced_preset.as_str());
+            let forced_layout = resolve_clip_layout(idx, forced_preset.as_str(), None);
             let clip_start = visible[idx].source_start_sec.max(0.0);
             let clip_end = visible[idx].resolved_source_end_sec().max(clip_start + 0.05);
             let clip_dur = (clip_end - clip_start).max(0.0);
 
-            let (from_layout, from_preset, from_rz, transition_sec) = if idx > 0 {
-                let prev_preset = outgoing_preset_for(idx - 1, &layout_regions);
+            let (from_layout, from_preset, from_rz, from_anchor, transition_sec) = if idx > 0 {
+                let (prev_preset, prev_anchor) = outgoing_state_for(idx - 1, &layout_regions);
                 if prev_preset != forced_preset {
-                    let prev_layout = resolve_clip_layout(idx - 1, prev_preset.as_str());
+                    let prev_layout =
+                        resolve_clip_layout(idx - 1, prev_preset.as_str(), prev_anchor.as_deref());
                     (
                         Some(prev_layout),
                         Some(prev_preset.as_str().to_owned()),
                         Some(resolve_webcam_reactive_zoom(prev_preset, webcam_reactive_zoom)),
+                        prev_anchor,
                         LAYOUT_TRANSITION_SECONDS.min(clip_dur * 0.5) as f32,
                     )
                 } else {
-                    (None, None, None, 0.0)
+                    (None, None, None, None, 0.0)
                 }
             } else {
-                (None, None, None, 0.0)
+                (None, None, None, None, 0.0)
             };
 
             layout_regions.push(SceneLayoutRegion {
@@ -2117,9 +2194,11 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                     forced_preset,
                     webcam_reactive_zoom,
                 ),
+                webcam_anchor: None,
                 from_layout,
                 from_preset,
                 from_webcam_reactive_zoom: from_rz,
+                from_webcam_anchor: from_anchor,
                 keep_screen_clip_from_sec: None,
                 transition_start_sec: clip_start as f32,
                 transition_sec,
@@ -2147,6 +2226,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                             forced_preset,
                             webcam_reactive_zoom,
                         ));
+                        first_reg.from_webcam_anchor = None;
                         first_reg.transition_start_sec = first_reg.start_sec;
                         first_reg.transition_sec =
                             LAYOUT_TRANSITION_SECONDS.min(reg_dur * 0.5) as f32;
@@ -2157,7 +2237,13 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                         clip_geom[next_idx].has_cam,
                     );
                     if next_preset != forced_preset {
-                        let next_layout = resolve_clip_layout(next_idx, next_preset.as_str());
+                        let next_anchor = (next_preset == LayoutPreset::PictureInPicture)
+                            .then(|| webcam_anchor.clone());
+                        let next_layout = resolve_clip_layout(
+                            next_idx,
+                            next_preset.as_str(),
+                            next_anchor.as_deref(),
+                        );
                         layout_regions.push(SceneLayoutRegion {
                             clip_index: next_idx,
                             start_sec: next_start as f32,
@@ -2168,12 +2254,14 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                                 next_preset,
                                 webcam_reactive_zoom,
                             ),
+                            webcam_anchor: next_anchor,
                             from_layout: Some(forced_layout),
                             from_preset: Some(forced_preset.as_str().to_owned()),
                             from_webcam_reactive_zoom: Some(resolve_webcam_reactive_zoom(
                                 forced_preset,
                                 webcam_reactive_zoom,
                             )),
+                            from_webcam_anchor: None,
                             keep_screen_clip_from_sec: None,
                             transition_start_sec: next_start as f32,
                             transition_sec: LAYOUT_TRANSITION_SECONDS.min(next_dur * 0.5) as f32,
@@ -2255,7 +2343,13 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         legacy.and_then(|m| m.get("keystrokeSize")),
         legacy.and_then(|m| m.get("keystrokeTheme")),
         legacy.and_then(|m| m.get("timelineMarkers")),
+        legacy.and_then(|m| m.get("colorLut")),
+        legacy.and_then(|m| m.get("lutPreset")),
+        legacy.and_then(|m| m.get("lutCustomPath")),
+        legacy.and_then(|m| m.get("lutIntensity")),
     );
+    let color_lut = crate::lut::read_color_lut_settings(legacy, doc.color_lut.as_ref())
+        .filter(|c| c.is_active());
     let scene_keystrokes = Some(SceneKeystrokes {
         enabled: keystroke_settings.show_keystrokes,
         position: keystroke_settings.position,
@@ -2293,6 +2387,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             frame,
             frame_theme,
             depth_of_field,
+            color_lut,
         },
         background,
         zoom_regions,
@@ -2318,6 +2413,9 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             gain_db: output_gain_db,
             voice_enhance,
             echo_cancellation,
+            mix_to_mono,
+            loudness_preset: project_loudness,
+            loudness_target_lufs: project_loudness_target,
         },
         audio_tracks,
         primary_mutes,
@@ -2463,6 +2561,10 @@ fn build_continuous_audio_tracks(
             AudioTrackKind::Voiceover => SceneAudioTrackKind::Voiceover,
             AudioTrackKind::Music => SceneAudioTrackKind::Music,
         };
+        let track_norm = match kind {
+            SceneAudioTrackKind::Voiceover => Some(loudness_preset(doc)),
+            SceneAudioTrackKind::Music => None,
+        };
         let fade_in_sec = (t.fade_in_ms as f64 / 1000.0).max(0.0);
         let fade_out_sec = (t.fade_out_ms as f64 / 1000.0).max(0.0);
 
@@ -2489,6 +2591,7 @@ fn build_continuous_audio_tracks(
                 kind,
                 lines: keys_line(t, from_sec),
                 heard_as: None,
+                normalization: track_norm,
             });
         } else {
             let mut played = 0.0_f64;
@@ -2517,6 +2620,7 @@ fn build_continuous_audio_tracks(
                     kind,
                     lines: keys_line(t, offset_sec + head_sec + played),
                     heard_as: None,
+                    normalization: track_norm,
                 });
                 played += this_sec;
                 slices += 1;
@@ -4780,6 +4884,7 @@ mod tests {
                 source_start_sec: Some(0.0),
                 source_end_sec: Some(4.0),
                 preset: LayoutPreset::CameraOnly,
+                pip_anchor: None,
                 legacy_camera: None,
                 follows_default: false,
             },
@@ -4791,6 +4896,7 @@ mod tests {
                 source_start_sec: Some(4.0),
                 source_end_sec: Some(10.0),
                 preset: LayoutPreset::CameraOnly,
+                pip_anchor: None,
                 legacy_camera: None,
                 follows_default: false,
             },
@@ -5476,5 +5582,161 @@ mod tests {
             fitted > 0.07 && fitted < 0.15,
             "user annotation should smart-fit its gimbal box, got {fitted}"
         );
+    }
+
+    #[test]
+    fn pip_bottom_left_to_top_right_and_dual_frame_compile_exact_smooth_scene_regions() {
+        use crate::document::{
+            AssetKind, AxcutAsset, AxcutAssetVideo, AxcutCameraTrack, CameraAnchor, RegionOrigin,
+        };
+        use crate::layout_regions::{add_layout_change_with_anchor, set_default_layout_with_anchor};
+
+        let mut doc = create_empty_document("pip_pos", "Positioned PiP", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(12.0),
+            size_bytes: None,
+            video: Some(AxcutAssetVideo {
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+                codec: "h264".into(),
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: Some(AxcutCameraTrack {
+                source_path: "webcam.mp4".into(),
+                visible: true,
+                offset_ms: 0,
+                start_ms: 0.0,
+                width: Some(960),
+                height: Some(720),
+                ..Default::default()
+            }),
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+
+        // Segment 0: PiP Bottom-Left [0..4s]
+        // Segment 1: PiP Top-Right [4..8s]
+        // Segment 2: DualFrame [8..12s]
+        let doc = set_default_layout_with_anchor(
+            &doc,
+            LayoutPreset::PictureInPicture,
+            Some(CameraAnchor::BottomLeft),
+        );
+        let doc = add_layout_change_with_anchor(
+            &doc,
+            4.0,
+            LayoutPreset::PictureInPicture,
+            Some(CameraAnchor::TopRight),
+        );
+        let doc = add_layout_change_with_anchor(&doc, 8.0, LayoutPreset::DualFrame, None);
+
+        let scene = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert_eq!(scene.layout_regions.len(), 3);
+
+        let r0 = &scene.layout_regions[0];
+        let r1 = &scene.layout_regions[1];
+        let r2 = &scene.layout_regions[2];
+
+        assert_eq!(r0.preset, "picture-in-picture");
+        assert_eq!(r0.webcam_anchor.as_deref(), Some("bottom-left"));
+        let bl = r0.layout.webcam_rect.expect("r0 PiP rect");
+        assert!(bl.x < 0.1, "bottom-left PiP x={}", bl.x);
+        assert!(bl.y > 0.5, "bottom-left PiP y={}", bl.y);
+        assert_eq!(r0.transition_sec, 0.0);
+
+        assert_eq!(r1.preset, "picture-in-picture");
+        assert_eq!(r1.webcam_anchor.as_deref(), Some("top-right"));
+        assert_eq!(r1.from_webcam_anchor.as_deref(), Some("bottom-left"));
+        let tr = r1.layout.webcam_rect.expect("r1 PiP rect");
+        assert!(tr.x > 0.6, "top-right PiP x={}", tr.x);
+        assert!(tr.y < 0.1, "top-right PiP y={}", tr.y);
+        assert_eq!(r1.from_layout.as_ref().unwrap().webcam_rect, Some(bl));
+        assert_eq!(r1.layout.screen_rect, r0.layout.screen_rect, "screen rect stays identical between PiP corners");
+        assert!((r1.transition_sec - 0.2).abs() < 1e-4, "smooth PiP->PiP transition must be 0.2s");
+
+        assert_eq!(r2.preset, "dual-frame");
+        assert_eq!(r2.from_webcam_anchor.as_deref(), Some("top-right"));
+        assert_eq!(r2.from_layout.as_ref().unwrap().webcam_rect, Some(tr));
+        assert!((r2.transition_sec - 0.2).abs() < 1e-4, "smooth PiP->DualFrame transition must be 0.2s");
+    }
+
+    #[test]
+    fn build_scene_description_wires_color_lut_from_document_and_legacy_editor() {
+        let mut doc = crate::document::create_empty_document(
+            "lut_scene_test",
+            "LUT Scene",
+            "2026-12-29T00:00:00Z",
+        );
+
+        let out = SceneOutput { width: 1920, height: 1080, fps: Some(30.0) };
+
+        // Default: no LUT active
+        let scene_default = build_scene_description(&doc, out);
+        assert!(scene_default.effects.color_lut.is_none());
+
+        // Legacy editor settings flow into scene.effects.color_lut
+        doc.legacy_editor = Some(serde_json::json!({
+            "lutPreset": "cinematic-warm",
+            "lutIntensity": 0.75
+        }));
+        let scene_legacy = build_scene_description(&doc, out);
+        let lut_legacy = scene_legacy
+            .effects
+            .color_lut
+            .expect("expected color_lut from legacyEditor");
+        assert_eq!(lut_legacy.preset.as_deref(), Some("cinematic-warm"));
+        assert!((lut_legacy.intensity - 0.75).abs() < 1e-6);
+
+        // Explicit doc.color_lut with intensity == 0.0 is omitted from scene (zero-overhead no-op)
+        doc.legacy_editor = None;
+        doc.color_lut = Some(crate::lut::ColorLutSettings {
+            preset: Some("clean-bw".to_owned()),
+            custom_path: None,
+            intensity: 0.0,
+        });
+        let scene_zero = build_scene_description(&doc, out);
+        assert!(scene_zero.effects.color_lut.is_none());
+
+        // Custom path is preserved cleanly
+        doc.color_lut = Some(crate::lut::ColorLutSettings {
+            preset: Some("custom".to_owned()),
+            custom_path: Some("C:/luts/custom.cube".to_owned()),
+            intensity: 0.9,
+        });
+        let scene_custom = build_scene_description(&doc, out);
+        let lut_custom = scene_custom
+            .effects
+            .color_lut
+            .expect("expected custom color_lut");
+        assert_eq!(lut_custom.custom_path.as_deref(), Some("C:/luts/custom.cube"));
+        assert!((lut_custom.intensity - 0.9).abs() < 1e-6);
     }
 }

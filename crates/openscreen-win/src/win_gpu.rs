@@ -3038,11 +3038,12 @@ impl ZeroCopyGpuPipeline {
     }
 
     /// Draw the mini layout schematic (`Layouts.module.css:.mini`) for both `LayoutPresetTile`
-    /// and `LayoutLane` segment pills.
+    /// and `LayoutLane` segment pills, placing the PiP bubble in its exact corner/edge (`#1627`).
     pub(crate) unsafe fn draw_layout_preset_mini(
         &self,
         scheme_r: RectF,
         preset: CamLayoutPreset,
+        pip_anchor: Option<openscreen_core::document::CameraAnchor>,
         alpha: f32,
     ) -> Result<()> {
         let a = alpha.clamp(0.0, 1.0);
@@ -3054,12 +3055,16 @@ impl ZeroCopyGpuPipeline {
         match preset {
             CamLayoutPreset::PictureInPicture => {
                 let rad = (scheme_r.height * 0.19).clamp(2.2, 4.0);
+                let (fx, fy) = pip_anchor
+                    .unwrap_or(openscreen_core::document::CameraAnchor::BottomRight)
+                    .fractions();
+                let pad_x = rad + 2.5;
+                let pad_y = rad + 2.2;
+                let cx = scheme_r.x + pad_x + fx * (scheme_r.width - 2.0 * pad_x).max(0.0);
+                let cy = scheme_r.y + pad_y + fy * (scheme_r.height - 2.0 * pad_y).max(0.0);
                 self.d2d_context.FillEllipse(
                     &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: scheme_r.x + scheme_r.width - rad - 2.5,
-                            y: scheme_r.y + scheme_r.height - rad - 2.2,
-                        },
+                        point: D2D_POINT_2F { x: cx, y: cy },
                         radiusX: rad,
                         radiusY: rad,
                     },
@@ -9183,10 +9188,20 @@ impl ZeroCopyGpuPipeline {
                     )?;
                 }
                 PanelControlKind::LayoutPresetTile => {
-                    let (preset, disabled) = match ctrl.visual {
-                        ControlVisual::CamPreset(p) => (Some(p), false),
-                        ControlVisual::CamPresetDisabled(p) => (Some(p), true),
-                        _ => (None, false),
+                    let (preset, pip_anchor, disabled) = match ctrl.visual {
+                        ControlVisual::CamPreset(p) => (Some(p), None, false),
+                        ControlVisual::CamPresetDisabled(p) => (Some(p), None, true),
+                        ControlVisual::LayoutTile(t) => (
+                            Some(crate::ui_model::core_to_cam_preset(t.preset())),
+                            t.pip_anchor(),
+                            false,
+                        ),
+                        ControlVisual::LayoutTileDisabled(t) => (
+                            Some(crate::ui_model::core_to_cam_preset(t.preset())),
+                            t.pip_anchor(),
+                            true,
+                        ),
+                        _ => (None, None, false),
                     };
                     let hov = !disabled && is_hov(ctrl.rect);
                     let alpha = if disabled { 0.45 } else { 1.0 };
@@ -9228,7 +9243,7 @@ impl ZeroCopyGpuPipeline {
                         height: sh,
                     };
                     if let Some(p) = preset {
-                        self.draw_layout_preset_mini(scheme_r, p, alpha)?;
+                        self.draw_layout_preset_mini(scheme_r, p, pip_anchor, alpha)?;
                     }
                     if show_label {
                         self.draw_text(

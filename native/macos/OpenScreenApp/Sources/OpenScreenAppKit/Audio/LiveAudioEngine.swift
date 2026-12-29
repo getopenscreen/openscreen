@@ -99,6 +99,16 @@ public final class VoiceEnhanceDSPProcessor: @unchecked Sendable {
             processInterleavedPointer(base, frameCount: frameCount, channels: ch)
         }
     }
+
+    /// Downmix interleaved stereo Float32 samples in place (`m = 0.5 * (L + R)` into L and R,
+    /// `Issue #1868`), delegating to the shared Rust SSOT C-ABI.
+    public static func mixInterleavedStereoToMono(_ samples: inout [Float]) {
+        guard samples.count >= 2 else { return }
+        samples.withUnsafeMutableBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            OpenScreenEngine.mixInterleavedStereoToMono(base, sampleCount: buf.count)
+        }
+    }
 }
 
 /// Real-time in-process `AUAudioUnit` effect running `VoiceEnhanceDSPProcessor` on CoreAudio's
@@ -126,6 +136,7 @@ private final class VoiceEnhanceAUAudioUnit: AUAudioUnit {
     }
 
     private let enabledLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+    private let mixToMonoLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     private let wasEnabledLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     private let dsp = VoiceEnhanceDSPProcessor(sampleRate: 48_000.0, channels: 2)
     private var scratchBuffer: AVAudioPCMBuffer?
@@ -138,6 +149,11 @@ private final class VoiceEnhanceAUAudioUnit: AUAudioUnit {
     var isVoiceEnhanceEnabled: Bool {
         get { enabledLock.withLock { $0 } }
         set { enabledLock.withLock { $0 = newValue } }
+    }
+
+    var isMixToMonoEnabled: Bool {
+        get { mixToMonoLock.withLock { $0 } }
+        set { mixToMonoLock.withLock { $0 = newValue } }
     }
 
     override var inputBusses: AUAudioUnitBusArray { _inputBusses }
@@ -175,6 +191,7 @@ private final class VoiceEnhanceAUAudioUnit: AUAudioUnit {
     override var internalRenderBlock: AUInternalRenderBlock {
         let processor = self.dsp
         let enabledState = self.enabledLock
+        let mixToMonoState = self.mixToMonoLock
         let prevEnabledState = self.wasEnabledLock
         let scratch = self.scratchBuffer
         let maxFrames = self.maximumFramesToRender
@@ -200,6 +217,32 @@ private final class VoiceEnhanceAUAudioUnit: AUAudioUnit {
             let status = pullInputBlock(&pullFlags, timestamp, frameCount, 0, outputData)
             guard status == noErr else { return status }
 
+            let frames = Int(frameCount)
+            let isMixToMono = mixToMonoState.withLock { $0 }
+            if isMixToMono && channels >= 2 {
+                if outABL.count == 1, let data = outABL[0].mData {
+                    let ptr = data.assumingMemoryBound(to: Float.self)
+                    var i = 0
+                    let total = frames * channels
+                    while i + 1 < total {
+                        let m = 0.5 * (ptr[i] + ptr[i + 1])
+                        ptr[i] = m
+                        ptr[i + 1] = m
+                        i += channels
+                    }
+                } else if outABL.count >= 2,
+                          let leftData = outABL[0].mData,
+                          let rightData = outABL[1].mData {
+                    let leftPtr = leftData.assumingMemoryBound(to: Float.self)
+                    let rightPtr = rightData.assumingMemoryBound(to: Float.self)
+                    for i in 0..<frames {
+                        let m = 0.5 * (leftPtr[i] + rightPtr[i])
+                        leftPtr[i] = m
+                        rightPtr[i] = m
+                    }
+                }
+            }
+
             let isEnabled = enabledState.withLock { $0 }
             let wasEnabled = prevEnabledState.withLock { prev in
                 let old = prev
@@ -217,7 +260,6 @@ private final class VoiceEnhanceAUAudioUnit: AUAudioUnit {
                 processor.reset()
             }
 
-            let frames = Int(frameCount)
             if outABL.count == 1, channels > 1, let data = outABL[0].mData {
                 let ptr = data.assumingMemoryBound(to: Float.self)
                 processor.processInterleavedPointer(ptr, frameCount: frames, channels: channels)
@@ -413,6 +455,7 @@ public final class LiveAudioEngine: ObservableObject {
     @Published public private(set) var primaryGainApplied: Float = 1.0
     @Published public private(set) var primaryMutedApplied: Bool = false
     @Published public private(set) var voiceEnhanceEnabled: Bool = false
+    @Published public private(set) var mixToMonoEnabled: Bool = false
     @Published public private(set) var activePrimaryAssetId: String?
     @Published public private(set) var activeAuxiliaryTrackIds: Set<String> = []
 
@@ -568,7 +611,7 @@ public final class LiveAudioEngine: ObservableObject {
         primaryConnectedFormat = mixFormat
         isGraphConfigured = true
         refreshOutputDevices()
-        if voiceEnhanceEnabled {
+        if voiceEnhanceEnabled || mixToMonoEnabled {
             installVoiceEnhanceNodeIfNeeded()
         }
         return (engine, primaryPlayer, primaryTimePitch, preEnhanceMixer)
@@ -581,6 +624,19 @@ public final class LiveAudioEngine: ObservableObject {
         }
         guard isGraphConfigured else { return }
         voiceEnhanceUnit?.isVoiceEnhanceEnabled = enabled
+        if enabled {
+            installVoiceEnhanceNodeIfNeeded()
+        }
+    }
+
+    /// Toggles real-time Mix Stereo -> Mono (`m = 0.5 * (L + R)`, `Issue #1868`) immediately on the
+    /// live mix bus BEFORE DeepFilterNet3 Voice Enhance so both stages see balanced mono.
+    public func setMixToMonoEnabled(_ enabled: Bool) {
+        if mixToMonoEnabled != enabled {
+            mixToMonoEnabled = enabled
+        }
+        guard isGraphConfigured else { return }
+        voiceEnhanceUnit?.isMixToMonoEnabled = enabled
         if enabled {
             installVoiceEnhanceNodeIfNeeded()
         }
@@ -606,6 +662,7 @@ public final class LiveAudioEngine: ObservableObject {
                     return
                 }
                 au.isVoiceEnhanceEnabled = self.voiceEnhanceEnabled
+                au.isMixToMonoEnabled = self.mixToMonoEnabled
                 let wasRunning = engine.isRunning
                 if wasRunning {
                     engine.pause()

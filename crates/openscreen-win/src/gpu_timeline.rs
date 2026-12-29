@@ -864,7 +864,11 @@ impl ZeroCopyGpuPipeline {
                     let mini_w = 23.0_f32;
                     let mini_h = 16.0_f32.min((seg.rect.height - 6.0).max(10.0));
                     let lbl = if show_lbl {
-                        crate::ui_model::layout_preset_display_name(state, seg.preset)
+                        crate::ui_model::layout_choice_display_name(
+                            state,
+                            seg.preset,
+                            seg.pip_anchor,
+                        )
                     } else {
                         String::new()
                     };
@@ -889,7 +893,7 @@ impl ZeroCopyGpuPipeline {
                             width: mini_w,
                             height: mini_h,
                         };
-                        self.draw_layout_preset_mini(mini_r, seg.preset, 1.0)?;
+                        self.draw_layout_preset_mini(mini_r, seg.preset, seg.pip_anchor, 1.0)?;
                         if show_lbl && lbl_w > 6.0 {
                             self.draw_text(
                                 &lbl,

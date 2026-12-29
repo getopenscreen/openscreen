@@ -27,6 +27,7 @@ public struct FloatingInspectorView: View {
     @State private var webcamCropPanStart: WebcamCropRect?
     @State private var webcamCropHandleStart: WebcamCropRect?
     @State private var webcamCropPinchStart: WebcamCropRect?
+    @State private var lutImportError: String?
 
     public init(
         controller: AppDocumentController,
@@ -1004,6 +1005,165 @@ public struct FloatingInspectorView: View {
                     palette: p
                 )
             }
+
+            Rectangle().fill(p.borderSoft).frame(height: 1)
+
+            colorLutSection(palette: p)
+        }
+    }
+
+    private func colorLutSection(palette p: ResolvedThemePalette) -> some View {
+        let builtinPresets: [(id: String, label: String)] = [
+            ("none", i18n.string("inspector.lutNone", fallback: "None")),
+            ("crisp-studio", i18n.string("inspector.lutCrispStudio", fallback: "Crisp Studio")),
+            ("cinematic-warm", i18n.string("inspector.lutCinematicWarm", fallback: "Cinematic Warm")),
+            ("teal-orange", i18n.string("inspector.lutTealOrange", fallback: "Teal & Orange")),
+            ("moody-film", i18n.string("inspector.lutMoodyFilm", fallback: "Moody Film")),
+            ("kodak-2383", i18n.string("inspector.lutKodak2383", fallback: "Film 2383")),
+            ("fuji-classic", i18n.string("inspector.lutFujiClassic", fallback: "Classic Chrome")),
+            ("clean-bw", i18n.string("inspector.lutCleanBw", fallback: "Clean B&W")),
+        ]
+        let customPath = controller.composition.lutCustomPath
+        let isActive = controller.composition.lutPreset != "none" || (customPath != nil && !(customPath?.isEmpty ?? true))
+        let currentLabel: String = {
+            if let cp = customPath, !cp.isEmpty, controller.composition.lutPreset == "custom" {
+                return URL(fileURLWithPath: cp).lastPathComponent
+            }
+            return builtinPresets.first(where: { $0.id == controller.composition.lutPreset })?.label
+                ?? i18n.string("inspector.lutNone", fallback: "None")
+        }()
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(i18n.string("inspector.colorGrade", fallback: "Color grade (LUT)"))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(p.fg2)
+
+            Menu {
+                ForEach(builtinPresets, id: \.id) { item in
+                    Button {
+                        lutImportError = nil
+                        controller.mutateComposition { comp in
+                            comp.lutPreset = item.id
+                            comp.lutCustomPath = nil
+                        }
+                    } label: {
+                        HStack {
+                            Text(item.label)
+                            if controller.composition.lutPreset == item.id && customPath == nil {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+                if let cp = customPath, !cp.isEmpty {
+                    Divider()
+                    Button {
+                        lutImportError = nil
+                        controller.mutateComposition { comp in
+                            comp.lutPreset = "custom"
+                        }
+                    } label: {
+                        HStack {
+                            Text(URL(fileURLWithPath: cp).lastPathComponent)
+                            if controller.composition.lutPreset == "custom" {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(currentLabel)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.fgEmphasis)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.muted)
+                }
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 30)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(isActive ? p.brand : p.border, lineWidth: 1))
+            }
+            .buttonStyle(.osPlain)
+            .accessibilityIdentifier("fx.color_lut")
+
+            HStack(spacing: 6) {
+                Button {
+                    let panel = NSOpenPanel()
+                    panel.allowsMultipleSelection = false
+                    panel.canChooseDirectories = false
+                    if let cubeType = UTType(filenameExtension: "cube") {
+                        panel.allowedContentTypes = [cubeType]
+                    }
+                    if panel.runModal() == .OK, let url = panel.url {
+                        do {
+                            _ = try OpenScreenEngine.validateCubeFile(path: url.path)
+                            lutImportError = nil
+                            controller.mutateComposition { comp in
+                                comp.lutPreset = "custom"
+                                comp.lutCustomPath = url.path
+                            }
+                        } catch {
+                            lutImportError = i18n.string("inspector.lutInvalidFile", fallback: "Invalid .cube LUT file")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        LucideIconView("upload", size: 12, strokeWidth: 1.8, fallback: "square.and.arrow.down")
+                        Text(i18n.string("inspector.lutImportCube", fallback: "Import .cube…"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(p.fg2)
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border, lineWidth: 1))
+                }
+                .buttonStyle(.osPlain)
+
+                if isActive {
+                    Button {
+                        lutImportError = nil
+                        controller.mutateComposition { comp in
+                            comp.lutPreset = "none"
+                            comp.lutCustomPath = nil
+                            comp.lutIntensity = 1.0
+                        }
+                    } label: {
+                        Text(i18n.string("inspector.lutReset", fallback: "Reset"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 28)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.osPlain)
+                }
+            }
+
+            if let err = lutImportError {
+                Text(err)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.red)
+            }
+
+            if isActive {
+                sliderRow(
+                    i18n.string("inspector.lutIntensity", fallback: "Intensity"),
+                    value: $controller.composition.lutIntensity,
+                    range: 0...1,
+                    suffix: "%",
+                    scale: 100,
+                    resetValue: 1.0,
+                    undoComposition: true,
+                    palette: p
+                )
+            }
         }
     }
 
@@ -1084,28 +1244,36 @@ public struct FloatingInspectorView: View {
                 .accessibilityIdentifier("no-webcam-notice")
             }
 
+            let defaultAnchorKebab = AppDocumentController.webcamAnchorKebab(from: controller.composition.webcamAnchor)
+            let activeTile = LayoutTileChoice.from(
+                preset: controller.composition.layoutPreset,
+                pipAnchorKebab: controller.composition.layoutPreset == .pictureInPicture ? defaultAnchorKebab : nil
+            )
             HStack(spacing: 6) {
                 Text(i18n.string("inspector.preset")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                Text(i18n.layoutPresetLabel(controller.composition.layoutPreset))
+                Text(i18n.layoutRegionLabel(
+                    preset: controller.composition.layoutPreset,
+                    pipAnchorKebab: controller.composition.layoutPreset == .pictureInPicture ? defaultAnchorKebab : nil
+                ))
                     .font(.system(size: 12))
                     .foregroundStyle(p.muted)
             }
             Text(i18n.string("inspector.entireVideo")).font(.system(size: 11.5)).foregroundStyle(p.muted)
 
-            // 5 visual layout preset tiles
-            HStack(spacing: 6) {
-                ForEach(LayoutPresetModel.allCases, id: \.self) { preset in
-                    let active = controller.composition.layoutPreset == preset
+            // 8 first-class layout tiles (`lay.pip_positioned_presets`: 4 positioned PiP corners + 4 layout modes)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(LayoutTileChoice.allCases) { tile in
+                    let active = activeTile == tile
                     Button {
-                        controller.mutateComposition { $0.layoutPreset = preset }
+                        controller.selectDefaultLayoutTile(tile)
                     } label: {
-                        layoutMiniGlyph(preset, active: active, palette: p)
+                        layoutMiniGlyph(tile.preset, pipAnchorKebab: tile.pipAnchorKebab, active: active, palette: p)
                             .frame(maxWidth: .infinity, minHeight: 34)
                             .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                     }
                     .buttonStyle(.osPlain)
-                    .help(osNative: i18n.layoutPresetLabel(preset))
+                    .help(osNative: i18n.layoutTileLabel(tile))
                 }
             }
 
@@ -1730,15 +1898,23 @@ public struct FloatingInspectorView: View {
         }
     }
 
-    private func layoutMiniGlyph(_ preset: LayoutPresetModel, active: Bool, palette p: ResolvedThemePalette) -> some View {
+    private func layoutMiniGlyph(
+        _ preset: LayoutPresetModel,
+        pipAnchorKebab: String? = nil,
+        active: Bool,
+        palette p: ResolvedThemePalette
+    ) -> some View {
         let accent = active ? p.brand : p.muted.opacity(0.75)
+        let anc = (pipAnchorKebab ?? "bottom-right").lowercased()
+        let pipOx: CGFloat = anc.hasSuffix("left") ? -7.0 : (anc.hasSuffix("right") ? 7.0 : 0.0)
+        let pipOy: CGFloat = anc.hasPrefix("top") ? -3.0 : (anc.hasPrefix("bottom") ? 3.0 : 0.0)
         return ZStack {
             RoundedRectangle(cornerRadius: 3)
                 .stroke(accent, lineWidth: 1.2)
                 .frame(width: 24, height: 15)
             switch preset {
             case .pictureInPicture:
-                Circle().fill(accent).frame(width: 5, height: 5).offset(x: 7, y: 3)
+                Circle().fill(accent).frame(width: 5, height: 5).offset(x: pipOx, y: pipOy)
             case .dualFrame:
                 HStack(spacing: 2) {
                     Rectangle().fill(accent.opacity(0.35)).frame(width: 11, height: 11)
@@ -1979,6 +2155,51 @@ public struct FloatingInspectorView: View {
                         .foregroundStyle(p.muted)
                 }
             }
+
+            HStack {
+                Text(i18n.string("settings.audio.mixToMono", fallback: isFrench ? "Mixer stéréo en mono" : "Mix stereo to mono"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { controller.composition.mixToMono },
+                    set: { val in
+                        controller.mutateComposition { $0.mixToMono = val }
+                        LiveAudioEngine.shared.setMixToMonoEnabled(val)
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(p.brand)
+                .accessibilityIdentifier("aud.mix_to_mono")
+                .osInteractiveCursor()
+            }
+            .help(i18n.string("settings.audio.mixToMonoHint", fallback: "Combines left and right channels equally — fixes single-channel XLR or audio interface microphones"))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(i18n.string("settings.audio.loudnessPreset", fallback: isFrench ? "Normalisation du volume" : "Loudness normalization"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                Picker("", selection: Binding(
+                    get: { controller.composition.loudnessPreset },
+                    set: { val in
+                        controller.mutateComposition { $0.loudnessPreset = val }
+                    }
+                )) {
+                    Text(i18n.string("settings.audio.loudnessOff", fallback: isFrench ? "Désactivée" : "Off")).tag("off")
+                    Text(i18n.string("settings.audio.loudnessBroadcast", fallback: "Broadcast (−23 LUFS)")).tag("broadcast")
+                    Text(i18n.string("settings.audio.loudnessPodcast", fallback: "Podcast (−16 LUFS)")).tag("podcast")
+                    Text(i18n.string("settings.audio.loudnessYouTube", fallback: "YouTube (−14 LUFS)")).tag("youtube")
+                    Text(i18n.string("settings.audio.loudnessLoud", fallback: isFrench ? "Fort (−12 LUFS)" : "Loud (−12 LUFS)")).tag("loud")
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .accessibilityIdentifier("aud.loudness_preset")
+                .osInteractiveCursor()
+            }
+            .help(i18n.string("settings.audio.loudnessPresetHint", fallback: "Target integrated loudness for voice playback and export"))
 
             // An older project can still mute its whole recording. The switch only shows there,
             // to be turned off, and then it is gone.
@@ -2528,6 +2749,11 @@ public struct FloatingInspectorView: View {
 
         case let .layoutRegion(id):
             if let region = (controller.document.layoutRegions ?? []).first(where: { $0.id == id }) {
+                let defaultAnchorKebab = AppDocumentController.webcamAnchorKebab(from: controller.composition.webcamAnchor)
+                let effectiveAnchor = region.preset == .pictureInPicture ? (region.pipAnchor ?? defaultAnchorKebab) : nil
+                let activeTile = LayoutTileChoice.from(preset: region.preset, pipAnchorKebab: effectiveAnchor)
+                let segIdx = controller.coalescedLayoutPills.firstIndex(where: { $0.contains(id: id) }) ?? 0
+                let canDelete = segIdx > 0
                 VStack(alignment: .leading, spacing: 14) {
                     liveSpanReadoutRow(
                         for: .layoutRegion(id: id),
@@ -2539,24 +2765,27 @@ public struct FloatingInspectorView: View {
                         Text(i18n.string("inspector.preset"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(p.fg2)
-                        Text(i18n.layoutPresetLabel(region.preset))
+                        Text(i18n.layoutRegionLabel(preset: region.preset, pipAnchorKebab: effectiveAnchor))
                             .font(.system(size: 12))
                             .foregroundStyle(p.muted)
                     }
-                    let canDelete = (controller.coalescedLayoutPills.firstIndex(where: { $0.contains(id: id) }) ?? 0) > 0
-                    HStack(spacing: 6) {
-                        ForEach(LayoutPresetModel.allCases, id: \.self) { preset in
-                            let active = region.preset == preset
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                        ForEach(LayoutTileChoice.allCases) { tile in
+                            let active = activeTile == tile
                             Button {
-                                controller.setLayoutRegionPreset(id: id, preset: preset)
+                                controller.setLayoutRegionPreset(
+                                    id: id,
+                                    preset: tile.preset,
+                                    pipAnchor: tile.pipAnchorKebab
+                                )
                             } label: {
-                                layoutMiniGlyph(preset, active: active, palette: p)
+                                layoutMiniGlyph(tile.preset, pipAnchorKebab: tile.pipAnchorKebab, active: active, palette: p)
                                     .frame(maxWidth: .infinity, minHeight: 34)
                                     .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                             }
                             .buttonStyle(.osPlain)
-                            .help(osNative: i18n.layoutPresetLabel(preset))
+                            .help(osNative: i18n.layoutTileLabel(tile))
                         }
                     }
                     if canDelete {

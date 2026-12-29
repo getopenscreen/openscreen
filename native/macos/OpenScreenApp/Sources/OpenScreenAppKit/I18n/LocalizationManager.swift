@@ -130,6 +130,39 @@ public final class LocalizationManager: ObservableObject {
         }
     }
 
+    public func layoutTileLabel(_ tile: LayoutTileChoice) -> String {
+        switch tile {
+        case .pipBottomRight: return string("timeline.layouts.pip-bottom-right", fallback: string("layout.pipBottomRight"))
+        case .pipBottomLeft: return string("timeline.layouts.pip-bottom-left", fallback: string("layout.pipBottomLeft"))
+        case .pipTopLeft: return string("timeline.layouts.pip-top-left", fallback: string("layout.pipTopLeft"))
+        case .pipTopRight: return string("timeline.layouts.pip-top-right", fallback: string("layout.pipTopRight"))
+        case .dualFrame: return layoutPresetLabel(.dualFrame)
+        case .verticalStack: return layoutPresetLabel(.verticalStack)
+        case .cameraOnly: return layoutPresetLabel(.cameraOnly)
+        case .noWebcam: return layoutPresetLabel(.noWebcam)
+        }
+    }
+
+    public func layoutTileShortLabel(_ tile: LayoutTileChoice) -> String {
+        switch tile {
+        case .pipBottomRight: return string("settings.layout.anchors.bottomRight", fallback: "Bottom right")
+        case .pipBottomLeft: return string("settings.layout.anchors.bottomLeft", fallback: "Bottom left")
+        case .pipTopLeft: return string("settings.layout.anchors.topLeft", fallback: "Top left")
+        case .pipTopRight: return string("settings.layout.anchors.topRight", fallback: "Top right")
+        case .dualFrame: return layoutPresetLabel(.dualFrame)
+        case .verticalStack: return layoutPresetLabel(.verticalStack)
+        case .cameraOnly: return layoutPresetLabel(.cameraOnly)
+        case .noWebcam: return layoutPresetLabel(.noWebcam)
+        }
+    }
+
+    public func layoutRegionLabel(preset: LayoutPresetModel, pipAnchorKebab: String?) -> String {
+        if let tile = LayoutTileChoice.from(preset: preset, pipAnchorKebab: pipAnchorKebab) {
+            return layoutTileLabel(tile)
+        }
+        return layoutPresetLabel(preset)
+    }
+
     public func modeLabel(_ mode: EditorMode) -> String {
         switch mode {
         case .media: return string("mode.media")
@@ -277,6 +310,19 @@ public final class LocalizationManager: ObservableObject {
             "inspector.roundness": "Roundness",
             "inspector.motion": "Motion",
             "inspector.motionBlur": "Motion blur",
+            "inspector.colorGrade": "Color grade (LUT)",
+            "inspector.lutNone": "None",
+            "inspector.lutCrispStudio": "Crisp Studio",
+            "inspector.lutCinematicWarm": "Cinematic Warm",
+            "inspector.lutTealOrange": "Teal & Orange",
+            "inspector.lutMoodyFilm": "Moody Film",
+            "inspector.lutKodak2383": "Film 2383",
+            "inspector.lutFujiClassic": "Classic Chrome",
+            "inspector.lutCleanBw": "Clean B&W",
+            "inspector.lutImportCube": "Import .cube…",
+            "inspector.lutIntensity": "Intensity",
+            "inspector.lutReset": "Reset",
+            "inspector.lutInvalidFile": "Invalid .cube LUT file",
             "inspector.preset": "Preset",
             "inspector.entireVideo": "Entire video",
             "inspector.webcamSettings": "Webcam settings · entire video",
@@ -352,6 +398,10 @@ public final class LocalizationManager: ObservableObject {
             "inspector.gain": "Gain",
             "inspector.selection": "Selection",
             "layout.pictureInPicture": "Picture in Picture",
+            "layout.pipBottomRight": "PiP · Bottom right",
+            "layout.pipBottomLeft": "PiP · Bottom left",
+            "layout.pipTopLeft": "PiP · Top left",
+            "layout.pipTopRight": "PiP · Top right",
             "layout.dualFrame": "Dual Frame",
             "layout.verticalStack": "Vertical Stack",
             "layout.cameraOnly": "Camera Only",
@@ -738,6 +788,19 @@ public final class LocalizationManager: ObservableObject {
             "inspector.roundness": "Arrondi",
             "inspector.motion": "Mouvement",
             "inspector.motionBlur": "Flou de mouvement",
+            "inspector.colorGrade": "Étalonnage (LUT)",
+            "inspector.lutNone": "Aucun",
+            "inspector.lutCrispStudio": "Studio Net",
+            "inspector.lutCinematicWarm": "Cinéma Chaud",
+            "inspector.lutTealOrange": "Sarcelle & Orange",
+            "inspector.lutMoodyFilm": "Film Sombre",
+            "inspector.lutKodak2383": "Film 2383",
+            "inspector.lutFujiClassic": "Classic Chrome",
+            "inspector.lutCleanBw": "N&B Net",
+            "inspector.lutImportCube": "Importer .cube…",
+            "inspector.lutIntensity": "Intensité",
+            "inspector.lutReset": "Réinitialiser",
+            "inspector.lutInvalidFile": "Fichier LUT .cube invalide",
             "inspector.preset": "Préréglage",
             "inspector.entireVideo": "Toute la vidéo",
             "inspector.webcamSettings": "Réglages webcam · toute la vidéo",
@@ -813,6 +876,10 @@ public final class LocalizationManager: ObservableObject {
             "inspector.gain": "Gain",
             "inspector.selection": "Sélection",
             "layout.pictureInPicture": "Incrustation",
+            "layout.pipBottomRight": "Incrustation · Bas droite",
+            "layout.pipBottomLeft": "Incrustation · Bas gauche",
+            "layout.pipTopLeft": "Incrustation · Haut gauche",
+            "layout.pipTopRight": "Incrustation · Haut droite",
             "layout.dualFrame": "Double cadre",
             "layout.verticalStack": "Empilement vertical",
             "layout.cameraOnly": "Caméra seule",
@@ -1229,6 +1296,19 @@ public final class LocalizationManager: ObservableObject {
             "inspector.roundness": "گردی گوشه‌ها",
             "inspector.motion": "حرکت",
             "inspector.motionBlur": "محوشدگی حرکت",
+            "inspector.colorGrade": "درجه‌بندی رنگ (LUT)",
+            "inspector.lutNone": "هیچ‌کدام",
+            "inspector.lutCrispStudio": "استودیوی شفاف",
+            "inspector.lutCinematicWarm": "سینمایی گرم",
+            "inspector.lutTealOrange": "فیروزه‌ای و نارنجی",
+            "inspector.lutMoodyFilm": "فیلم تاریک",
+            "inspector.lutKodak2383": "Film 2383",
+            "inspector.lutFujiClassic": "Classic Chrome",
+            "inspector.lutCleanBw": "سیاه‌وسفید شفاف",
+            "inspector.lutImportCube": "وارد کردن .cube…",
+            "inspector.lutIntensity": "شدت",
+            "inspector.lutReset": "بازنشانی",
+            "inspector.lutInvalidFile": "فایل LUT .cube نامعتبر است",
             "inspector.preset": "پیش‌تنظیم",
             "inspector.entireVideo": "کل ویدیو",
             "inspector.webcamSettings": "تنظیمات وب‌کم · کل ویدیو",
@@ -1311,6 +1391,10 @@ public final class LocalizationManager: ObservableObject {
             "settings.effects.recordingWhole": "کامل",
             "settings.effects.recordingFollow": "دنبال کردن نشانگر",
             "layout.pictureInPicture": "تصویر در تصویر",
+            "layout.pipBottomRight": "تصویر در تصویر · پایین راست",
+            "layout.pipBottomLeft": "تصویر در تصویر · پایین چپ",
+            "layout.pipTopLeft": "تصویر در تصویر · بالا چپ",
+            "layout.pipTopRight": "تصویر در تصویر · بالا راست",
             "layout.dualFrame": "دو قاب هم‌زمان",
             "layout.verticalStack": "چیدمان عمودی",
             "layout.cameraOnly": "فقط دوربین",

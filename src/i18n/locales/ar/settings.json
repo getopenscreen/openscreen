@@ -136,7 +136,22 @@
 		"shadowNone": "بلا",
 		"shadowLight": "خفيف",
 		"shadowMedium": "متوسط",
-		"shadowStrong": "قوي"
+		"shadowStrong": "قوي",
+		"colorGrade": "تدرج الألوان (LUT)",
+		"lutPreset": "المظهر",
+		"lutNone": "بلا",
+		"lutCrispStudio": "استوديو نقي",
+		"lutCinematicWarm": "سينمائي دافئ",
+		"lutTealOrange": "أزرق مخضر وبرتقالي",
+		"lutMoodyFilm": "فيلم داكن",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "أبيض وأسود نقي",
+		"lutCustom": "LUT مخصص",
+		"lutImportCube": "استيراد .cube…",
+		"lutIntensity": "الشدة",
+		"lutReset": "إعادة تعيين",
+		"lutInvalidFile": "ملف LUT .cube غير صالح"
 	},
 	"stylePresets": {
 		"button": "الإعدادات المسبقة",
@@ -421,7 +436,16 @@
 		"echoCancellation": "إلغاء صدى مكبرات الصوت",
 		"echoCancellationHint": "يزيل تسرب صوت السماعات من الميكروفون دون خفض صوت النظام",
 		"echoCancellationNoRef": "لا يوجد مرجع لصوت النظام في هذا التسجيل",
-		"echoCancellationProcessing": "جارٍ إزالة صدى السماعات…"
+		"echoCancellationProcessing": "جارٍ إزالة صدى السماعات…",
+		"mixToMono": "مزج الستيريو إلى أحادي",
+		"mixToMonoHint": "يدمج القناتين اليسرى واليمنى بالتساوي — يصلح ميكروفونات XLR أو واجهات الصوت أحادية القناة",
+		"loudnessPreset": "توحيد مستوى الصوت",
+		"loudnessPresetHint": "مستوى الصوت المتكامل المستهدف لمعاينة الصوت وتصديره",
+		"loudnessOff": "إيقاف",
+		"loudnessBroadcast": "بث (−23 LUFS)",
+		"loudnessPodcast": "بودكاست (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "مرتفع (−12 LUFS)"
 	},
 	"language": {
 		"title": "اللغة"

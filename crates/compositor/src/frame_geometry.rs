@@ -3639,11 +3639,19 @@ pub fn plan_frame(input: &FrameGeometryInput) -> FrameGeometry {
         // sa marge aux deux bords, une caméra de milieu de bord reste centrée sur lui. Rétrécir
         // vers son propre centre l'arrachait de son coin pendant chaque zoom. Sans ancre (vieux
         // payload), le centre.
-        let anchor = scene.map(|s| s.layout.webcam_anchor_fractions()).unwrap_or([0.5, 0.5]);
-        let scale_anchored = |dst: [f32; 4], s: f32| -> [f32; 4] {
-            let (ax, ay) = (dst[0] + dst[2] * anchor[0], dst[1] + dst[3] * anchor[1]);
+        let anchor = sampled_layout
+            .as_ref()
+            .and_then(|s| s.webcam_anchor_fractions)
+            .or_else(|| scene.map(|s| s.layout.webcam_anchor_fractions()))
+            .unwrap_or([0.5, 0.5]);
+        let anchor_prev = previous_layout
+            .as_ref()
+            .and_then(|s| s.webcam_anchor_fractions)
+            .unwrap_or(anchor);
+        let scale_anchored = |dst: [f32; 4], s: f32, anc: [f32; 2]| -> [f32; 4] {
+            let (ax, ay) = (dst[0] + dst[2] * anc[0], dst[1] + dst[3] * anc[1]);
             let (nw, nh) = (dst[2] * s, dst[3] * s);
-            [ax - nw * anchor[0], ay - nh * anchor[1], nw, nh]
+            [ax - nw * anc[0], ay - nh * anc[1], nw, nh]
         };
         // Le crop de l'utilisateur (dialogue "Edit clip") a son PROPRE ratio (ex. une bande
         // verticale 9:16 recadrée dans une source 16:9) — le zoom appliqué ensuite (§
@@ -3892,12 +3900,12 @@ pub fn plan_frame(input: &FrameGeometryInput) -> FrameGeometry {
         // préserve l'ancre et l'aspect), et le rect est dessiné tel quel : le render target porte
         // la géométrie de sortie, rien ne le déforme après coup.
         let mut w_dst = if app_webcam_rect.is_some() {
-            scale_anchored(p.webcam.dst, webcam_size_scale)
+            scale_anchored(p.webcam.dst, webcam_size_scale, anchor)
         } else {
             fit_cam_aspect(scale_corner_br(p.webcam.dst, webcam_size_scale))
         };
         let mut w_dst_prev = if app_webcam_rect.is_some() {
-            scale_anchored(pp.webcam.dst, webcam_size_scale_prev)
+            scale_anchored(pp.webcam.dst, webcam_size_scale_prev, anchor_prev)
         } else {
             fit_cam_aspect(scale_corner_br(pp.webcam.dst, webcam_size_scale_prev))
         };
@@ -5338,7 +5346,8 @@ mod tests {
                 webcam_rect: camera, screen_radius_frac: None, webcam_radius_frac: Some(0.0),
                 webcam_shape: Some("rectangle".to_owned()), screen_cover: false,
             },
-            webcam_reactive_zoom: false, from_layout: None, from_preset: None, from_webcam_reactive_zoom: None,
+            webcam_reactive_zoom: false, webcam_anchor: None, from_layout: None, from_preset: None,
+            from_webcam_reactive_zoom: None, from_webcam_anchor: None,
             keep_screen_clip_from_sec: None, transition_start_sec: start, transition_sec: 0.0,
         }
     }
@@ -5628,6 +5637,111 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn pip_bottom_left_glides_smoothly_to_top_right_then_glides_to_dual_frame() {
+        use crate::scene::SceneRect;
+        let cfg = crate::config::all().pop().expect("compositor config");
+
+        let screen_pip = SceneRect { x: 0.08, y: 0.08, width: 0.84, height: 0.84 };
+        let screen_dual = SceneRect { x: 0.04, y: 0.16, width: 0.56, height: 0.68 };
+        let cam_bl = SceneRect { x: 0.02, y: 0.72, width: 0.16, height: 0.24 };
+        let cam_tr = SceneRect { x: 0.82, y: 0.04, width: 0.16, height: 0.24 };
+        let cam_dual = SceneRect { x: 0.62, y: 0.16, width: 0.34, height: 0.68 };
+
+        let mut seg0 = layout_region("picture-in-picture", 0.0, 4.0, Some(cam_bl));
+        seg0.layout.screen_rect = screen_pip;
+        seg0.layout.webcam_radius_frac = Some(0.5);
+        seg0.layout.webcam_shape = Some("square".to_owned());
+        seg0.webcam_anchor = Some("bottom-left".to_owned());
+        seg0.webcam_reactive_zoom = true;
+
+        let mut seg1 = layout_region("picture-in-picture", 4.0, 8.0, Some(cam_tr));
+        seg1.layout.screen_rect = screen_pip;
+        seg1.layout.webcam_radius_frac = Some(0.5);
+        seg1.layout.webcam_shape = Some("square".to_owned());
+        seg1.webcam_anchor = Some("top-right".to_owned());
+        seg1.webcam_reactive_zoom = true;
+        seg1.from_layout = Some(seg0.layout.clone());
+        seg1.from_preset = Some("picture-in-picture".to_owned());
+        seg1.from_webcam_reactive_zoom = Some(true);
+        seg1.from_webcam_anchor = Some("bottom-left".to_owned());
+        seg1.transition_start_sec = 4.0;
+        seg1.transition_sec = 0.2;
+
+        let mut seg2_dual = layout_region("dual-frame", 8.0, 12.0, Some(cam_dual));
+        seg2_dual.layout.screen_rect = screen_dual;
+        seg2_dual.layout.screen_cover = true;
+        seg2_dual.layout.screen_radius_frac = Some(0.06);
+        seg2_dual.layout.webcam_radius_frac = Some(0.06);
+        seg2_dual.from_layout = Some(seg1.layout.clone());
+        seg2_dual.from_preset = Some("picture-in-picture".to_owned());
+        seg2_dual.from_webcam_reactive_zoom = Some(true);
+        seg2_dual.from_webcam_anchor = Some("top-right".to_owned());
+        seg2_dual.transition_start_sec = 8.0;
+        seg2_dual.transition_sec = 0.2;
+
+        let mut scene = golden_scene();
+        scene.effects.motion_blur = 0.8;
+        scene.layout.webcam_anchor = Some("bottom-left".to_owned());
+        scene.layout_regions = vec![seg0.clone(), seg1.clone(), seg2_dual];
+
+        let sample = |sc: &Scene, t: f32| {
+            let mut input = golden_input(sc, &cfg);
+            input.render_px = [1920.0, 1080.0];
+            input.live.has_webcam = true;
+            input.timeline_t_override = Some(t);
+            plan_frame(&input)
+        };
+
+        let at_bl = sample(&scene, 3.9);
+        let at_mid = sample(&scene, 4.1); // exact midpoint: smoothstep(0.5) == 0.5
+        let at_tr = sample(&scene, 4.25);
+
+        // Camera bubble glides smoothly across canvas from Bottom-Left to Top-Right
+        assert!((at_bl.w_dst[0] - cam_bl.x).abs() < 1e-4);
+        assert!((at_bl.w_dst[1] - cam_bl.y).abs() < 1e-4);
+        let mid_x = (cam_bl.x + cam_tr.x) * 0.5;
+        let mid_y = (cam_bl.y + cam_tr.y) * 0.5;
+        assert!((at_mid.w_dst[0] - mid_x).abs() < 1e-4, "midpoint x expected {mid_x}, got {}", at_mid.w_dst[0]);
+        assert!((at_mid.w_dst[1] - mid_y).abs() < 1e-4, "midpoint y expected {mid_y}, got {}", at_mid.w_dst[1]);
+        assert!((at_tr.w_dst[0] - cam_tr.x).abs() < 1e-4);
+        assert!((at_tr.w_dst[1] - cam_tr.y).abs() < 1e-4);
+        // Screen footage remains completely continuous with zero glitch during PiP corner glide
+        assert_eq!(at_bl.s_dst, at_mid.s_dst);
+        assert_eq!(at_mid.s_dst, at_tr.s_dst);
+
+        // Smooth transition into Side-by-Side (DualFrame) interpolates both screen and camera rects
+        let at_dual_mid = sample(&scene, 8.1);
+        assert!((at_dual_mid.w_dst[0] - (cam_tr.x + cam_dual.x) * 0.5).abs() < 1e-4);
+        assert!((at_dual_mid.w_dst[1] - (cam_tr.y + cam_dual.y) * 0.5).abs() < 1e-4);
+        assert!((at_dual_mid.s_dst[0] - (screen_pip.x + screen_dual.x) * 0.5).abs() < 1e-4);
+        let at_dual_end = sample(&scene, 8.3);
+        assert_eq!(at_dual_end.scene_preset.as_deref(), Some("dual-frame"));
+        assert!((at_dual_end.w_dst[0] - cam_dual.x).abs() < 1e-4);
+        assert!((at_dual_end.s_dst[0] - screen_dual.x).abs() < 1e-4);
+
+        // Reactive zoom continuity across PiP-BL -> PiP-TR (per-segment anchor interpolation!)
+        let mut zoomed = zoomed_golden_scene();
+        zoomed.zoom_regions[0].start_sec = 2.0;
+        zoomed.zoom_regions[0].end_sec = 7.0;
+        zoomed.zoom_regions[0].scale = 2.0;
+        zoomed.layout.webcam_reactive_zoom = true;
+        zoomed.layout.webcam_anchor = Some("bottom-right".to_owned());
+        zoomed.layout_regions = vec![seg0, seg1];
+        for edge in [4.0_f32, 4.2_f32] {
+            let a = sample(&zoomed, edge - 0.00001);
+            let b = sample(&zoomed, edge + 0.00001);
+            for k in 0..4 {
+                assert!(
+                    (a.w_dst[k] - b.w_dst[k]).abs() < 1e-4,
+                    "reactive-zoom PiP-BL -> PiP-TR edge {edge} jumped on axis {k}: {:?} -> {:?}",
+                    a.w_dst,
+                    b.w_dst
+                );
             }
         }
     }

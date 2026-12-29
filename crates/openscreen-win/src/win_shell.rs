@@ -5541,6 +5541,7 @@ impl Win32PilotSession {
                 }
             }
             if !self.ctx.hud.accessibility.prefers_opaque()
+                && self.ctx.hud.glass_theme == crate::win_design::HudGlassTheme::Adaptive
                 && self.ctx.hud_last_backdrop_sample.elapsed().as_millis() >= 500
             {
                 let scale = (window_dpi(self.hud_hwnd) / 96.0).max(1.0);
@@ -16573,6 +16574,49 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 sync_hud_popover(ctx);
                 ctx.hud_needs_paint = true;
                 ctx.needs_render = true;
+            }
+            HudPopoverAction::SwitchSettingsTab(tab) => {
+                ctx.hud.settings_tab = tab;
+                ctx.hud.popover_scroll_y = 0.0;
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+            }
+            HudPopoverAction::CycleHudTheme => {
+                ctx.hud.glass_theme = ctx.hud.glass_theme.next();
+                if ctx.hud.glass_theme == crate::win_design::HudGlassTheme::Adaptive
+                    && !ctx.hud.accessibility.prefers_opaque()
+                {
+                    let scale = (window_dpi(ctx.hud_hwnd) / 96.0).max(1.0);
+                    ctx.hud.adaptive_dark_backdrop =
+                        sample_hud_backdrop_is_dark(ctx.hud.bar_rect, scale);
+                }
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+            }
+            HudPopoverAction::ToggleBarLayout => {
+                execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::ToggleLayout);
+            }
+            HudPopoverAction::OpenLanguageMenuFromSettings => {
+                ctx.hud.popover_scroll_y = 0.0;
+                ctx.hud.open_popover = HudPopoverKind::LanguageMenu;
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+            }
+            HudPopoverAction::OpenGlobalHotkeys => unsafe {
+                ctx.hud.open_popover = HudPopoverKind::None;
+                sync_hud_popover(ctx);
+                ctx.state.dialog = ActiveDialog::Shortcuts;
+                let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
+                let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
+                let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(ctx.editor_hwnd);
+                sync_floating_camera_preview(ctx);
+                sync_live_camera_stream(ctx);
+                ctx.layout_dirty = true;
+                ctx.needs_render = true;
+            },
+            HudPopoverAction::HideHudFromSettings => {
+                execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::HideHud);
             }
             HudPopoverAction::CheckForUpdates => {
                 if !ctx.hud.managed_install_channel && ctx.capture.is_none() {

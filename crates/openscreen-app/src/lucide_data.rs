@@ -20,6 +20,7 @@ pub enum VectorIcon {
     PanelLeft,
     ChevronDown,
     ChevronRight,
+    ArrowRight,
     ChevronLeft,
     Undo2,
     Redo2,
@@ -105,6 +106,7 @@ pub const ALL_VECTOR_ICONS: &[VectorIcon] = &[
     VectorIcon::PanelLeft,
     VectorIcon::ChevronDown,
     VectorIcon::ChevronRight,
+    VectorIcon::ArrowRight,
     VectorIcon::ChevronLeft,
     VectorIcon::Undo2,
     VectorIcon::Redo2,
@@ -197,6 +199,10 @@ pub fn icon_shapes(icon: VectorIcon) -> &'static [SvgShape] {
         ],
         VectorIcon::ChevronRight => &[
             SvgShape::Path("m9 18 6-6-6-6"),
+        ],
+        VectorIcon::ArrowRight => &[
+            SvgShape::Path("M5 12h14"),
+            SvgShape::Path("m12 5 7 7-7 7"),
         ],
         VectorIcon::ChevronLeft => &[
             SvgShape::Path("m15 18-6-6 6-6"),
@@ -649,6 +655,7 @@ pub fn icon_name(icon: VectorIcon) -> &'static str {
         VectorIcon::PanelLeft => "panel-left",
         VectorIcon::ChevronDown => "chevron-down",
         VectorIcon::ChevronRight => "chevron-right",
+        VectorIcon::ArrowRight => "arrow-right",
         VectorIcon::ChevronLeft => "chevron-left",
         VectorIcon::Undo2 => "undo-2",
         VectorIcon::Redo2 => "redo-2",

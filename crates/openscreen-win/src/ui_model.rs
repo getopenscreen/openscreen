@@ -1775,10 +1775,20 @@ pub enum HudPopoverKind {
     LanguageMenu,
 }
 
+pub use crate::win_design::HudGlassTheme;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudSettingsTab {
+    #[default]
+    Devices,
+    General,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HudPopoverAction {
     Close,
     SwitchSourceTab(HudSourceTab),
+    SwitchSettingsTab(HudSettingsTab),
     RefreshSources,
     SelectSource(usize),
     SelectMic(usize),
@@ -1788,6 +1798,11 @@ pub enum HudPopoverAction {
     ToggleAutoZoom,
     ToggleKeystrokes,
     ToggleEchoCancellation,
+    CycleHudTheme,
+    ToggleBarLayout,
+    OpenLanguageMenuFromSettings,
+    OpenGlobalHotkeys,
+    HideHudFromSettings,
     CheckForUpdates,
     SelectLocale(String),
 }
@@ -1801,6 +1816,7 @@ pub enum HudPopoverItemKind {
     RadioRow,
     ToggleRow,
     QualityChip,
+    ActionRow { use_arrow: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1946,6 +1962,10 @@ pub struct HudPilotState {
     pub is_dragging: bool,
     /// `true` once smart tooltip delay (`250ms` cold, `0ms` warm sibling) has elapsed.
     pub tooltip_visible: bool,
+    /// Active capsule tab inside the Settings popover (`Devices` default | `General`).
+    pub settings_tab: HudSettingsTab,
+    /// User-selected glass preset (`Adaptive` default | `SolidWhite` | `LiquidWhite`).
+    pub glass_theme: HudGlassTheme,
 }
 
 impl HudPilotState {
@@ -2050,6 +2070,8 @@ impl HudPilotState {
             adaptive_dark_backdrop: false,
             is_dragging: false,
             tooltip_visible: false,
+            settings_tab: HudSettingsTab::Devices,
+            glass_theme: HudGlassTheme::Adaptive,
         };
         hud.recompute_layout();
         hud
@@ -2128,7 +2150,7 @@ impl HudPilotState {
             return None;
         }
         let pr = self.popover_rect?;
-        let header_h = 38.0_f32;
+        let header_h = 74.0_f32;
         let footer_h = self.device_settings_footer_reserve();
         Some(RectF {
             x: pr.x + 2.0,
@@ -2798,7 +2820,7 @@ impl HudPilotState {
             HudPopoverKind::DeviceSettings => {
                 let rtl = self.is_rtl();
                 let pw = 360.0_f32;
-                let header_h = 38.0_f32;
+                let header_h = 74.0_f32;
                 let mic_rows = mics.len().max(1) as f32;
                 let cam_rows = cams.len().max(1) as f32;
                 let row_h = 24.0_f32;
@@ -2816,14 +2838,19 @@ impl HudPilotState {
                 } else {
                     cam_rows * row_step + 30.0 + pv_h + 8.0
                 };
-                let body_content_h = 20.0
-                    + mic_rows * row_step
-                    + 56.0
-                    + cam_section_h
-                    + if show_auto_zoom { toggle_step } else { 0.0 }
-                    + toggle_step
-                    + if show_aec { toggle_step } else { 0.0 }
-                    + 6.0;
+                let body_content_h = match self.settings_tab {
+                    HudSettingsTab::Devices => {
+                        20.0
+                            + mic_rows * row_step
+                            + 56.0
+                            + cam_section_h
+                            + if show_auto_zoom { toggle_step } else { 0.0 }
+                            + toggle_step
+                            + if show_aec { toggle_step } else { 0.0 }
+                            + 6.0
+                    }
+                    HudSettingsTab::General => 5.0 * 34.0 + 16.0,
+                };
                 let full_content_h = header_h + body_content_h + footer_reserve;
                 let max_h = (self.bounds.height - 92.0).clamp(240.0, 602.0);
                 let ph = full_content_h.min(max_h);
@@ -2843,8 +2870,7 @@ impl HudPilotState {
                 let inset_left = pr.x + 12.0 + if rtl { scroll_gutter } else { 0.0 };
                 let inset_w = (pr.width - 24.0 - scroll_gutter).max(80.0);
 
-                // Push sticky header & footer items FIRST so they always win clicks over
-                // partially clipped scrollable rows in `hit_screen`.
+                // Push sticky header, capsule tabs & footer items FIRST so they always win clicks.
                 self.popover_items.push(HudPopoverItem {
                     id: "hud.pop.close".into(),
                     label: self.tr("launch.deviceSettings.close", "Close"),
@@ -2858,6 +2884,31 @@ impl HudPilotState {
                     active: false,
                     kind: HudPopoverItemKind::CloseButton,
                     action: HudPopoverAction::Close,
+                });
+                let tab_w = (pr.width - 32.0) * 0.5;
+                let tab_y = pr.y + 40.0;
+                let (dev_tab_x, gen_tab_x) = if rtl {
+                    (pr.x + 12.0 + tab_w + 8.0, pr.x + 12.0)
+                } else {
+                    (pr.x + 12.0, pr.x + 12.0 + tab_w + 8.0)
+                };
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.settingsTab.devices".into(),
+                    label: "Devices".into(),
+                    sublabel: String::new(),
+                    rect: RectF { x: dev_tab_x, y: tab_y, width: tab_w, height: 28.0 },
+                    active: self.settings_tab == HudSettingsTab::Devices,
+                    kind: HudPopoverItemKind::Tab,
+                    action: HudPopoverAction::SwitchSettingsTab(HudSettingsTab::Devices),
+                });
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.settingsTab.general".into(),
+                    label: "General".into(),
+                    sublabel: String::new(),
+                    rect: RectF { x: gen_tab_x, y: tab_y, width: tab_w, height: 28.0 },
+                    active: self.settings_tab == HudSettingsTab::General,
+                    kind: HudPopoverItemKind::Tab,
+                    action: HudPopoverAction::SwitchSettingsTab(HudSettingsTab::General),
                 });
                 if show_check_updates {
                     self.popover_items.push(HudPopoverItem {
@@ -2899,6 +2950,62 @@ impl HudPilotState {
                     kind: HudPopoverItemKind::QualityChip,
                     action: HudPopoverAction::ToggleCountdown,
                 });
+
+                if self.settings_tab == HudSettingsTab::General {
+                    self.popover_mic_meter_rect = None;
+                    self.popover_cam_preview_rect = None;
+                    let mut gy = vis_top + 8.0 - scroll;
+                    let rows = [
+                        (
+                            "hud.pop.general.theme",
+                            "Theme",
+                            self.glass_theme.label().to_string(),
+                            false,
+                            HudPopoverAction::CycleHudTheme,
+                        ),
+                        (
+                            "hud.pop.general.layout",
+                            "Bar Layout",
+                            if self.vertical_layout { "Vertical" } else { "Horizontal" }.to_string(),
+                            false,
+                            HudPopoverAction::ToggleBarLayout,
+                        ),
+                        (
+                            "hud.pop.general.language",
+                            "Language",
+                            locale_display_name(&self.active_locale).to_string(),
+                            false,
+                            HudPopoverAction::OpenLanguageMenuFromSettings,
+                        ),
+                        (
+                            "hud.pop.general.hotkeys",
+                            "Global Hotkeys",
+                            "Edit".to_string(),
+                            true,
+                            HudPopoverAction::OpenGlobalHotkeys,
+                        ),
+                        (
+                            "hud.pop.general.hide",
+                            "Hide recording bar",
+                            String::new(),
+                            false,
+                            HudPopoverAction::HideHudFromSettings,
+                        ),
+                    ];
+                    for (id, label, sublabel, use_arrow, action) in rows {
+                        self.popover_items.push(HudPopoverItem {
+                            id: id.into(),
+                            label: label.into(),
+                            sublabel,
+                            rect: RectF { x: row_left, y: gy, width: row_w, height: 30.0 },
+                            active: false,
+                            kind: HudPopoverItemKind::ActionRow { use_arrow },
+                            action,
+                        });
+                        gy += 34.0;
+                    }
+                    return;
+                }
 
                 let mut y = vis_top + 20.0 - scroll;
                 if mics.is_empty() {
@@ -3075,6 +3182,7 @@ impl HudPilotState {
                     let is_sticky = matches!(
                         item.action,
                         HudPopoverAction::Close
+                            | HudPopoverAction::SwitchSettingsTab(_)
                             | HudPopoverAction::CheckForUpdates
                             | HudPopoverAction::ToggleCountdown
                     );
@@ -3256,9 +3364,7 @@ impl HudPilotState {
                     self.tr("launch.floatingCamera.show", "Show camera preview")
                 }
             }
-            HudHitAction::OpenDeviceSettings => {
-                self.tr("launch.deviceSettings.title", "Device settings")
-            }
+            HudHitAction::OpenDeviceSettings => "Settings".to_string(),
             HudHitAction::ToggleCursor => {
                 if self.editable_cursor {
                     self.tr(
@@ -3308,7 +3414,13 @@ impl HudPilotState {
                 }
             }
             HudHitAction::OpenStudio => self.tr("launch.tooltips.openStudio", "Open Studio"),
-            HudHitAction::ToggleNotes => self.tr("launch.tooltips.openNotes", "Speaker notes"),
+            HudHitAction::ToggleNotes => {
+                if self.notes_open {
+                    "Close Notes".to_string()
+                } else {
+                    "Open Notes".to_string()
+                }
+            }
             HudHitAction::ToggleLanguageMenu => self
                 .tr("launch.languageWithName", "Language: {{language}}")
                 .replace("{{language}}", locale_display_name(&self.active_locale)),
@@ -4699,12 +4811,6 @@ pub struct EditorPilotState {
     pub inline_sel_anchor_char: Option<usize>,
     /// Live Windows OS accessibility preferences (`EnableTransparency` / `SPI_GETHIGHCONTRAST`).
     pub accessibility: AccessibilityPrefs,
-    /// `true` when sampled desktop pixels behind the HUD bar are dark (luminance < 0.45).
-    pub adaptive_dark_backdrop: bool,
-    /// `true` while dragging the bar (renders magnetic center snap guide).
-    pub is_dragging: bool,
-    /// `true` once smart tooltip delay (`250ms` cold, `0ms` warm sibling) has elapsed.
-    pub tooltip_visible: bool,
 }
 
 pub use openscreen_core::region_clipboard::CopiedRegion;

@@ -23,11 +23,12 @@ use crate::camera_preview::{
 use crate::lucide_data::VectorIcon;
 use crate::theme::RgbaColor;
 use crate::ui_model::{
-    HudHitAction, HudPilotState, HudPopoverAction, HudPopoverItemKind, HudPopoverKind, RectF,
+    HudHitAction, HudPilotState, HudPopoverAction, HudPopoverItemKind, HudPopoverKind,
+    HudSettingsTab, RectF,
 };
 use crate::win_design::{
-    resolve_adaptive_hud_bar_surface, resolve_adaptive_hud_popover_surface,
-    resolve_adaptive_hud_tooltip_surface,
+    resolve_adaptive_hud_popover_surface, resolve_adaptive_hud_tooltip_surface,
+    resolve_hud_bar_surface,
 };
 use crate::win_gpu::{d2d_rect, FontFamilyKind, TextAlignKind, ZeroCopyGpuPipeline};
 
@@ -122,8 +123,14 @@ impl ZeroCopyGpuPipeline {
         let r_pop = radii.popover;
         let r_capsule = 19.0_f32;
         let opaque = profile.accessibility.prefers_opaque();
-        let dark_glass = !opaque && hud.adaptive_dark_backdrop;
-        let bar_surface = resolve_adaptive_hud_bar_surface(hud.accessibility, dark_glass);
+        let dark_glass = hud
+            .glass_theme
+            .is_dark_glass(opaque, hud.adaptive_dark_backdrop);
+        let bar_surface = resolve_hud_bar_surface(
+            hud.accessibility,
+            hud.glass_theme,
+            hud.adaptive_dark_backdrop,
+        );
 
         let capsule_brd_b = self.make_brush(if dark_glass {
             RgbaColor::from_hex(0xffffff, 0.24)
@@ -1038,7 +1045,9 @@ impl ZeroCopyGpuPipeline {
         let r_ctrl = radii.control;
         let r_tip = radii.tooltip;
         let opaque = profile.accessibility.prefers_opaque();
-        let dark_glass = !opaque && hud.adaptive_dark_backdrop;
+        let dark_glass = hud
+            .glass_theme
+            .is_dark_glass(opaque, hud.adaptive_dark_backdrop);
         let pop_surface = resolve_adaptive_hud_popover_surface(hud.accessibility, dark_glass);
 
         let sh_b = self.make_brush(RgbaColor::from_hex(0x000000, if dark_glass { 0.36 } else { 0.14 }))?;
@@ -1116,9 +1125,9 @@ impl ZeroCopyGpuPipeline {
                 )?;
             }
             HudPopoverKind::DeviceSettings => {
-                let title = hud.tr("launch.deviceSettings.title", "Device settings");
+                let title = "Settings";
                 self.draw_text_ellipsized(
-                    &title,
+                    title,
                     RectF {
                         x: if hud_rtl { pr.x + 42.0 } else { pr.x + 14.0 },
                         y: pr.y + 7.0,
@@ -1132,59 +1141,60 @@ impl ZeroCopyGpuPipeline {
                     fg_hi,
                     &hud.active_locale,
                 )?;
-                // Clip scrollable DeviceSettings body between sticky header and footer (`B-11`)
-                let body_clip_local = hud
-                    .device_settings_body_rect()
-                    .map(local)
-                    .unwrap_or(RectF {
-                        x: pr.x + 2.0,
-                        y: pr.y + 38.0,
-                        width: (pr.width - 4.0).max(2.0),
-                        height: (pr.height - 98.0).max(2.0),
-                    });
-                self.d2d_context.PushAxisAlignedClip(
-                    &d2d_rect(body_clip_local),
-                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                );
-                let scroll = hud.popover_scroll_y;
-                let has_sb = hud.popover_scrollbar_rects().is_some();
-                let scroll_gutter = if has_sb { 8.0 } else { 0.0 };
-                let text_x = pr.x + 14.0 + if hud_rtl { scroll_gutter } else { 0.0 };
-                let text_w = (pr.width - 28.0 - scroll_gutter).max(80.0);
-                let mic_hdr = hud.tr("launch.audio.microphone", "Microphone");
-                self.draw_text(
-                    &mic_hdr,
-                    RectF {
-                        x: text_x,
-                        y: pr.y + 40.0 - scroll,
-                        width: text_w,
-                        height: 16.0,
-                    },
-                    11.5,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    muted,
-                    &hud.active_locale,
-                )?;
-                if hud.popover_mic_empty {
-                    let no_mic = hud.tr("launch.deviceSettings.noMicrophones", "No microphone found");
+                if hud.settings_tab == HudSettingsTab::Devices {
+                    // Clip scrollable Devices body between sticky header/tabs and footer
+                    let body_clip_local = hud
+                        .device_settings_body_rect()
+                        .map(local)
+                        .unwrap_or(RectF {
+                            x: pr.x + 2.0,
+                            y: pr.y + 74.0,
+                            width: (pr.width - 4.0).max(2.0),
+                            height: (pr.height - 134.0).max(2.0),
+                        });
+                    self.d2d_context.PushAxisAlignedClip(
+                        &d2d_rect(body_clip_local),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                    let scroll = hud.popover_scroll_y;
+                    let has_sb = hud.popover_scrollbar_rects().is_some();
+                    let scroll_gutter = if has_sb { 8.0 } else { 0.0 };
+                    let text_x = pr.x + 14.0 + if hud_rtl { scroll_gutter } else { 0.0 };
+                    let text_w = (pr.width - 28.0 - scroll_gutter).max(80.0);
+                    let mic_hdr = hud.tr("launch.audio.microphone", "Microphone");
                     self.draw_text(
-                        &no_mic,
+                        &mic_hdr,
                         RectF {
                             x: text_x,
-                            y: pr.y + 58.0 - scroll,
+                            y: pr.y + 76.0 - scroll,
                             width: text_w,
-                            height: 22.0,
+                            height: 16.0,
                         },
-                        12.0,
-                        DWRITE_FONT_WEIGHT_NORMAL,
+                        11.5,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
                         FontFamilyKind::Ui,
                         TextAlignKind::Natural,
                         muted,
                         &hud.active_locale,
                     )?;
-                }
+                    if hud.popover_mic_empty {
+                        let no_mic = hud.tr("launch.deviceSettings.noMicrophones", "No microphone found");
+                        self.draw_text(
+                            &no_mic,
+                            RectF {
+                                x: text_x,
+                                y: pr.y + 94.0 - scroll,
+                                width: text_w,
+                                height: 22.0,
+                            },
+                            12.0,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            muted,
+                            &hud.active_locale,
+                        )?;
+                    }
                 if let Some(mr_abs) = hud.popover_mic_meter_rect {
                     let mr = local(mr_abs);
                     let meter_lbl = mic_meter_label(hud.mic_level, &hud.active_locale);
@@ -1316,7 +1326,9 @@ impl ZeroCopyGpuPipeline {
                         )?;
                     }
                 }
-                self.d2d_context.PopAxisAlignedClip();
+                if hud.settings_tab == HudSettingsTab::Devices {
+                    self.d2d_context.PopAxisAlignedClip();
+                }
                 // About footer leaving slot for Countdown chip (mirrored cleanly in RTL)
                 let footer_lbl = hud_device_settings_footer();
                 let cd_w = hud
@@ -1368,6 +1380,7 @@ impl ZeroCopyGpuPipeline {
             let is_sticky_device_item = matches!(
                 item.action,
                 HudPopoverAction::Close
+                    | HudPopoverAction::SwitchSettingsTab(_)
                     | HudPopoverAction::CheckForUpdates
                     | HudPopoverAction::ToggleCountdown
             );
@@ -1675,6 +1688,55 @@ impl ZeroCopyGpuPipeline {
                         if item.active || hov { fg_hi } else { muted },
                         &hud.active_locale,
                     )?;
+                }
+                HudPopoverItemKind::ActionRow { use_arrow } => {
+                    if hov {
+                        self.fill_round(r, r_btn, &row_hov_b);
+                    }
+                    let (lbl_x, icon_x, val_x, val_w) = if hud_rtl {
+                        (r.x + 110.0, r.x + 14.0, r.x + 24.0, 82.0)
+                    } else {
+                        (r.x + 10.0, r.x + r.width - 14.0, r.x + r.width - 114.0, 90.0)
+                    };
+                    self.draw_text_ellipsized(
+                        &item.label,
+                        RectF {
+                            x: lbl_x,
+                            y: r.y,
+                            width: (r.width - 122.0).max(40.0),
+                            height: r.height,
+                        },
+                        12.0,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        fg_hi,
+                        &hud.active_locale,
+                    )?;
+                    if !item.sublabel.is_empty() {
+                        self.draw_text_ellipsized(
+                            &item.sublabel,
+                            RectF {
+                                x: val_x,
+                                y: r.y,
+                                width: val_w,
+                                height: r.height,
+                            },
+                            11.0,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            if hud_rtl { TextAlignKind::Natural } else { TextAlignKind::Trailing },
+                            muted,
+                            &hud.active_locale,
+                        )?;
+                    }
+                    self.draw_vec_icon(
+                        if use_arrow { VectorIcon::ArrowRight } else { VectorIcon::ChevronRight },
+                        icon_x,
+                        r.y + r.height * 0.5,
+                        12.5,
+                        muted,
+                    );
                 }
             }
             if pushed_body_clip {

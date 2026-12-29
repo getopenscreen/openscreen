@@ -59,10 +59,83 @@ pub struct FluentSurfaceSpec {
     pub opaque: bool,
 }
 
+/// User-selectable HUD glass preset (`Adaptive` default; `SolidWhite` and `LiquidWhite` retained).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudGlassTheme {
+    #[default]
+    Adaptive,
+    SolidWhite,
+    LiquidWhite,
+}
+
+impl HudGlassTheme {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Adaptive => Self::SolidWhite,
+            Self::SolidWhite => Self::LiquidWhite,
+            Self::LiquidWhite => Self::Adaptive,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Adaptive => "Adaptive",
+            Self::SolidWhite => "Solid Glass",
+            Self::LiquidWhite => "Liquid Glass",
+        }
+    }
+
+    pub const fn is_dark_glass(self, opaque: bool, sampled_dark: bool) -> bool {
+        if opaque {
+            false
+        } else {
+            matches!(self, Self::Adaptive) && sampled_dark
+        }
+    }
+}
+
 /// Resolve the Direct2D surface for the visible floating HUD pill bar (`hud.bar_rect`).
 /// Keeps `hud_hwnd` DirectComposition per-pixel transparent without DWM acrylic bleed.
 pub const fn resolve_fluent_hud_bar_surface(prefs: AccessibilityPrefs) -> FluentSurfaceSpec {
     resolve_adaptive_hud_bar_surface(prefs, false)
+}
+
+/// Resolve HUD pill bar surface honoring user glass preset (`Adaptive` / `SolidWhite` / `LiquidWhite`).
+pub const fn resolve_hud_bar_surface(
+    prefs: AccessibilityPrefs,
+    theme: HudGlassTheme,
+    sampled_dark: bool,
+) -> FluentSurfaceSpec {
+    if prefs.prefers_opaque() {
+        return resolve_adaptive_hud_bar_surface(prefs, false);
+    }
+    match theme {
+        HudGlassTheme::Adaptive => resolve_adaptive_hud_bar_surface(prefs, sampled_dark),
+        HudGlassTheme::SolidWhite => FluentSurfaceSpec {
+            fill_top: RgbaColor::from_hex(0xffffff, 0.93),
+            fill_bot: RgbaColor::from_hex(0xf8fafc, 0.91),
+            sheen_top: RgbaColor::from_hex(0xffffff, 0.25),
+            sheen_stop: 0.36,
+            draw_sheen: true,
+            border_top: RgbaColor::from_hex(0x0f172a, 0.14),
+            border_mid: RgbaColor::from_hex(0x0f172a, 0.12),
+            border_bot: RgbaColor::from_hex(0x0f172a, 0.10),
+            border_width: 1.0,
+            opaque: false,
+        },
+        HudGlassTheme::LiquidWhite => FluentSurfaceSpec {
+            fill_top: RgbaColor::from_hex(0xffffff, 0.72),
+            fill_bot: RgbaColor::from_hex(0xffffff, 0.42),
+            sheen_top: RgbaColor::from_hex(0xffffff, 0.60),
+            sheen_stop: 0.46,
+            draw_sheen: true,
+            border_top: RgbaColor::from_hex(0x0f172a, 0.12),
+            border_mid: RgbaColor::from_hex(0x0f172a, 0.10),
+            border_bot: RgbaColor::from_hex(0x0f172a, 0.08),
+            border_width: 1.2,
+            opaque: false,
+        },
+    }
 }
 
 /// Resolve Adaptive Smart Glass surface for the HUD pill bar based on sampled desktop luminance.

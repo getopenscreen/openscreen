@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SwiftUI
 
 struct NarrationCanvas: NSViewRepresentable {
@@ -87,6 +88,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
     private var extending = false
     private var cursorTrackingArea: NSTrackingArea?
     private var shownPlan: NarrationPlan?
+    private var shownLocaleIsRTL: Bool?
     private(set) var cutButton: NSButton?
     nonisolated(unsafe) private var cutDismissMonitor: Any?
     private(set) var markers: [(NSRect, [String: Any])] = []
@@ -117,8 +119,11 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         let glyphs = layout.glyphRange(forCharacterRange: selectedRange(), actualCharacterRange: nil)
         var line = NSRange()
         _ = layout.lineFragmentRect(forGlyphAt: max(glyphs.location, NSMaxRange(glyphs) - 1), effectiveRange: &line)
-        let rect = layout.boundingRect(forGlyphRange: NSIntersectionRange(glyphs, line), in: container)
-            .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+        let rect = Self.visualBounds(
+            forGlyphRange: NSIntersectionRange(glyphs, line),
+            in: layout,
+            container: container
+        ).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
         let menu = passageMenu ?? {
             let menu = NSPopover()
             menu.behavior = .applicationDefined
@@ -204,8 +209,11 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         button.title = fr ? "Couper la vidéo" : "Cut video"
         button.sizeToFit()
         let glyphs = layout.glyphRange(forCharacterRange: selectedRange(), actualCharacterRange: nil)
-        let first = layout.boundingRect(forGlyphRange: NSRange(location: glyphs.location, length: 1), in: container)
-            .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+        let first = Self.visualBounds(
+            forGlyphRange: NSRange(location: glyphs.location, length: 1),
+            in: layout,
+            container: container
+        ).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
         let size = button.frame.size
         let above = first.minY - size.height - 2
         button.setFrameOrigin(NSPoint(
@@ -278,13 +286,20 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         plan: NarrationPlan? = nil,
         force: Bool = false
     ) {
-        guard let value, force || view != value || shownPlan != plan || colors?.isDark != palette.isDark else { return }
+        let localeIsRTL = LocalizationManager.descriptor(for: localeCode).isRTL
+        guard let value, force || view != value || shownPlan != plan || colors?.isDark != palette.isDark || shownLocaleIsRTL != localeIsRTL else { return }
         if view != value { playheadRect = nil }
         let was = selection
         colors = palette
         view = value
         shownPlan = plan
-        let projection = TranscriptWritingText.render(value, palette: palette, marks: reading ? plan?.marks ?? [] : nil)
+        shownLocaleIsRTL = localeIsRTL
+        let projection = TranscriptWritingText.render(
+            value,
+            palette: palette,
+            marks: reading ? plan?.marks ?? [] : nil,
+            fallbackRTL: localeIsRTL
+        )
         folds = projection.folds
         indices = projection.indices
         markers.removeAll()
@@ -314,6 +329,139 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         }
     }
 
+    static func visualBounds(
+        forGlyphRange glyphRange: NSRange,
+        in layout: NSLayoutManager,
+        container: NSTextContainer
+    ) -> NSRect {
+        var union = NSRect.null
+        layout.enumerateEnclosingRects(
+            forGlyphRange: glyphRange,
+            withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+            in: container
+        ) { rect, _ in
+            union = union.isNull ? rect : union.union(rect)
+        }
+        return union.isNull ? layout.boundingRect(forGlyphRange: glyphRange, in: container) : union
+    }
+
+    /// Computes the playhead bar origin and line fragment for `displayRange` at `fraction` (0...1).
+    /// Uses CoreText run direction and glyph offsets so RTL words (Persian/Arabic), ligatures,
+    /// diacritics, mixed-script runs, wrapped lines, and silence gaps advance smoothly along reading order.
+    static func playheadGeometry(
+        for displayRange: NSRange,
+        fraction: CGFloat,
+        in layout: NSLayoutManager,
+        container: NSTextContainer,
+        storage: NSTextStorage,
+        origin: CGPoint
+    ) -> (x: CGFloat, line: NSRect)? {
+        guard displayRange.length > 0, NSMaxRange(displayRange) <= storage.length else { return nil }
+        let clamped = max(0, min(1, fraction))
+        layout.ensureLayout(forCharacterRange: displayRange)
+        let glyphs = layout.glyphRange(forCharacterRange: displayRange, actualCharacterRange: nil)
+        guard glyphs.length > 0 else { return nil }
+
+        let charLength = max(1, displayRange.length)
+        let targetPos = clamped * CGFloat(charLength)
+        let charOffsetInPiece = min(charLength - 1, Int(floor(targetPos)))
+        let targetChar = displayRange.location + charOffsetInPiece
+        let targetGlyphRange = layout.glyphRange(
+            forCharacterRange: NSRange(location: targetChar, length: 1),
+            actualCharacterRange: nil
+        )
+        let anchorGlyph = targetGlyphRange.length > 0 ? targetGlyphRange.location : glyphs.location
+
+        var lineGlyphs = NSRange()
+        let line = layout.lineFragmentRect(forGlyphAt: anchorGlyph, effectiveRange: &lineGlyphs)
+        let lineUsed = layout.lineFragmentUsedRect(forGlyphAt: anchorGlyph, effectiveRange: nil)
+        let lineChars = layout.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil)
+        guard lineChars.length > 0, NSMaxRange(lineChars) <= storage.length else { return nil }
+
+        let sub = storage.attributedSubstring(from: lineChars)
+        let rawLineStr = sub.string as NSString
+        var effectiveLen = rawLineStr.length
+        while effectiveLen > 0 {
+            let u = rawLineStr.character(at: effectiveLen - 1)
+            if u == 0x0A || u == 0x0D { effectiveLen -= 1 } else { break }
+        }
+        guard effectiveLen > 0 else {
+            return (origin.x + lineUsed.minX + container.lineFragmentPadding, line)
+        }
+        let trimmedSub = effectiveLen == rawLineStr.length
+            ? sub
+            : sub.attributedSubstring(from: NSRange(location: 0, length: effectiveLen))
+        let lineStr = trimmedSub.string as NSString
+        let ctLine = CTLineCreateWithAttributedString(trimmedSub)
+
+        let paraStyle = trimmedSub.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let baseDir = paraStyle?.baseWritingDirection ?? .natural
+        let lineIsRTL: Bool
+        switch baseDir {
+        case .rightToLeft:
+            lineIsRTL = true
+        case .leftToRight:
+            lineIsRTL = false
+        default:
+            lineIsRTL = (paraStyle?.alignment == .right)
+        }
+        let trailingWS = lineIsRTL ? CTLineGetTrailingWhitespaceWidth(ctLine) : 0
+        let lineStartX = origin.x + lineUsed.minX + container.lineFragmentPadding + trailingWS
+
+        let segStart = max(displayRange.location, lineChars.location)
+        let segEnd = min(NSMaxRange(displayRange), lineChars.location + effectiveLen)
+        guard segStart < segEnd else {
+            return (lineStartX, line)
+        }
+        let relStart = segStart - lineChars.location
+        let relEnd = segEnd - lineChars.location
+        let relSegLen = relEnd - relStart
+        let localFrac = charLength == relSegLen
+            ? clamped
+            : max(0, min(1, (targetPos - CGFloat(segStart - displayRange.location)) / CGFloat(relSegLen)))
+        let localPos = localFrac * CGFloat(relSegLen)
+        let rawIdx = min(relEnd - 1, relStart + Int(floor(localPos)))
+        let composed = lineStr.rangeOfComposedCharacterSequence(at: rawIdx)
+        let clusterStart = max(relStart, composed.location)
+        let clusterEnd = min(relEnd, max(clusterStart + 1, NSMaxRange(composed)))
+        let subFrac = max(0, min(1, (localPos - CGFloat(clusterStart - relStart)) / CGFloat(clusterEnd - clusterStart)))
+
+        let runs = (CTLineGetGlyphRuns(ctLine) as? [CTRun]) ?? []
+        var runIsRTL = lineIsRTL
+        var runRange = NSRange(location: relStart, length: relSegLen)
+        for run in runs {
+            let sr = CTRunGetStringRange(run)
+            if clusterStart >= sr.location && clusterStart < sr.location + sr.length {
+                runIsRTL = CTRunGetStatus(run).contains(.rightToLeft)
+                runRange = NSRange(location: sr.location, length: sr.length)
+                break
+            }
+        }
+
+        var aSec: CGFloat = 0
+        var bSec: CGFloat = 0
+        let aPri = CTLineGetOffsetForStringIndex(ctLine, clusterStart, &aSec)
+        let bPri = CTLineGetOffsetForStringIndex(ctLine, clusterEnd, &bSec)
+        let ax: CGFloat
+        let bx: CGFloat
+        if clusterStart == runRange.location && clusterEnd == NSMaxRange(runRange) {
+            ax = runIsRTL ? max(aPri, aSec) : min(aPri, aSec)
+            bx = runIsRTL ? min(bPri, bSec) : max(bPri, bSec)
+        } else if clusterStart == runRange.location {
+            let inner = bPri
+            ax = abs(aPri - inner) <= abs(aSec - inner) ? aPri : aSec
+            bx = inner
+        } else if clusterEnd == NSMaxRange(runRange) {
+            let inner = aPri
+            ax = inner
+            bx = abs(bPri - inner) <= abs(bSec - inner) ? bPri : bSec
+        } else {
+            ax = aPri
+            bx = bPri
+        }
+        return (lineStartX + ax + (bx - ax) * subFrac, line)
+    }
+
     func followPlayback(_ time: Double?) {
         // The caret goes with the timeline. A selection stays where it is.
         if let time, time.isFinite, let view, !reading, selectedRange().length == 0,
@@ -328,24 +476,24 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         }
         guard let time, let (piece, progress) = selectedRange().length == 0
                 ? view?.spot(caret: selection.lowerBound, at: time) : view?.playhead(at: time),
-              let layout = layoutManager, let container = textContainer else {
+              let layout = layoutManager, let container = textContainer, let storage = textStorage else {
             playheadRect = nil
             return
         }
         let fraction = CGFloat(progress)
         let origin = textContainerOrigin
-        let x: CGFloat
-        let line: NSRect
-        let displayRange = TranscriptWritingText.displayRange(piece, indices: indices, length: textStorage?.length ?? 0)
-        layout.ensureLayout(forCharacterRange: displayRange)
-        let glyphs = layout.glyphRange(forCharacterRange: displayRange, actualCharacterRange: nil)
-        guard glyphs.length > 0 else { playheadRect = nil; return }
-        let glyphProgress = fraction * CGFloat(glyphs.length)
-        let index = min(glyphs.length - 1, Int(glyphProgress))
-        let glyph = glyphs.location + index
-        line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        let box = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-        x = origin.x + box.minX + box.width * (glyphProgress - CGFloat(index))
+        let displayRange = TranscriptWritingText.displayRange(piece, indices: indices, length: storage.length)
+        guard let (x, line) = Self.playheadGeometry(
+            for: displayRange,
+            fraction: fraction,
+            in: layout,
+            container: container,
+            storage: storage,
+            origin: origin
+        ) else {
+            playheadRect = nil
+            return
+        }
         let rect = NSRect(x: x.rounded(), y: origin.y + line.minY + 3, width: 1.5, height: max(1, line.height - 6))
         if rect != playheadRect { playheadRect = rect }
         if !visibleRect.contains(rect) { scrollToVisible(rect) }
@@ -372,7 +520,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
             .withSymbolConfiguration(config)
         for fold in folds {
             let glyphs = layout.glyphRange(forCharacterRange: fold.button, actualCharacterRange: nil)
-            let space = layout.boundingRect(forGlyphRange: glyphs, in: container)
+            let space = Self.visualBounds(forGlyphRange: glyphs, in: layout, container: container)
             let rect = NSRect(x: textContainerOrigin.x + space.midX - 9,
                               y: textContainerOrigin.y + space.midY - 8, width: 18, height: 18)
             NSColor.systemRed.withAlphaComponent(0.13).setFill()

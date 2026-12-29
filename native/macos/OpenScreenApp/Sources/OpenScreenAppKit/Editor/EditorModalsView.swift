@@ -1674,6 +1674,7 @@ public struct EditClipModalView: View {
                 .frame(width: w, height: h)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                .environment(\.layoutDirection, .leftToRight)
             }
             .frame(height: previewHeight)
 
@@ -1706,6 +1707,7 @@ public struct EditClipModalView: View {
                     in: sourceStartSec...max(sourceStartSec + 0.1, sourceEndSec)
                 )
                 .tint(p.brand)
+                .environment(\.layoutDirection, .leftToRight)
                 .osInteractiveCursor()
 
                 Text("\(formatTime(previewTimeSec)) / \(formatTime(sourceEndSec))")
@@ -1852,6 +1854,7 @@ public struct EditClipModalView: View {
                             .offset(x: CGFloat(playFrac) * tw)
                             .allowsHitTesting(false)
                     }
+                    .environment(\.layoutDirection, .leftToRight)
                 }
                 .frame(height: 38)
             }

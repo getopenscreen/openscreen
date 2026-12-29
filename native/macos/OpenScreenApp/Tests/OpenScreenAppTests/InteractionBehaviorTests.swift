@@ -2607,4 +2607,192 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertEqual(pressedReduced.brightness, pressed.brightness, accuracy: 0.0001)
         XCTAssertEqual(pressedReduced.scale, 1.0, accuracy: 0.0001)
     }
+
+    // MARK: - RTL Slider & Transcript Playhead Regressions
+
+    func testV4SliderViewRTLDirectionMappingAndVisualPixels() throws {
+        let width: CGFloat = 200
+        let range: ClosedRange<Double> = 0...100
+
+        // Pure geometry round-trip: clicking at the rendered thumb center preserves value in both LTR and RTL.
+        for isRTL in [false, true] {
+            for value in [0.0, 25.0, 50.0, 75.0, 100.0] {
+                let thumbX = V4SliderView.thumbCenterX(value: value, range: range, width: width, isRTL: isRTL)
+                let frac = V4SliderView.normalizedFraction(locationX: thumbX, width: width, isRTL: isRTL)
+                XCTAssertEqual(frac * 100.0, value, accuracy: 1e-6, "isRTL=\(isRTL) value=\(value)")
+            }
+            // Out-of-bounds pointer drags clamp cleanly.
+            XCTAssertEqual(V4SliderView.normalizedFraction(locationX: -40, width: width, isRTL: isRTL), isRTL ? 1.0 : 0.0, accuracy: 1e-6)
+            XCTAssertEqual(V4SliderView.normalizedFraction(locationX: width + 40, width: width, isRTL: isRTL), isRTL ? 0.0 : 1.0, accuracy: 1e-6)
+        }
+        // In RTL, 0% sits at the right edge and 100% sits at the left edge.
+        XCTAssertEqual(V4SliderView.thumbCenterX(value: 0, range: range, width: width, isRTL: true), width - 8, accuracy: 1e-6)
+        XCTAssertEqual(V4SliderView.thumbCenterX(value: 100, range: range, width: width, isRTL: true), 8, accuracy: 1e-6)
+
+        // Verify actual rendered thumb and active-track pixels match thumbCenterX in both directions.
+        let palette = ResolvedThemePalette.loadFromRust(darkMode: true)
+        for dir in [LayoutDirection.leftToRight, LayoutDirection.rightToLeft] {
+            let isRTL = (dir == .rightToLeft)
+            let slider = V4SliderView(value: .constant(25), range: range, palette: palette)
+                .frame(width: width, height: 18)
+                .background(Color.black)
+                .environment(\.layoutDirection, dir)
+            let renderer = ImageRenderer(content: slider)
+            renderer.scale = 1.0
+            let cg = try XCTUnwrap(renderer.cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: cg)
+            let expectedThumbX = V4SliderView.thumbCenterX(value: 25, range: range, width: width, isRTL: isRTL)
+
+            var whiteMinX = bitmap.pixelsWide
+            var whiteMaxX = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if c.alphaComponent > 0.8 && c.redComponent > 0.9 && c.greenComponent > 0.9 && c.blueComponent > 0.9 {
+                        whiteMinX = min(whiteMinX, x)
+                        whiteMaxX = max(whiteMaxX, x)
+                    }
+                }
+            }
+            let actualCenterX = CGFloat(whiteMinX + whiteMaxX) * 0.5
+            XCTAssertEqual(actualCenterX, expectedThumbX, accuracy: 2.0, "dir=\(dir)")
+
+            // Active fill capsule should appear on the filled side (left of thumb in LTR, right of thumb in RTL).
+            let midY = bitmap.pixelsHigh / 2
+            let sampleLeft = try XCTUnwrap(bitmap.colorAt(x: 20, y: midY)?.usingColorSpace(.sRGB))
+            let sampleRight = try XCTUnwrap(bitmap.colorAt(x: Int(width) - 20, y: midY)?.usingColorSpace(.sRGB))
+            if isRTL {
+                XCTAssertGreaterThan(sampleRight.greenComponent, sampleLeft.greenComponent + 0.15, "RTL fill must grow from the right edge")
+            } else {
+                XCTAssertGreaterThan(sampleLeft.greenComponent, sampleRight.greenComponent + 0.15, "LTR fill must grow from the left edge")
+            }
+        }
+    }
+
+    func testTranscriptWritingTextResolvesParagraphDirectionPerUAX9() {
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("سلام دنیا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("مرحبا بالعالم"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("1. سلام دنیا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("۱. سلام دنیا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("\u{2066}English\u{2069} مرحبا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("مرحبا OpenScreen!"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("Welcome to مرحبا world!"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("APIها"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("123 ...", fallback: true))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("123 ...", fallback: false))
+    }
+
+    func testNarrationPlayheadAdvancesRightToLeftForRTLAndLeftToRightForLTR() throws {
+        func makeTextView(_ text: String, paraDir: NSWritingDirection, width: CGFloat = 240, silenceRange: NSRange? = nil) -> NSTextView {
+            let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 240))
+            tv.textContainerInset = NSSize(width: NarrationTextView.TextLayout.textContainerInsetX, height: NarrationTextView.TextLayout.textContainerInsetY)
+            tv.textContainer?.lineFragmentPadding = NarrationTextView.TextLayout.defaultLineFragmentPadding
+            tv.textContainer?.widthTracksTextView = true
+            let ps = NSMutableParagraphStyle()
+            ps.minimumLineHeight = 24
+            ps.paragraphSpacing = 10
+            ps.baseWritingDirection = paraDir
+            let attr = NSMutableAttributedString(string: text, attributes: [
+                .paragraphStyle: ps,
+                .font: NSFont.systemFont(ofSize: 14),
+                .baselineOffset: 3.5,
+            ])
+            if let silenceRange {
+                let blank = NSAttributedString(string: "\u{00a0}", attributes: [.font: NSFont.systemFont(ofSize: 14)]).size().width
+                attr.addAttribute(.kern, value: 6.8 - blank, range: silenceRange)
+            }
+            tv.textStorage?.setAttributedString(attr)
+            tv.layoutManager?.ensureLayout(for: tv.textContainer!)
+            return tv
+        }
+
+        let cases: [(text: String, word: String, dir: NSWritingDirection, width: CGFloat, expectRTL: Bool)] = [
+            ("سلام دنیا خوبی", "سلام", .rightToLeft, 240, true),
+            ("سلام دنیا خوبی   ", "دنیا", .rightToLeft, 240, true),
+            ("لا اله الا", "لا", .rightToLeft, 240, true),
+            ("می‌روم خانه‌تان امروز", "خانه‌تان", .rightToLeft, 240, true),
+            ("بِسْمِ اللّٰهِ", "بِسْمِ", .rightToLeft, 240, true),
+            ("سلام OpenScreen عزیز", "OpenScreen", .rightToLeft, 240, false),
+            ("OpenScreen سلام دنیا", "سلام", .leftToRight, 240, true),
+            ("سلام دنیا خوبی چطوری امروز همه چیز خوب است یا نه؟", "چطوری", .rightToLeft, 160, true),
+            ("Hello world today", "world", .leftToRight, 240, false),
+        ]
+
+        for item in cases {
+            let tv = makeTextView(item.text, paraDir: item.dir, width: item.width)
+            let lm = try XCTUnwrap(tv.layoutManager)
+            let tc = try XCTUnwrap(tv.textContainer)
+            let storage = try XCTUnwrap(tv.textStorage)
+            let wordRange = (item.text as NSString).range(of: item.word)
+            XCTAssertNotEqual(wordRange.location, NSNotFound)
+            let glyphRange = lm.glyphRange(forCharacterRange: wordRange, actualCharacterRange: nil)
+            let enc = NarrationTextView.visualBounds(forGlyphRange: glyphRange, in: lm, container: tc)
+                .offsetBy(dx: tv.textContainerOrigin.x, dy: tv.textContainerOrigin.y)
+
+            let xs = try stride(from: 0.0, through: 1.0, by: 0.25).map { frac -> CGFloat in
+                let geom = try XCTUnwrap(NarrationTextView.playheadGeometry(
+                    for: wordRange,
+                    fraction: CGFloat(frac),
+                    in: lm,
+                    container: tc,
+                    storage: storage,
+                    origin: tv.textContainerOrigin
+                ))
+                XCTAssertGreaterThanOrEqual(geom.x, enc.minX - 0.5, "\(item.text) / \(item.word)")
+                XCTAssertLessThanOrEqual(geom.x, enc.maxX + 0.5, "\(item.text) / \(item.word)")
+                return geom.x
+            }
+            for i in 1..<xs.count {
+                if item.expectRTL {
+                    XCTAssertLessThanOrEqual(xs[i], xs[i - 1] + 0.01, "RTL word \(item.word) must progress right-to-left: \(xs)")
+                } else {
+                    XCTAssertGreaterThanOrEqual(xs[i], xs[i - 1] - 0.01, "LTR word \(item.word) must progress left-to-right: \(xs)")
+                }
+            }
+        }
+
+        // Verify RTL silence gap with kern advances monotonically right-to-left.
+        let silenceRange = NSRange(location: 5, length: 5)
+        let silenceTV = makeTextView("سلام \u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0} دنیا", paraDir: .rightToLeft, silenceRange: silenceRange)
+        let sLM = try XCTUnwrap(silenceTV.layoutManager)
+        let sTC = try XCTUnwrap(silenceTV.textContainer)
+        let sStorage = try XCTUnwrap(silenceTV.textStorage)
+        let sStart = try XCTUnwrap(NarrationTextView.playheadGeometry(
+            for: silenceRange, fraction: 0.1,
+            in: sLM, container: sTC, storage: sStorage, origin: silenceTV.textContainerOrigin
+        ))
+        let sEnd = try XCTUnwrap(NarrationTextView.playheadGeometry(
+            for: silenceRange, fraction: 0.9,
+            in: sLM, container: sTC, storage: sStorage, origin: silenceTV.textContainerOrigin
+        ))
+        XCTAssertLessThan(sEnd.x, sStart.x)
+    }
+
+    func testNarrationVisualBoundsMatchesEnclosingRectForRTLCutMarker() throws {
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 240, height: 200))
+        tv.textContainerInset = NSSize(width: 9, height: 10)
+        tv.textContainer?.lineFragmentPadding = 5
+        tv.textContainer?.widthTracksTextView = true
+        let ps = NSMutableParagraphStyle()
+        ps.baseWritingDirection = .rightToLeft
+        let attr = NSMutableAttributedString(string: "سلام برش\u{00a0}\u{00a0} دنیا", attributes: [
+            .paragraphStyle: ps,
+            .font: NSFont.systemFont(ofSize: 14),
+        ])
+        attr.addAttribute(.kern, value: 6, range: NSRange(location: 8, length: 2))
+        tv.textStorage?.setAttributedString(attr)
+        let lm = try XCTUnwrap(tv.layoutManager)
+        let tc = try XCTUnwrap(tv.textContainer)
+        lm.ensureLayout(for: tc)
+        let glyphs = lm.glyphRange(forCharacterRange: NSRange(location: 8, length: 2), actualCharacterRange: nil)
+        let visual = NarrationTextView.visualBounds(forGlyphRange: glyphs, in: lm, container: tc)
+        var enclosing = NSRect.null
+        lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: tc) { r, _ in
+            enclosing = enclosing.isNull ? r : enclosing.union(r)
+        }
+        XCTAssertFalse(enclosing.isNull)
+        XCTAssertEqual(visual.minX, enclosing.minX, accuracy: 0.01)
+        XCTAssertEqual(visual.width, enclosing.width, accuracy: 0.01)
+        XCTAssertLessThan(visual.width, 30.0)
+    }
 }

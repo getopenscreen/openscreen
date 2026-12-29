@@ -15,11 +15,62 @@ enum TranscriptWritingText {
         let folds: [Fold]
     }
 
+    /// Resolve paragraph base writing direction per UAX #9 P2/P3 (first strong character),
+    /// skipping whitespace, digits, punctuation, combining marks, and bidi isolates.
+    static func isRTLParagraph(_ text: String, fallback: Bool = false) -> Bool {
+        var isolateDepth = 0
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if v == 0x2066 || v == 0x2067 || v == 0x2068 {
+                isolateDepth += 1
+                continue
+            }
+            if v == 0x2069 {
+                if isolateDepth > 0 { isolateDepth -= 1 }
+                continue
+            }
+            if isolateDepth > 0 { continue }
+            // Explicit directional marks
+            if v == 0x200F || v == 0x061C { return true }
+            if v == 0x200E { return false }
+            // Skip digits (including Arabic-Indic and Extended Arabic-Indic), marks, punctuation, whitespace
+            let cat = scalar.properties.generalCategory
+            if cat == .nonspacingMark || cat == .spacingMark || cat == .enclosingMark
+                || cat == .decimalNumber || cat == .letterNumber || cat == .otherNumber
+                || cat == .spaceSeparator || cat == .lineSeparator || cat == .paragraphSeparator
+                || cat == .control || cat == .format {
+                continue
+            }
+            if (0x0600...0x06FF).contains(v) && !scalar.properties.isAlphabetic {
+                continue
+            }
+            // Strong RTL scripts (Hebrew, Arabic, Persian, Syriac, Thaana, NKo, Samaritan,
+            // Mandaic, Arabic Extended, Presentation Forms A/B, and RTL SMP blocks).
+            if (0x0590...0x08FF).contains(v)
+                || (0xFB1D...0xFDFF).contains(v)
+                || (0xFE70...0xFEFC).contains(v)
+                || (0x10800...0x10FFF).contains(v)
+                || (0x1E800...0x1EFFF).contains(v) {
+                return true
+            }
+            if scalar.properties.isAlphabetic {
+                return false
+            }
+        }
+        return fallback
+    }
+
     /// `marks` are the passages of the read-only review. Nil while writing.
-    static func render(_ sheet: NarrationSheet, palette: ResolvedThemePalette, marks: [NarrationPlan.Mark]?) -> Projection {
+    static func render(
+        _ sheet: NarrationSheet,
+        palette: ResolvedThemePalette,
+        marks: [NarrationPlan.Mark]?,
+        fallbackRTL: Bool = false
+    ) -> Projection {
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = 24
         paragraph.paragraphSpacing = 10
+        paragraph.baseWritingDirection = fallbackRTL ? .rightToLeft : .leftToRight
         let text = sheet.writingText ?? sheet.text
         let attributes: [NSAttributedString.Key: Any] = [
             .paragraphStyle: paragraph, .font: NSFont.systemFont(ofSize: 14),
@@ -80,6 +131,24 @@ enum TranscriptWritingText {
         }
         // Archived words never belong to a passage.
         if marks != nil { folds.forEach { body.removeAttribute(.underlineStyle, range: $0.range) } }
+        // Apply per-paragraph bidi base direction on the final text (including restored/cut labels)
+        // so Persian/Arabic paragraphs right-align with proper punctuation order while English
+        // paragraphs stay left-aligned even under an RTL UI locale.
+        let fullText = body.string as NSString
+        var cursorIdx = 0
+        while cursorIdx < fullText.length {
+            let paraRange = fullText.paragraphRange(for: NSRange(location: cursorIdx, length: 0))
+            let paraStr = fullText.substring(with: paraRange)
+            let isRTL = isRTLParagraph(paraStr, fallback: fallbackRTL)
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = 24
+            style.paragraphSpacing = 10
+            style.baseWritingDirection = isRTL ? .rightToLeft : .leftToRight
+            body.addAttribute(.paragraphStyle, value: style, range: paraRange)
+            let next = NSMaxRange(paraRange)
+            if next <= cursorIdx { break }
+            cursorIdx = next
+        }
         return Projection(body: body, indices: indices, folds: folds)
     }
 

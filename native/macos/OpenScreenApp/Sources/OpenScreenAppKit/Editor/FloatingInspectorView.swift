@@ -1808,6 +1808,7 @@ public struct FloatingInspectorView: View {
                     .allowsHitTesting(false)
             )
             .zIndex(1)
+            .environment(\.layoutDirection, .leftToRight)
 
             Text(i18n.string("inspector.webcamCropHint"))
                 .font(.system(size: 11.5))
@@ -1835,6 +1836,7 @@ public struct FloatingInspectorView: View {
                 .offset(x: 4 + fx * 16, y: 4 + fy * 8)
         }
         .frame(width: 32, height: 22, alignment: .topLeading)
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     @ViewBuilder
@@ -1931,6 +1933,7 @@ public struct FloatingInspectorView: View {
                 Rectangle().fill(accent.opacity(0.25)).frame(width: 18, height: 11)
             }
         }
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     private func camBgTile(_ label: String, tag: String, icon: String, fallback: String, palette p: ResolvedThemePalette) -> some View {
@@ -3800,6 +3803,7 @@ private struct SpeedInspector: View {
 }
 
 public struct V4SliderView: View {
+    @Environment(\.layoutDirection) private var layoutDirection
     @Binding var value: Double
     let range: ClosedRange<Double>
     let palette: ResolvedThemePalette
@@ -3819,19 +3823,45 @@ public struct V4SliderView: View {
         self.onEditingChanged = onEditingChanged
     }
 
+    public static func normalizedFraction(
+        locationX: CGFloat,
+        width: CGFloat,
+        isRTL: Bool = false
+    ) -> Double {
+        let w = max(16, width)
+        let raw = max(0, min(1, Double((locationX - 8) / max(1, w - 16))))
+        return isRTL ? (1.0 - raw) : raw
+    }
+
+    public static func thumbCenterX(
+        value: Double,
+        range: ClosedRange<Double>,
+        width: CGFloat,
+        isRTL: Bool = false
+    ) -> CGFloat {
+        let w = max(16, width)
+        let span = max(1e-6, range.upperBound - range.lowerBound)
+        let frac = max(0, min(1, (value - range.lowerBound) / span))
+        let visualFrac = isRTL ? (1.0 - frac) : frac
+        return CGFloat(visualFrac) * (w - 16) + 8
+    }
+
     public var body: some View {
+        let isRTL = (layoutDirection == .rightToLeft)
         GeometryReader { geo in
             let w = max(16, geo.size.width)
             let span = max(1e-6, range.upperBound - range.lowerBound)
             let frac = max(0, min(1, (value - range.lowerBound) / span))
-            let thumbX = CGFloat(frac) * (w - 16) + 8
+            let thumbX = Self.thumbCenterX(value: value, range: range, width: w, isRTL: isRTL)
+            let fillWidth = max(0, CGFloat(frac) * (w - 16) + 8)
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(palette.borderHi)
                     .frame(height: 5)
                 Capsule()
                     .fill(palette.brand)
-                    .frame(width: max(0, thumbX), height: 5)
+                    .frame(width: fillWidth, height: 5)
+                    .offset(x: isRTL ? (w - fillWidth) : 0)
                 Circle()
                     .fill(Color.white)
                     .frame(width: 16, height: 16)
@@ -3848,7 +3878,7 @@ public struct V4SliderView: View {
                             isDragging = true
                             onEditingChanged?(true)
                         }
-                        let f = max(0, min(1, Double((val.location.x - 8) / max(1, w - 16))))
+                        let f = Self.normalizedFraction(locationX: val.location.x, width: w, isRTL: isRTL)
                         value = range.lowerBound + f * span
                     }
                     .onEnded { _ in
@@ -3858,6 +3888,9 @@ public struct V4SliderView: View {
                         }
                     }
             )
+            // Keep geometry and DragGesture coordinates in one physical LTR space
+            // so RTL mirroring always matches pointer hit-testing across macOS versions.
+            .environment(\.layoutDirection, .leftToRight)
         }
         .frame(height: 18)
         .accessibilityElement(children: .ignore)

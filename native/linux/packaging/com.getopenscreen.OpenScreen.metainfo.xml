@@ -35,6 +35,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.15" date="2026-12-29">
+      <description>
+        <p>Add offline Pro Webcam Cutout (bundled PP-HumanSegV2-Lite, RGBA16Float Color Guided Filter, edge decontamination, mask-weighted blur, macOS CoreML ANE, and lookahead parallel export segmentation), pure-Rust WebRTC AEC3 speaker echo cancellation across Win/Mac/Linux, Linux 4K60 PipeWire DMA-BUF/VA-API and Hyprland IPC support, full Persian (fa) localization and live RTL direction with chronological LTR timelines, multi-display cursor HUD, target countdown and marquee ring, live bookmark markers, customizable global recording hotkeys, opt-in keystroke overlay, bulk/RMS silence removal, zoom waveform detail, clickable output timecode, GPU green screen toggle, Touch cursor style, J5-safe context menus, optional export credit, and unified OpenScreen 6-blade mark and #009C65 brand green.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.14" date="2026-12-27">
       <description>
         <p>Prioritize Windows ACP permission request and authentication remediation cards on compact chat panel heights (&lt;400px, including 1320x790 windows with a pinned Plan) via the compute_acp_chat_chrome_layout vertical priority solver so interactive decision cards remain visible, non-overlapping, and clickable across all window sizes and layout tiers.</p>

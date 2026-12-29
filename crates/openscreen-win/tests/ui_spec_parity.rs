@@ -62,8 +62,6 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     hud.managed_install_channel = false;
     hud.recompute_layout();
     for (id, r) in [
-        ("hud.drag_handle", hud.drag_btn),
-        ("hud.orient_toggle", hud.layout_toggle_btn),
         ("hud.source_picker", hud.source_btn),
         ("hud.sys_audio_toggle", hud.sys_audio_btn),
         ("hud.mic_toggle", hud.mic_btn),
@@ -74,8 +72,6 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         ("hud.record_btn", hud.record_btn),
         ("hud.studio_btn", hud.studio_btn),
         ("hud.notes_btn", hud.notes_btn),
-        ("hud.lang_menu", hud.locale_btn),
-        ("hud.hide_btn", hud.hide_btn),
         ("hud.quit_btn", hud.close_btn),
     ] {
         assert!(
@@ -84,20 +80,36 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         );
         wired.insert(id.into());
     }
+    assert_eq!(hud.update_btn.width, 0.0, "compact horizontal HUD keeps update action inside Settings footer");
 
-    // Inline HUD update pill between Notes and Language (hidden while recording or managed)
+    // Vertical layout retains the drag handle, orientation toggle, language menu, hide button, and inline update pill
+    hud.vertical_layout = true;
+    hud.recompute_layout();
+    for (id, r) in [
+        ("hud.drag_handle", hud.drag_btn),
+        ("hud.orient_toggle", hud.layout_toggle_btn),
+        ("hud.lang_menu", hud.locale_btn),
+        ("hud.hide_btn", hud.hide_btn),
+    ] {
+        assert!(
+            rect_positive(r),
+            "vertical HUD idle control `{id}` has zero rect: {r:?}"
+        );
+        wired.insert(id.into());
+    }
     if rect_positive(hud.update_btn)
         && hud.update_btn.x >= hud.bar_rect.x
         && hud.update_btn.x + hud.update_btn.width <= hud.bar_rect.x + hud.bar_rect.width
         && hud.update_btn.y >= hud.bar_rect.y
         && hud.update_btn.y + hud.update_btn.height <= hud.bar_rect.y + hud.bar_rect.height
-        && hud.notes_btn.x + hud.notes_btn.width < hud.update_btn.x
-        && hud.update_btn.x + hud.update_btn.width < hud.locale_btn.x
+        && hud.notes_btn.y + hud.notes_btn.height < hud.update_btn.y
+        && hud.update_btn.y + hud.update_btn.height < hud.locale_btn.y
     {
         hud.managed_install_channel = true;
         hud.recompute_layout();
         assert_eq!(hud.update_btn.width, 0.0, "HUD update pill must hide on managed channel");
         hud.managed_install_channel = false;
+        hud.recompute_layout();
         wired.insert("hud.update_btn".into());
     }
 
@@ -129,7 +141,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     assert!(!tp.playing && tp.scroll_pos_px == 0.0);
     wired.insert("notes.teleprompter_scroll".into());
 
-    // HUD recording state
+    // HUD recording state (vertical exposes Restart/Cancel/Marker alongside Stop/Pause; horizontal keeps Stop+Timer & Pause)
     hud.recording = true;
     hud.recompute_layout();
     assert_eq!(hud.update_btn.width, 0.0, "HUD update pill must hide while recording");
@@ -146,6 +158,9 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         );
         wired.insert(id.into());
     }
+    hud.vertical_layout = false;
+    hud.recompute_layout();
+    assert!(rect_positive(hud.record_btn) && rect_positive(hud.pause_btn));
 
     // HUD Device Settings popover
     hud.recording = false;

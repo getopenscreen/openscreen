@@ -847,12 +847,12 @@ fn hud_top_edge_drag_in_place_pivot_popover_flip_and_device_settings_parity() {
         false,
     );
 
-    // 1. Drag handle resolves GrabMove, clickable buttons resolve Hand
+    // 1. Empty bar padding resolves GrabMove (horizontal bar drags from any empty area), clickable buttons resolve Hand
     assert_eq!(
         resolve_hud_cursor(
             &hud,
-            hud.drag_btn.x - hud.bounds.x + 4.0,
-            hud.drag_btn.y - hud.bounds.y + 4.0
+            hud.bar_rect.x - hud.bounds.x + 62.0,
+            hud.bar_rect.y - hud.bounds.y + 27.0
         ),
         NativeCursorKind::GrabMove
     );

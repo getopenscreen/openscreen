@@ -1,4 +1,4 @@
-<!-- IMPORTANT: OpenScreen v3.0.0 (the full native Rust/SwiftUI/GTK4/Win32 rewrite) is scheduled for January 12. Please hold off on new Electron-focused PRs against `main` until then; v3 work lives on `codex/rc3-native-integration`. -->
+<!-- IMPORTANT: OpenScreen v3.0.0 (the full native Rust/SwiftUI/GTK4/Win32 rewrite) is scheduled for January 12. Please hold off on new Electron-focused PRs against `main` until v3.0.0 lands (critical regression fixes remain welcome); v3 work lives on `codex/rc3-native-integration`. -->
 
 ## Summary
 <!-- Briefly describe the change. -->

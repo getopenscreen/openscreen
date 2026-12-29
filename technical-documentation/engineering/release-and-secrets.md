@@ -112,15 +112,19 @@ No new workflow code is needed; the tag-pushed trigger is branch-agnostic.
 
 ## Release environment
 
-Write access merges code; it does not reach the release credentials or run the release automation. Three settings hold that line, and none of them lives in a file a pull request can change:
+Write access merges code; it does not reach the release credentials or run the release automation. The control sits where a release starts, so nothing asks for an approval once the owner has started one. These settings hold that line, and none of them lives in a file a pull request can change:
 
-- **The `release` environment** holds every release credential: `OPENSCREEN_RELEASE_TOKEN`, the six Apple signing secrets, the four Microsoft Store secrets, `WINGET_ACC_TOKEN`, `HOMEBREW_TAP_TOKEN` and `AUR_SSH_PRIVATE_KEY`. It requires the repository owner's approval before any job that names it starts. A repository secret would not do: it reaches any workflow pushed to any branch by anyone with write access, and `OPENSCREEN_RELEASE_TOKEN` acts as the owner, who bypasses the main ruleset.
-- **The `release-tags` ruleset** stops anyone but the owner and `github-actions[bot]` from moving or deleting a `v*` tag. Creating one stays open, because `promote.yml` pushes the stable tag with `GITHUB_TOKEN` (see above) and the GitHub Actions app cannot be a bypass actor of a repository ruleset. A stray tag publishes nothing: the build it starts still waits for approval.
-- **The `release-branches` ruleset** reserves `release/*` to the owner, so the frozen branch only moves through the owner or the token.
+- **The `Release workflows` Actions policy** (Settings → Actions → Policies) lets only the owner trigger the workflows that release or publish. A release published by someone else starts none of them.
+- **The `release` environment** holds every release credential: `OPENSCREEN_RELEASE_TOKEN`, the six Apple signing secrets, the four Microsoft Store secrets, `WINGET_ACC_TOKEN`, `HOMEBREW_TAP_TOKEN` and `AUR_SSH_PRIVATE_KEY`. It has no reviewer; it admits only `main`, `release/*`, `qa/*` and `v*` tags. A repository secret would not do: it reaches any workflow pushed to any branch by anyone with write access, and `OPENSCREEN_RELEASE_TOKEN` acts as the owner, who bypasses the main ruleset.
+- **The `release-tags` ruleset** reserves creating, moving and deleting a `v*` tag to the owner. The release workflows push their tags with the owner's token.
+- **The `release-branches` ruleset** reserves `release/*` and `qa/*` to the owner. `qa/*` is for signed test builds of work that is not on a release branch.
+- **The `main-workflows` ruleset** requires the owner's approval on a pull request into `main` that changes `.github/`, because a workflow on `main` can read the environment.
+
+These rules identify an account, not a person: an agent working through the owner's account passes them.
 
 Each job that reads a release credential declares `environment: release`: `prerelease`, `promote`, `build-macos`, `publish-release` and `publish-msstore` in `build.yml`, `publish-msstore.yml`, `publish-winget.yml`, `aur-publish.yml`, `update-homebrew-cask.yml` and the signing job in `release-native.yml`. A new job that needs one must declare it too, or it reads an empty value. Set or rotate a release secret with `gh secret set <NAME> --env release --repo getopenscreen/openscreen`, which prompts for the value. Variables (`AUR_PACKAGE_NAME`, `HOMEBREW_TAP_*`, the Discord channel IDs) stay repository variables: job-level `if:` conditions read them before the environment loads.
 
-For a native QA build, dispatch `release-native.yml` with `notarize_macos=false`. The macOS job uses the credential-free `native-qa` environment for this case only. Signed builds and push events still use `release`. The workflow uploads artifacts without publishing a tag.
+`build.yml` run from any other branch uses `native-qa`, a credential-free environment, so the macOS job still runs with an ad-hoc signature instead of failing on the branch rule. For a native QA build, dispatch `release-native.yml` with `notarize_macos=false`; the macOS job uses `native-qa` for that case only, while signed builds and push events still use `release`.
 
 `announce-release.yml` uses the repository Discord bot token and the job’s read-only `github.token` to look up milestone issues. It requires no deployment approval.
 

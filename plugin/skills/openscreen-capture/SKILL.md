@@ -8,7 +8,7 @@ description: Gets a clean, repeatable take for an OpenScreen video. Covers stagi
 A take is cheaper to redo than to repair. Aim for one that needs no cut: the first frame already shows the result, every action happens once, and every result stays on screen about 1 s before the next action.
 
 <!-- directory-plugin
-This edition of the plugin carries the skills only. If `startRecording` and OpenScreen's other tools are not in your tool list, they are not available in this session: say so in plain words, point the user to OpenScreen's documentation, https://getopenscreen.com/docs/ai-editing, and stop. Never install anything or change the agent's settings for it yourself.
+This edition provides guidance only. If `startRecording` or another required OpenScreen tool is missing, name the missing tool and stop. Leave the user’s software and settings unchanged.
 
 -->
 ## Choose how to capture
@@ -26,7 +26,12 @@ This edition of the plugin carries the skills only. If `startRecording` and Open
 ## Stage the app
 
 - **One clean state per beat.** Seed believable sample data before the take: a short input that fits the view, a list with five to ten realistic rows. Never real customer data, secrets, tokens, real names or personal notifications.
+<!-- full-plugin -->
 - **One window, about 1600×1000** for a real recording, or a viewport of 1280×720 headless. For a web app in a real window, open it without browser chrome: `chrome --app=<url> --window-size=1600,1000 --user-data-dir=<a temp folder>`. Its title is the page's `<title>`; call `listSources` and pass a unique part of it as `window`.
+<!-- /full-plugin -->
+<!-- directory-plugin
+- **One window, about 1600×1000** for a real recording, or a viewport of 1280×720 for a headless take. For a web app, use a clean window without tabs or an address bar. Call `listSources` and pass a unique part of its title as `window`.
+-->
 - **Nothing but the app.** No address bar, bookmarks bar, tabs, local file path, user name, translation prompt, cookie banner or notification. Dismiss banners in the page's state before the take.
 - **English, unless the user asks otherwise.** Numbers then read `0.2 ms`, not `0,2 ms`.
 - **Someone else's code** (a CLI, a desktop app from a repository) runs only with the user's agreement, in an isolated directory or a container. A hosted web page is safe to open headless: nothing of it runs on the machine outside the browser.

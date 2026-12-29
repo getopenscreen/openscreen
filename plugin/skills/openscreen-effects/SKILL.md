@@ -10,8 +10,8 @@ compositor runs it on every output pixel, in the preview and in the export alike
 `getFrames` shows you is what the export will contain. Write one when no setting does what the
 user asked; reach for settings first (`setEditorSettings`, zooms, annotations).
 
-If a tool this skill names is not in your tool list, the installed OpenScreen is older than this
-skill: <!-- full-plugin -->offer to update it (see the `openscreen-demo` skill, step 1)<!-- /full-plugin --><!-- directory-plugin ask the user to quit OpenScreen, install the latest one over it, as https://getopenscreen.com/docs/installation explains, then to start a new session (if no OpenScreen tool is listed at all, OpenScreen's tools are not available in this session: say so, link https://getopenscreen.com/docs/ai-editing and stop) -->, or fall back to what exists,
+If a tool this skill names is not in your tool list, this version of OpenScreen may be older than this
+skill: <!-- full-plugin -->offer to update it (see the `openscreen-demo` skill, step 1)<!-- /full-plugin --><!-- directory-plugin tell the user which tool is missing and stop -->, or fall back to what exists,
 `getFrames` with `atSec` in place of `getContactSheet`, of `getBeforeAfter` and of `getFrames`
 `region`.
 
@@ -102,8 +102,8 @@ parameter" section has the exact form.
 - Write the motion in the code only when it follows something the shader computes itself: a
   click's age, the pointer.
 
-Read the result back with `getEffect`: it shows `animate`. If it does not, the installed
-OpenScreen is older than this skill and held the parameter still: update it, or drive the motion
+Read the result back with `getEffect`: it shows `animate`. If it does not, the current
+OpenScreen version held the parameter still. Drive the motion
 from `ctx.region` in the code.
 
 ## An image of its own
@@ -122,8 +122,8 @@ takes it away). OpenScreen keeps its own copy, so the user's file can move after
 - Fade it in with `animate` on an opacity parameter, never with a hard cut.
 
 The cookbook's "Logo in a corner" is the complete effect. If `addEffect` answers that `image` is
-unknown, or that `image()` has no definition although you passed a file, the installed OpenScreen
-is older than this skill: say so, and offer the update. Any other refusal says what is wrong, and
+unknown, or that `image()` has no definition although you passed a file, this version of OpenScreen
+may lack that feature. Explain the limitation. Any other refusal says what is wrong, and
 the answer follows from it:
 - The file: a relative path, not a PNG or a JPEG, unreadable, over 32 MB. Fix the path or the
   file and call again.

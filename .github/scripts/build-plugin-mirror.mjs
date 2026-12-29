@@ -4,11 +4,10 @@
 //
 //   node .github/scripts/build-plugin-mirror.mjs <plugin dir> <out dir> [--edition full|directory]
 //
-// The directory accepts a local MCP server and any file that is not text, JSON, YAML
-// or an image only from Verified organizations. Until getopenscreen is one, the
-// mirror carries the "directory" edition: the skills alone, without the server's
-// launcher (.mcp.json, scripts/) or the headless capture script. The "full" edition
-// is plugin/ as it is, less evals/.
+// The directory restricts local MCP servers to Verified organizations. Until
+// getopenscreen is one, the mirror carries the text-only "directory" edition:
+// the skills alone, without the server launcher, scripts, or icon.
+// The "full" edition is plugin/ as it is, less evals/.
 //
 // Text that differs between the two editions is marked in the Markdown files:
 //
@@ -40,8 +39,9 @@ const FULL = /<!-- full-plugin -->([\s\S]*?)<!-- \/full-plugin -->\n?/g;
 const DIRECTORY = /<!-- directory-plugin(?:\n([\s\S]*?)-->\n?| (.*?) -->)/g;
 const MARKER = /<!-- \/?(full-plugin|directory-plugin)\b/;
 
-// What the directory accepts from an organization that is not Verified.
-const ALLOWED = /\.(md|txt|json|ya?ml|png|jpe?g|gif|webp|ico)$/i;
+// Keep the directory edition text-only. Even a single icon can fail review when
+// a skill mentions an image filename, including examples of GIF exports.
+const ALLOWED = /\.(md|txt|json|ya?ml)$/i;
 const ALLOWED_NAMES = new Set(["LICENSE", ".gitignore"]);
 // Paths the directory edition leaves out: the server's launcher and every script, the
 // Codex manifest, which Claude does not read, and the icon. The directory refuses any
@@ -71,6 +71,64 @@ const DANGLING = [
 	// Text that names the icon makes the directory refuse it.
 	/\bicon\.png\b/i,
 ];
+
+// The directory checks prose too, including harmless setup examples. Keep
+// prerequisites in the README and use only already available tools in skills.
+const SETUP_OR_COMMAND =
+	/\b(?:install(?:s|ed|ing|ation|er)?|download(?:s|ed|ing)?|npm|npx|winget|brew|curl|wget)\b|\b(?:gh pr|git add|chrome --app|ffmpeg -i)\b|\.mcp\.json\b/i;
+
+// The directory refuses plugins that generate music from a prompt. These are
+// checked on each prose block, so a sentence that wraps still counts but two
+// list items or paragraphs never join. "Composite" is not music.
+const MUSIC_MAKING = [
+	/\b(generat\w*|compos(?:e[ds]?|ers?|ing|itions?))\b[^.]{0,40}\bmusic\b/i,
+	/\bmusic\b[^.]{0,40}\b(generat\w*|compos(?:e[ds]?|ers?|ing|itions?))\b/i,
+];
+const BLOCK_START = /^(?:[-*+][ \t]|\d+[.)][ \t]|#|\|)/;
+const SETEXT_UNDERLINE = /^(?:=+|-+)$/;
+const FENCE = /^(```|~~~)/;
+
+// Splits Markdown into prose blocks (paragraphs, list items, headings, table
+// rows, fenced blocks), each joined onto one line, with quote markers and
+// emphasis removed. A change of quote depth starts a new block.
+export function proseBlocks(markdown) {
+	const blocks = [];
+	let current = null;
+	let fence = null;
+	const close = () => {
+		if (current) blocks.push(current.text);
+		current = null;
+	};
+	for (const raw of markdown.split("\n")) {
+		const depth = (raw.match(/^[ \t]*((?:>[ \t]?)*)/)[1].match(/>/g) || []).length;
+		const line = raw.replace(/^[ \t]*(?:>[ \t]?)*/, "").trim();
+		if (fence) {
+			if (line.startsWith(fence)) {
+				fence = null;
+				close();
+			} else current.text += ` ${line}`;
+			continue;
+		}
+		const opening = line.match(FENCE);
+		if (opening) {
+			close();
+			fence = opening[1];
+			current = { depth, text: "", closed: false };
+			continue;
+		}
+		if (current && !current.closed && current.depth === depth && SETEXT_UNDERLINE.test(line)) {
+			close();
+			continue;
+		}
+		if (!line || BLOCK_START.test(line) || !current || current.closed || current.depth !== depth) {
+			close();
+			// A heading or a table row is one line long.
+			if (line) current = { depth, text: line, closed: /^[#|]/.test(line) };
+		} else current.text += ` ${line}`;
+	}
+	close();
+	return blocks.map((b) => b.replace(/[*_`]+/g, "").trim()).filter(Boolean);
+}
 
 function walk(dir, root = dir) {
 	return readdirSync(dir).flatMap((name) => {
@@ -128,10 +186,9 @@ export function buildPluginMirror(pluginDir, outDir, { edition = "directory", li
 		const path = join(outDir, file);
 		const name = file.split(/[\\/]/).pop();
 		if (!ALLOWED.test(name) && !ALLOWED_NAMES.has(name)) {
-			problems.push(`${file}: not a file the directory accepts from an unverified organization`);
+			problems.push(`${file}: unsupported file in the text-only directory edition`);
 			continue;
 		}
-		if (!/\.(md|txt|json|ya?ml)$/i.test(name) && !ALLOWED_NAMES.has(name)) continue;
 		let text = readFileSync(path, "utf8");
 		if (text.startsWith("#!")) problems.push(`${file}: starts with #!`);
 		if (name.endsWith(".md")) {
@@ -141,6 +198,15 @@ export function buildPluginMirror(pluginDir, outDir, { edition = "directory", li
 				if (word.test(text))
 					problems.push(`${file}: still mentions ${word.source}, which this edition does not ship`);
 			}
+			for (const block of proseBlocks(text)) {
+				if (MUSIC_MAKING.some((rule) => rule.test(block)))
+					problems.push(`${file}: describes making music, which the directory refuses: ${block}`);
+			}
+		}
+		const command = text.match(SETUP_OR_COMMAND);
+		if (command) problems.push(`${file}: setup or command in directory text: ${command[0]}`);
+		if (file.startsWith("skills/") && /https?:\/\//i.test(text)) {
+			problems.push(`${file}: move web addresses to the top-level README`);
 		}
 	}
 	if (problems.length)

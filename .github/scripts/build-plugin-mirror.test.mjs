@@ -81,9 +81,77 @@ describe("buildPluginMirror", () => {
 		);
 	});
 
+	it.each([
+		["README.md", "Install this package."],
+		["skills/demo/references/actions.md", "Download a newer version."],
+		["skills/demo/SKILL.md", "Run `gh pr comment`."],
+		[".claude-plugin/plugin.json", '{"name":"demo","description":"Run npm"}'],
+	])("rejects setup steps and shell commands in %s", (file, text) => {
+		write(file, text);
+		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
+			/setup or command/,
+		);
+	});
+
+	it("allows README links and full-only commands, but rejects links inside skills", () => {
+		write("README.md", "[Guide](https://getopenscreen.com/docs/)");
+		write("skills/demo/SKILL.md", "<!-- full-plugin -->Run gh pr view<!-- /full-plugin -->");
+		buildPluginMirror(join(dir, "plugin"), join(dir, "out"));
+		write("skills/demo/SKILL.md", "Read https://getopenscreen.com/docs/");
+		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
+			/top-level README/,
+		);
+	});
+
 	it("refuses a file the directory does not accept", () => {
 		write("skills/demo/tool.py", "print(1)\n");
 		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(/tool\.py/);
+	});
+
+	it("refuses music generation, even when a line wraps between the words", () => {
+		for (const text of [
+			"Generate\nmusic from the prompt.\n",
+			"Music: compose a track.\n",
+			"Generate\n**music** from the prompt.\n",
+			"Music:\n**compose** a track.\n",
+			"> Generate\n> music from the prompt.\n",
+			"> Music from the prompt,\n> generated.\n",
+			"- Generate\n  music from the prompt.\n",
+		]) {
+			write("skills/demo/SKILL.md", text);
+			expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
+				/making music/,
+			);
+		}
+	});
+
+	it("allows music from a file next to generated narration, and compositing", () => {
+		for (const text of [
+			"Generate the narration.\n\nMusic comes from a file.\n",
+			"- Generate narration\n- Use music from a file\n",
+			"- Use music from a file\n- Generate narration\n",
+			"Music: composite the video over it.\n",
+			"> Generate the narration.\n>\n> Music comes from a file.\n",
+			"Generate the narration.\n> Music comes from a file.\n",
+			"## Generate narration\nMusic comes from a file.\n",
+			"> Generate narration\n>> Music comes from a file\n",
+			"Generate narration\n---\nMusic comes from a file\n",
+			"Generate narration\n===\nMusic comes from a file\n",
+			"Generate narration\n```text\nMusic comes from a file\n```\n",
+			"```text\nGenerate narration\n```\nMusic comes from a file\n",
+		]) {
+			write("skills/demo/SKILL.md", text);
+			expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).not.toThrow();
+		}
+	});
+
+	it.each([
+		"preview.PNG",
+		"poster.webp",
+		"font.woff2",
+	])("rejects unexpected assets like %s", (file) => {
+		write(`skills/demo/${file}`, "fixture");
+		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(file);
 	});
 
 	it("refuses an edition marker left open", () => {

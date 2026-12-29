@@ -35,6 +35,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.16" date="2026-12-29">
+      <description>
+        <p>Add Mix Stereo to Mono downmix before DeepFilterNet3 Voice Enhance and limiter across Windows WASAPI, macOS CoreAudio, Linux PipeWire, and export; selectable LUFS loudness normalization presets (Off, Broadcast -23, Podcast -16, YouTube -14, Loud -12 LUFS) synced across preview, waveforms, Style Presets, MCP, and export; Voice Enhance -15/35/35 attenuation thresholds and 30ms offline export alignment; ACP session/cancel pending and late permission cancellation; Positioned PiP first-class 8-tile layout presets with smooth corner and mode transitions across all 3 OSes; and GPU-accelerated 3D LUT color grading picker (8 curated built-ins, Adobe .cube import/validation, 0-100% intensity, Reset) across D3D11, Metal, and Vulkan.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.15" date="2026-12-29">
       <description>
         <p>Add offline Pro Webcam Cutout (bundled PP-HumanSegV2-Lite, RGBA16Float Color Guided Filter, edge decontamination, mask-weighted blur, macOS CoreML ANE, and lookahead parallel export segmentation), pure-Rust WebRTC AEC3 speaker echo cancellation across Win/Mac/Linux, Linux 4K60 PipeWire DMA-BUF/VA-API and Hyprland IPC support, full Persian (fa) localization and live RTL direction with chronological LTR timelines, multi-display cursor HUD, target countdown and marquee ring, live bookmark markers, customizable global recording hotkeys, opt-in keystroke overlay, bulk/RMS silence removal, zoom waveform detail, clickable output timecode, GPU green screen toggle, Touch cursor style, J5-safe context menus, optional export credit, and unified OpenScreen 6-blade mark and #009C65 brand green.</p>

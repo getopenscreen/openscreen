@@ -371,14 +371,55 @@ pub(crate) unsafe fn seek_indexed(
     }
 }
 
-/// Decode toward an indexed seek target, preserving the next frame when the target falls
-/// between two sparse updates. Ordinary seeks still select the first frame at the target.
+#[cfg(any(windows, target_os = "macos", test))]
+trait SeekForwardDecoder {
+    type Frame;
+    unsafe fn peek_next_time_sec(&mut self) -> Result<NextFrameTime>;
+    unsafe fn cur_time_sec(&self) -> f64;
+    unsafe fn cur_frame(&self) -> Self::Frame;
+    unsafe fn adopt_peek_without_present(&mut self) -> Result<()>;
+    unsafe fn present_committed(&mut self) -> Result<Self::Frame>;
+    fn null_frame() -> Self::Frame;
+}
+
 #[cfg(any(windows, target_os = "macos"))]
-pub(crate) unsafe fn decode_seek_forward(
-    decoder: &mut Decoder,
+impl SeekForwardDecoder for Decoder {
+    type Frame = *mut AVFrame;
+
+    unsafe fn peek_next_time_sec(&mut self) -> Result<NextFrameTime> {
+        Decoder::peek_next_time_sec(self)
+    }
+
+    unsafe fn cur_time_sec(&self) -> f64 {
+        Decoder::cur_time_sec(self)
+    }
+
+    unsafe fn cur_frame(&self) -> Self::Frame {
+        Decoder::cur_frame(self)
+    }
+
+    unsafe fn adopt_peek_without_present(&mut self) -> Result<()> {
+        Decoder::adopt_peek_without_present(self)
+    }
+
+    unsafe fn present_committed(&mut self) -> Result<Self::Frame> {
+        Decoder::present_committed(self)
+    }
+
+    fn null_frame() -> Self::Frame {
+        std::ptr::null_mut()
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+unsafe fn decode_seek_forward_with<D: SeekForwardDecoder>(
+    decoder: &mut D,
     target: f64,
     timebase: f64,
-) -> Result<*mut AVFrame> {
+) -> Result<D::Frame> {
+    // Defer `present_committed()` (sws_scale / GPU upload) across skipped frames and present
+    // only the single final frame selected at `target`.
+    let mut adopted = false;
     loop {
         let next = decoder.peek_next_time_sec()?;
         let current = decoder.cur_time_sec();
@@ -388,18 +429,32 @@ pub(crate) unsafe fn decode_seek_forward(
                     && !frame_is_due(next, target)
                     && next - current > CLIP_START_TAIL_TOLERANCE_SEC =>
             {
-                return Ok(decoder.cur_frame());
+                return if adopted {
+                    decoder.present_committed()
+                } else {
+                    Ok(decoder.cur_frame())
+                };
             }
-            NextFrameTime::Eof => return Ok(std::ptr::null_mut()),
+            NextFrameTime::Eof => return Ok(D::null_frame()),
             _ => {}
         }
-        let frame = decoder.commit_peek()?;
-        if frame.is_null()
-            || !matches!(next, NextFrameTime::At(pts) if pts < target - timebase * 0.5)
-        {
-            return Ok(frame);
+        decoder.adopt_peek_without_present()?;
+        adopted = true;
+        if !matches!(next, NextFrameTime::At(pts) if pts < target - timebase * 0.5) {
+            return decoder.present_committed();
         }
     }
+}
+
+/// Decode toward an indexed seek target, preserving the next frame when the target falls
+/// between two sparse updates. Ordinary seeks still select the first frame at the target.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) unsafe fn decode_seek_forward(
+    decoder: &mut Decoder,
+    target: f64,
+    timebase: f64,
+) -> Result<*mut AVFrame> {
+    decode_seek_forward_with(decoder, target, timebase)
 }
 
 /// Whether the frame a clip-start seek landed on (`current`) can stand in at
@@ -1311,5 +1366,134 @@ mod tests {
         assert!(!opened_webcam.contains("/rec/take2.mp4"));
         assert!(opened_webcam.contains("/rec/take1-cam.mp4"));
         assert!(opened_webcam.contains("/rec/take2-cam.mp4"));
+    }
+
+    #[test]
+    fn decode_seek_forward_defers_present_until_final_target_frame() {
+        use super::{decode_seek_forward_with, SeekForwardDecoder};
+
+        struct MockSeekDecoder {
+            frames: Vec<NextFrameTime>,
+            next_idx: usize,
+            cur_pts: f64,
+            cur_presented: Option<f64>,
+            peeked: Option<NextFrameTime>,
+            adopt_calls: usize,
+            present_calls: usize,
+        }
+
+        impl MockSeekDecoder {
+            fn new(initial_pts: f64, upcoming: Vec<NextFrameTime>) -> Self {
+                Self {
+                    frames: upcoming,
+                    next_idx: 0,
+                    cur_pts: initial_pts,
+                    cur_presented: Some(initial_pts),
+                    peeked: None,
+                    adopt_calls: 0,
+                    present_calls: 0,
+                }
+            }
+        }
+
+        impl SeekForwardDecoder for MockSeekDecoder {
+            type Frame = Option<f64>;
+
+            unsafe fn peek_next_time_sec(&mut self) -> anyhow::Result<NextFrameTime> {
+                if self.peeked.is_none() {
+                    let next = self
+                        .frames
+                        .get(self.next_idx)
+                        .copied()
+                        .unwrap_or(NextFrameTime::Eof);
+                    if self.next_idx < self.frames.len() {
+                        self.next_idx += 1;
+                    }
+                    self.peeked = Some(next);
+                }
+                Ok(self.peeked.unwrap())
+            }
+
+            unsafe fn cur_time_sec(&self) -> f64 {
+                self.cur_pts
+            }
+
+            unsafe fn cur_frame(&self) -> Self::Frame {
+                self.cur_presented
+            }
+
+            unsafe fn adopt_peek_without_present(&mut self) -> anyhow::Result<()> {
+                let p = self
+                    .peeked
+                    .take()
+                    .ok_or_else(|| anyhow::anyhow!("adopt without peek"))?;
+                if let NextFrameTime::At(t) = p {
+                    self.cur_pts = t;
+                }
+                self.adopt_calls += 1;
+                Ok(())
+            }
+
+            unsafe fn present_committed(&mut self) -> anyhow::Result<Self::Frame> {
+                self.present_calls += 1;
+                self.cur_presented = Some(self.cur_pts);
+                Ok(self.cur_presented)
+            }
+
+            fn null_frame() -> Self::Frame {
+                None
+            }
+        }
+
+        let tb = 1.0 / 90_000.0;
+
+        // 1. Skipping 9 intermediate frames to reach frame 10 adopts 10 times but presents ONCE.
+        let upcoming: Vec<NextFrameTime> = (1..=12)
+            .map(|i| NextFrameTime::At(i as f64 / 30.0))
+            .collect();
+        let mut dec = MockSeekDecoder::new(0.0, upcoming);
+        let out = unsafe { decode_seek_forward_with(&mut dec, 10.0 / 30.0, tb) }.unwrap();
+        assert!((out.unwrap() - 10.0 / 30.0).abs() < 1e-9);
+        assert_eq!(dec.adopt_calls, 10);
+        assert_eq!(dec.present_calls, 1, "skipped frames must not trigger present");
+
+        // 2. Sparse gap immediately after current frame holds without extra present.
+        let mut sparse0 = MockSeekDecoder::new(0.0, vec![NextFrameTime::At(5.0)]);
+        let out0 = unsafe { decode_seek_forward_with(&mut sparse0, 1.0, tb) }.unwrap();
+        assert_eq!(out0, Some(0.0));
+        assert_eq!(sparse0.adopt_calls, 0);
+        assert_eq!(sparse0.present_calls, 0);
+
+        // 3. Sparse gap after skipping 2 frames presents the newly adopted held frame ONCE.
+        let mut sparse2 = MockSeekDecoder::new(
+            0.0,
+            vec![
+                NextFrameTime::At(0.1),
+                NextFrameTime::At(0.2),
+                NextFrameTime::At(5.0),
+            ],
+        );
+        let out2 = unsafe { decode_seek_forward_with(&mut sparse2, 1.0, tb) }.unwrap();
+        assert_eq!(out2, Some(0.2));
+        assert_eq!(sparse2.adopt_calls, 2);
+        assert_eq!(sparse2.present_calls, 1);
+
+        // 4. EOF before target returns null without presenting skipped frames while keeping last PTS.
+        let mut eof_dec = MockSeekDecoder::new(
+            0.0,
+            vec![NextFrameTime::At(0.1), NextFrameTime::At(0.2)],
+        );
+        let out_eof = unsafe { decode_seek_forward_with(&mut eof_dec, 1.0, tb) }.unwrap();
+        assert_eq!(out_eof, None);
+        assert_eq!(eof_dec.adopt_calls, 2);
+        assert_eq!(eof_dec.present_calls, 0);
+        assert!((eof_dec.cur_pts - 0.2).abs() < 1e-9);
+
+        // 5. Unknown PTS adopts and presents once, then stops immediately.
+        let mut unk_dec = MockSeekDecoder::new(0.0, vec![NextFrameTime::Unknown]);
+        let out_unk = unsafe { decode_seek_forward_with(&mut unk_dec, 1.0, tb) }.unwrap();
+        assert_eq!(out_unk, Some(0.0));
+        assert_eq!(unk_dec.adopt_calls, 1);
+        assert_eq!(unk_dec.present_calls, 1);
     }
 }

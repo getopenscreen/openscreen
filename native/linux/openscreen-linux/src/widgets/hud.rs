@@ -4088,7 +4088,8 @@ impl HudWindowWidget {
                         .capture
                         .as_ref()
                         .is_some_and(|c| c.is_capture_started());
-                match qg_ref.borrow_mut().request_quit(recording_active) {
+                let quit_action = qg_ref.borrow_mut().request_quit(recording_active);
+                match quit_action {
                     RecordingQuitAction::QuitImmediately => {
                         proceed();
                     }
@@ -4123,7 +4124,8 @@ impl HudWindowWidget {
 
                         dlg.connect_response(None, move |_, resp| {
                             let choice = RecordingQuitChoice::from_response(resp);
-                            match qg_r.borrow_mut().resolve_choice(choice) {
+                            let quit_resolution = qg_r.borrow_mut().resolve_choice(choice);
+                            match quit_resolution {
                                 RecordingQuitResolution::KeepRecording => {}
                                 RecordingQuitResolution::DiscardAndQuit => {
                                     {

@@ -348,6 +348,12 @@
 					"type": "drag",
 					"description": "Scrub backward and forward 20+ steps",
 					"expect": "Forward and backward scrub stay responsive with zero frozen frame stalls"
+				},
+				{
+					"id": "j3-purple-narration-freeze-scrub",
+					"type": "drag",
+					"description": "Scrub forward, backward, and with large jumps across a generated/inserted purple narration freeze clip",
+					"expect": "Scrubbing across the purple freeze-hold clip stays smooth without frozen-frame stalls while camera and captions advance"
 				}
 			],
 			"rubric": [

@@ -1526,7 +1526,8 @@ impl InteractivePreviewStage {
             let paint_ref = gpu_paintable.clone();
             drag.connect_drag_end(move |_g, _ox, _oy| {
                 model_ref.borrow_mut().clear_drag_anchors();
-                if let Some((target, _, _)) = drag_ref.borrow_mut().take() {
+                let dragged = drag_ref.borrow_mut().take();
+                if let Some((target, _, _)) = dragged {
                     if matches!(target, StageDragTarget::Pip) {
                         model_ref.borrow_mut().pip_dragging = false;
                         paint_ref.invalidate_contents();
@@ -1547,7 +1548,8 @@ impl InteractivePreviewStage {
             drag.connect_cancel(move |_g, _seq| {
                 let orig_pip_doc = model_ref.borrow_mut().pip_drag_orig_doc.take();
                 model_ref.borrow_mut().clear_drag_anchors();
-                if let Some((StageDragTarget::Pip, _, _)) = drag_ref.borrow_mut().take() {
+                let dragged = drag_ref.borrow_mut().take();
+                if let Some((StageDragTarget::Pip, _, _)) = dragged {
                     if let Some(orig) = orig_pip_doc {
                         *doc_ref.borrow_mut() = orig;
                     }

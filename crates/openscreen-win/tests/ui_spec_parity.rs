@@ -646,6 +646,54 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     state.cam_layout_preset = prev_preset;
     wired.insert("lay.bg_keying_method".into());
 
+    // `#1627` Positioned PiP as first-class layout tiles (8 tiles in Layout Inspector + Change Layout popover + Selected Layout pane)
+    {
+        let saved_doc = state.doc.clone();
+        let saved_sel = state.selected_id.clone();
+        state.facet = InspectorFacet::Layout;
+        state.selected_id = None;
+        let lay_insp = compute_editor_layout(&state, w, h);
+        let tile_count = (0..8)
+            .filter(|i| {
+                lay_insp
+                    .inspector_controls
+                    .iter()
+                    .any(|c| c.id == format!("lay.preset.{i}") && rect_positive(c.rect))
+            })
+            .count();
+        assert_eq!(
+            tile_count, 8,
+            "[{locale}] Layout Inspector must expose all 8 first-class layout tiles (4 positioned PiP + 4 modes)"
+        );
+        state.layout_change_popover_open = true;
+        let pop_lay = compute_editor_layout(&state, w, h);
+        assert_eq!(
+            pop_lay.layout_popover_controls.len(),
+            8,
+            "[{locale}] Change Layout popover must expose all 8 layout tiles"
+        );
+        state.layout_change_popover_open = false;
+
+        let runs = openscreen_core::layout_regions::layout_runs(&state.doc);
+        assert!(runs.len() >= 2);
+        state.selected_id = Some(runs[1].ids[0].clone());
+        let sel1 = compute_editor_layout(&state, w, h);
+        let sel_tile_count = (0..8)
+            .filter(|i| {
+                sel1.inspector_controls
+                    .iter()
+                    .any(|c| c.id == format!("sel.layout.preset.{i}") && rect_positive(c.rect))
+            })
+            .count();
+        assert_eq!(
+            sel_tile_count, 8,
+            "[{locale}] Selected Layout segment pane must expose all 8 first-class layout tiles"
+        );
+        wired.insert("lay.pip_positioned_presets".into());
+        state.doc = saved_doc;
+        state.selected_id = saved_sel;
+    }
+
     // `#1417` Touch cursor style + Drag trail toggle replacing 3D cursor
     state.facet = InspectorFacet::Cursor;
     state.cursor_theme = "touch".into();
@@ -674,10 +722,83 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     );
     wired.insert("tr.remove_all_silences".into());
 
+    state.facet = InspectorFacet::Audio;
+    let aud_layout = compute_editor_layout(&state, w, h);
+    assert!(
+        aud_layout
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "aud.mix_to_mono" && rect_positive(c.rect)),
+        "[{locale}] Audio Mix stereo to mono toggle missing"
+    );
+    assert!(
+        aud_layout
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "aud.loudness_preset" && rect_positive(c.rect)),
+        "[{locale}] Audio Loudness normalization header missing"
+    );
+    for preset in openscreen_core::document::LoudnessPreset::ALL {
+        let pid = format!("aud.loudness_preset.{}", preset.as_str());
+        assert!(
+            aud_layout
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == pid && rect_positive(c.rect)),
+            "[{locale}] Audio Loudness preset pill {pid} missing"
+        );
+    }
+
     state.facet = InspectorFacet::Transcript;
     state.transcript_subtab = TranscriptSubtab::Captions;
     let cap_layout = compute_editor_layout(&state, w, h);
     assert!(!cap_layout.inspector_controls.is_empty());
+
+    // `#1869` Color Grade (LUT) section in Effects tab: preset dropdown, Import .cube…,
+    // conditional Intensity slider + Reset button when active.
+    state.facet = InspectorFacet::Effects;
+    let fx_lut_idle = compute_editor_layout(&state, w, h);
+    assert!(
+        fx_lut_idle
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "fx.colorLut.preset" && rect_positive(c.rect)),
+        "[{locale}] Effects Color LUT preset selector missing"
+    );
+    assert!(
+        fx_lut_idle
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "fx.colorLut.import" && rect_positive(c.rect)),
+        "[{locale}] Effects Import .cube button missing"
+    );
+    assert!(
+        !fx_lut_idle
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "fx.colorLut.intensity"),
+        "[{locale}] LUT Intensity slider must stay hidden when preset is None"
+    );
+    state.apply_panel_action(InspectorControlAction::SelectColorLutPreset(
+        "teal-orange".into(),
+    ));
+    let fx_lut_active = compute_editor_layout(&state, w, h);
+    assert!(
+        fx_lut_active
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "fx.colorLut.intensity" && rect_positive(c.rect)),
+        "[{locale}] LUT Intensity slider missing when LUT is active"
+    );
+    assert!(
+        fx_lut_active
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "fx.colorLut.reset" && rect_positive(c.rect)),
+        "[{locale}] LUT Reset button missing when LUT is active"
+    );
+    state.apply_panel_action(InspectorControlAction::ResetColorLut);
+    wired.insert("fx.color_lut".into());
 
     for id in [
         "fx.background",
@@ -688,6 +809,8 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         "lay.framing_crop_interactive",
         "aud.controls",
         "insp.audio.echo_cancellation",
+        "aud.mix_to_mono",
+        "aud.loudness_preset",
         "cur.controls",
         "cur.click_sound",
         "cur.types_override",

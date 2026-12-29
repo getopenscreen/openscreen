@@ -136,7 +136,22 @@
 		"shadowNone": "Žádný",
 		"shadowLight": "Lehký",
 		"shadowMedium": "Střední",
-		"shadowStrong": "Silný"
+		"shadowStrong": "Silný",
+		"colorGrade": "Barevný profil (LUT)",
+		"lutPreset": "Vzhled",
+		"lutNone": "Žádný",
+		"lutCrispStudio": "Ostré studio",
+		"lutCinematicWarm": "Teplý film",
+		"lutTealOrange": "Modrozelená a oranžová",
+		"lutMoodyFilm": "Temný film",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "Čistá ČB",
+		"lutCustom": "Vlastní LUT",
+		"lutImportCube": "Importovat .cube…",
+		"lutIntensity": "Intenzita",
+		"lutReset": "Obnovit",
+		"lutInvalidFile": "Neplatný soubor LUT .cube"
 	},
 	"stylePresets": {
 		"button": "Předvolby",
@@ -421,7 +436,16 @@
 		"echoCancellation": "Potlačení ozvěny reproduktorů",
 		"echoCancellationHint": "Odstraní přeslech reproduktorů z mikrofonu bez ztlumení systémového zvuku",
 		"echoCancellationNoRef": "Tato nahrávka neobsahuje referenční systémový zvuk",
-		"echoCancellationProcessing": "Odstraňování ozvěny reproduktorů…"
+		"echoCancellationProcessing": "Odstraňování ozvěny reproduktorů…",
+		"mixToMono": "Smíchat stereo na mono",
+		"mixToMonoHint": "Rovnoměrně spojí levý a pravý kanál — opravuje jednokanálové XLR mikrofony a zvukové karty",
+		"loudnessPreset": "Normalizace hlasitosti",
+		"loudnessPresetHint": "Cílová integrovaná hlasitost pro přehrávání a export hlasu",
+		"loudnessOff": "Vypnuto",
+		"loudnessBroadcast": "Vysílání (−23 LUFS)",
+		"loudnessPodcast": "Podcast (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "Hlasitý (−12 LUFS)"
 	},
 	"language": {
 		"title": "Jazyk"

@@ -136,7 +136,22 @@
 		"shadowNone": "Không",
 		"shadowLight": "Nhẹ",
 		"shadowMedium": "Vừa",
-		"shadowStrong": "Đậm"
+		"shadowStrong": "Đậm",
+		"colorGrade": "Chỉnh màu (LUT)",
+		"lutPreset": "Phong cách",
+		"lutNone": "Không",
+		"lutCrispStudio": "Studio Sắc Nét",
+		"lutCinematicWarm": "Điện Ảnh Ấm",
+		"lutTealOrange": "Xanh Ngọc & Cam",
+		"lutMoodyFilm": "Phim Trầm Lắng",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "Đen Trắng Sắc Nét",
+		"lutCustom": "LUT tùy chỉnh",
+		"lutImportCube": "Nhập .cube…",
+		"lutIntensity": "Cường độ",
+		"lutReset": "Đặt lại",
+		"lutInvalidFile": "Tệp LUT .cube không hợp lệ"
 	},
 	"stylePresets": {
 		"button": "Cài đặt sẵn",
@@ -421,7 +436,16 @@
 		"echoCancellation": "Khử tiếng vang loa",
 		"echoCancellationHint": "Loại bỏ tiếng loa lọt vào micro mà không làm giảm âm thanh hệ thống",
 		"echoCancellationNoRef": "Bản ghi này không có âm thanh hệ thống tham chiếu",
-		"echoCancellationProcessing": "Đang khử tiếng vang loa…"
+		"echoCancellationProcessing": "Đang khử tiếng vang loa…",
+		"mixToMono": "Trộn stereo thành mono",
+		"mixToMonoHint": "Kết hợp đều hai kênh trái và phải — khắc phục micro XLR hoặc soundcard chỉ thu một kênh",
+		"loudnessPreset": "Chuẩn hóa độ lớn âm thanh",
+		"loudnessPresetHint": "Mức độ lớn tích hợp mục tiêu cho giọng nói khi xem trước và xuất video",
+		"loudnessOff": "Tắt",
+		"loudnessBroadcast": "Phát sóng (−23 LUFS)",
+		"loudnessPodcast": "Podcast (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "Lớn (−12 LUFS)"
 	},
 	"language": {
 		"title": "Ngôn ngữ"

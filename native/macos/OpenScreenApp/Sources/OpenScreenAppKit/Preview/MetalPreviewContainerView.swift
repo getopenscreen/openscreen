@@ -2062,6 +2062,7 @@ public struct MetalPreviewContainerView: View {
     }
 
     @State private var liveLayoutPreset: LayoutPresetModel?
+    @State private var livePipAnchorSwift: String?
     @State private var liveClipStageKey: LiveClipStageKey?
     @State private var activeAnnotationIds: [String] = []
     @State private var hasSyncedPlayheadOverlays: Bool = false
@@ -2088,9 +2089,13 @@ public struct MetalPreviewContainerView: View {
     }
 
     private func syncPlayheadDerivedOverlays(at sec: Double) {
-        let nextLayout = controller.activeLayoutPreset(at: sec)
-        if liveLayoutPreset != nextLayout {
-            liveLayoutPreset = nextLayout
+        let nextState = controller.activeLayoutState(at: sec)
+        if liveLayoutPreset != nextState.preset {
+            liveLayoutPreset = nextState.preset
+        }
+        let nextAnchorSwift = nextState.pipAnchorKebab.map { AppDocumentController.webcamAnchorSwift(from: $0) }
+        if livePipAnchorSwift != nextAnchorSwift {
+            livePipAnchorSwift = nextAnchorSwift
         }
         let clip = controller.previewClip
         let nextClipKey = LiveClipStageKey(
@@ -2151,9 +2156,18 @@ public struct MetalPreviewContainerView: View {
                 : (controller.previewClip?.camera != nil)
             let effectiveComp: EditorCompositionSettings = {
                 var c = controller.composition
-                c.layoutPreset = hasSyncedPlayheadOverlays
-                    ? (liveLayoutPreset ?? controller.composition.layoutPreset)
-                    : controller.activeLayoutPreset(at: controller.timelineSec)
+                if hasSyncedPlayheadOverlays {
+                    c.layoutPreset = liveLayoutPreset ?? controller.composition.layoutPreset
+                    if let anc = livePipAnchorSwift {
+                        c.webcamAnchor = anc
+                    }
+                } else {
+                    let st = controller.activeLayoutState(at: controller.timelineSec)
+                    c.layoutPreset = st.preset
+                    if let anc = st.pipAnchorKebab {
+                        c.webcamAnchor = AppDocumentController.webcamAnchorSwift(from: anc)
+                    }
+                }
                 return c
             }()
             let layout = PreviewStageLayout(

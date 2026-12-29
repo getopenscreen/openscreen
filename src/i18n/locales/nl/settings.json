@@ -136,7 +136,22 @@
 		"shadowNone": "Geen",
 		"shadowLight": "Licht",
 		"shadowMedium": "Gemiddeld",
-		"shadowStrong": "Sterk"
+		"shadowStrong": "Sterk",
+		"colorGrade": "Kleurcorrectie (LUT)",
+		"lutPreset": "Look",
+		"lutNone": "Geen",
+		"lutCrispStudio": "Helder Studio",
+		"lutCinematicWarm": "Filmisch Warm",
+		"lutTealOrange": "Teal & Oranje",
+		"lutMoodyFilm": "Sfeervolle Film",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "Strak Z/W",
+		"lutCustom": "Aangepaste LUT",
+		"lutImportCube": ".cube importeren…",
+		"lutIntensity": "Intensiteit",
+		"lutReset": "Herstellen",
+		"lutInvalidFile": "Ongeldig .cube-LUT-bestand"
 	},
 	"stylePresets": {
 		"button": "Presets",
@@ -421,7 +436,16 @@
 		"echoCancellation": "Luidsprekerecho-onderdrukking",
 		"echoCancellationHint": "Verwijdert luidsprekerecho uit je microfoon zonder systeemaudio te dempen",
 		"echoCancellationNoRef": "Geen systeemaudioreferentie in deze opname",
-		"echoCancellationProcessing": "Luidsprekerecho verwijderen…"
+		"echoCancellationProcessing": "Luidsprekerecho verwijderen…",
+		"mixToMono": "Stereo naar mono mixen",
+		"mixToMonoHint": "Combineert linker- en rechterkanaal gelijkmatig — verhelpt enkelkanaals XLR- of audio-interfacemicrofoons",
+		"loudnessPreset": "Luidheidsnormalisatie",
+		"loudnessPresetHint": "Doelwaarde voor geïntegreerde luidheid bij afspelen en exporteren van spraak",
+		"loudnessOff": "Uit",
+		"loudnessBroadcast": "Broadcast (−23 LUFS)",
+		"loudnessPodcast": "Podcast (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "Luid (−12 LUFS)"
 	},
 	"language": {
 		"title": "Taal"

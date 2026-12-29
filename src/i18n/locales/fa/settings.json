@@ -136,7 +136,22 @@
 		"shadowNone": "بدون سایه",
 		"shadowLight": "ملایم",
 		"shadowMedium": "متوسط",
-		"shadowStrong": "زیاد"
+		"shadowStrong": "زیاد",
+		"colorGrade": "درجه‌بندی رنگ (LUT)",
+		"lutPreset": "سبک",
+		"lutNone": "هیچ‌کدام",
+		"lutCrispStudio": "استودیوی شفاف",
+		"lutCinematicWarm": "سینمایی گرم",
+		"lutTealOrange": "فیروزه‌ای و نارنجی",
+		"lutMoodyFilm": "فیلم تاریک",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "سیاه‌وسفید شفاف",
+		"lutCustom": "LUT سفارشی",
+		"lutImportCube": "وارد کردن .cube…",
+		"lutIntensity": "شدت",
+		"lutReset": "بازنشانی",
+		"lutInvalidFile": "فایل LUT .cube نامعتبر است"
 	},
 	"stylePresets": {
 		"button": "پیش‌تنظیم‌ها",
@@ -421,7 +436,16 @@
 		"echoCancellation": "حذف پژواک بلندگو",
 		"echoCancellationHint": "نشت صدای بلندگو را بدون کاهش صدای سیستم از میکروفون حذف می‌کند",
 		"echoCancellationNoRef": "در این ضبط مرجع صدای سیستم وجود ندارد",
-		"echoCancellationProcessing": "در حال حذف پژواک بلندگو…"
+		"echoCancellationProcessing": "در حال حذف پژواک بلندگو…",
+		"mixToMono": "تبدیل استریو به مونو",
+		"mixToMonoHint": "کانال‌های چپ و راست را به‌طور مساوی ترکیب می‌کند — مشکل میکروفون‌های XLR یا کارت‌های صدای تک‌کاناله را برطرف می‌کند",
+		"loudnessPreset": "نرمال‌سازی بلندی صدا",
+		"loudnessPresetHint": "میزان بلندی صدای هدف برای پیش‌نمایش و خروجی صدا",
+		"loudnessOff": "خاموش",
+		"loudnessBroadcast": "پخش تلویزیونی (−23 LUFS)",
+		"loudnessPodcast": "پادکست (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "بلند (−12 LUFS)"
 	},
 	"language": {
 		"title": "زبان"

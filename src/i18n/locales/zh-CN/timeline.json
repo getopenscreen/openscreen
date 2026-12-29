@@ -168,7 +168,11 @@
 		"dual-frame": "并排",
 		"vertical-stack": "上下排列",
 		"camera-only": "仅摄像头",
-		"no-webcam": "仅屏幕"
+		"no-webcam": "仅屏幕",
+		"pip-bottom-right": "画中画 · 右下",
+		"pip-bottom-left": "画中画 · 左下",
+		"pip-top-left": "画中画 · 左上",
+		"pip-top-right": "画中画 · 右上"
 	},
 	"markerTitle": "标记于 {{time}}"
 }

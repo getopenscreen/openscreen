@@ -168,7 +168,11 @@
 		"dual-frame": "Affiancato",
 		"vertical-stack": "Sopra / sotto",
 		"camera-only": "Solo videocamera",
-		"no-webcam": "Solo schermo"
+		"no-webcam": "Solo schermo",
+		"pip-bottom-right": "PiP · In basso a destra",
+		"pip-bottom-left": "PiP · In basso a sinistra",
+		"pip-top-left": "PiP · In alto a sinistra",
+		"pip-top-right": "PiP · In alto a destra"
 	},
 	"markerTitle": "Marcatore alle {{time}}"
 }

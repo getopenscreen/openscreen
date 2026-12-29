@@ -6,7 +6,8 @@
 use serde_json::{Map, Value};
 
 use crate::document::{
-    AxcutClip, AxcutDocument, LayoutPreset, LayoutRegion, LegacyCameraMetadata, SourceEnvelope,
+    AxcutClip, AxcutDocument, CameraAnchor, LayoutPreset, LayoutRegion, LegacyCameraMetadata,
+    SourceEnvelope,
 };
 use crate::store::next_unique_id;
 use crate::timeline::{
@@ -19,7 +20,7 @@ pub const LAYOUT_TRANSITION_SECONDS: f64 = 0.2;
 
 const EPSILON_SEC: f64 = 0.001;
 
-/// Canonical ordering of the 5 layout presets in both the toolbar popover and Inspector.
+/// Canonical ordering of the 5 base layout presets.
 pub const LAYOUT_PRESETS: [LayoutPreset; 5] = [
     LayoutPreset::PictureInPicture,
     LayoutPreset::DualFrame,
@@ -27,6 +28,149 @@ pub const LAYOUT_PRESETS: [LayoutPreset; 5] = [
     LayoutPreset::CameraOnly,
     LayoutPreset::NoWebcam,
 ];
+
+/// First-class layout tile combining PiP with its corner position on equal footing with
+/// Side-by-Side, Vertical Stack, Camera Only, and No Webcam (`#1627`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LayoutTile {
+    PipBottomRight,
+    PipBottomLeft,
+    PipTopLeft,
+    PipTopRight,
+    DualFrame,
+    VerticalStack,
+    CameraOnly,
+    NoWebcam,
+}
+
+/// Canonical 8-tile ordering (4 positioned PiP corners on row 1, 4 layout modes on row 2).
+pub const LAYOUT_TILES: [LayoutTile; 8] = [
+    LayoutTile::PipBottomRight,
+    LayoutTile::PipBottomLeft,
+    LayoutTile::PipTopLeft,
+    LayoutTile::PipTopRight,
+    LayoutTile::DualFrame,
+    LayoutTile::VerticalStack,
+    LayoutTile::CameraOnly,
+    LayoutTile::NoWebcam,
+];
+
+impl LayoutTile {
+    pub fn preset(self) -> LayoutPreset {
+        match self {
+            Self::PipBottomRight
+            | Self::PipBottomLeft
+            | Self::PipTopLeft
+            | Self::PipTopRight => LayoutPreset::PictureInPicture,
+            Self::DualFrame => LayoutPreset::DualFrame,
+            Self::VerticalStack => LayoutPreset::VerticalStack,
+            Self::CameraOnly => LayoutPreset::CameraOnly,
+            Self::NoWebcam => LayoutPreset::NoWebcam,
+        }
+    }
+
+    pub fn pip_anchor(self) -> Option<CameraAnchor> {
+        match self {
+            Self::PipBottomRight => Some(CameraAnchor::BottomRight),
+            Self::PipBottomLeft => Some(CameraAnchor::BottomLeft),
+            Self::PipTopLeft => Some(CameraAnchor::TopLeft),
+            Self::PipTopRight => Some(CameraAnchor::TopRight),
+            Self::DualFrame | Self::VerticalStack | Self::CameraOnly | Self::NoWebcam => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PipBottomRight => "pip-bottom-right",
+            Self::PipBottomLeft => "pip-bottom-left",
+            Self::PipTopLeft => "pip-top-left",
+            Self::PipTopRight => "pip-top-right",
+            Self::DualFrame => "dual-frame",
+            Self::VerticalStack => "vertical-stack",
+            Self::CameraOnly => "camera-only",
+            Self::NoWebcam => "no-webcam",
+        }
+    }
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::PipBottomRight => "timeline.layouts.pip-bottom-right",
+            Self::PipBottomLeft => "timeline.layouts.pip-bottom-left",
+            Self::PipTopLeft => "timeline.layouts.pip-top-left",
+            Self::PipTopRight => "timeline.layouts.pip-top-right",
+            Self::DualFrame => "timeline.layouts.dual-frame",
+            Self::VerticalStack => "timeline.layouts.vertical-stack",
+            Self::CameraOnly => "timeline.layouts.camera-only",
+            Self::NoWebcam => "timeline.layouts.no-webcam",
+        }
+    }
+
+    pub fn from_preset_and_anchor(
+        preset: LayoutPreset,
+        anchor: Option<CameraAnchor>,
+    ) -> Option<Self> {
+        match preset {
+            LayoutPreset::PictureInPicture => match anchor.unwrap_or(CameraAnchor::BottomRight) {
+                CameraAnchor::BottomRight => Some(Self::PipBottomRight),
+                CameraAnchor::BottomLeft => Some(Self::PipBottomLeft),
+                CameraAnchor::TopLeft => Some(Self::PipTopLeft),
+                CameraAnchor::TopRight => Some(Self::PipTopRight),
+                // Mid-edge anchors from the 3x3 fine-tuning grid remain valid PiP segments
+                // without falsely highlighting a corner tile.
+                CameraAnchor::Top
+                | CameraAnchor::Left
+                | CameraAnchor::Right
+                | CameraAnchor::Bottom => None,
+            },
+            LayoutPreset::DualFrame => Some(Self::DualFrame),
+            LayoutPreset::VerticalStack => Some(Self::VerticalStack),
+            LayoutPreset::CameraOnly => Some(Self::CameraOnly),
+            LayoutPreset::NoWebcam => Some(Self::NoWebcam),
+        }
+    }
+}
+
+pub fn parse_layout_tile(raw: &str) -> Option<LayoutTile> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pip-bottom-right" | "picture-in-picture-bottom-right" => Some(LayoutTile::PipBottomRight),
+        "pip-bottom-left" | "picture-in-picture-bottom-left" => Some(LayoutTile::PipBottomLeft),
+        "pip-top-left" | "picture-in-picture-top-left" => Some(LayoutTile::PipTopLeft),
+        "pip-top-right" | "picture-in-picture-top-right" => Some(LayoutTile::PipTopRight),
+        "dual-frame" => Some(LayoutTile::DualFrame),
+        "vertical-stack" => Some(LayoutTile::VerticalStack),
+        "camera-only" => Some(LayoutTile::CameraOnly),
+        "no-webcam" => Some(LayoutTile::NoWebcam),
+        _ => None,
+    }
+}
+
+/// Parse either a base `LayoutPreset` or a positioned PiP `LayoutTile` (plus an optional
+/// explicit `pip_anchor` override). Non-PiP presets always normalize `pip_anchor` to `None`.
+pub fn parse_layout_choice(
+    raw: &str,
+    explicit_anchor: Option<&str>,
+) -> Option<(LayoutPreset, Option<CameraAnchor>)> {
+    let parsed_explicit = match explicit_anchor {
+        Some(a) => Some(CameraAnchor::parse(a)?),
+        None => None,
+    };
+    if let Some(tile) = parse_layout_tile(raw) {
+        let preset = tile.preset();
+        let anchor = if preset == LayoutPreset::PictureInPicture {
+            parsed_explicit.or_else(|| tile.pip_anchor())
+        } else {
+            None
+        };
+        return Some((preset, anchor));
+    }
+    let preset = parse_layout_preset(raw)?;
+    let anchor = if preset == LayoutPreset::PictureInPicture {
+        parsed_explicit
+    } else {
+        None
+    };
+    Some((preset, anchor))
+}
 
 pub fn parse_layout_preset(raw: &str) -> Option<LayoutPreset> {
     match raw {
@@ -63,6 +207,36 @@ pub fn default_layout_preset(doc: &AxcutDocument) -> LayoutPreset {
         .and_then(Value::as_str)
         .and_then(parse_layout_preset)
         .unwrap_or(LayoutPreset::PictureInPicture)
+}
+
+pub fn default_webcam_anchor(doc: &AxcutDocument) -> CameraAnchor {
+    doc.legacy_editor
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("webcamAnchor"))
+        .and_then(Value::as_str)
+        .and_then(CameraAnchor::parse)
+        .unwrap_or(CameraAnchor::BottomRight)
+}
+
+pub fn effective_pip_anchor(doc: &AxcutDocument, region: &LayoutRegion) -> Option<CameraAnchor> {
+    if region.preset == LayoutPreset::PictureInPicture {
+        Some(region.pip_anchor.unwrap_or_else(|| default_webcam_anchor(doc)))
+    } else {
+        None
+    }
+}
+
+fn normalized_pip_anchor(
+    preset: LayoutPreset,
+    pip_anchor: Option<CameraAnchor>,
+    fallback_anchor: CameraAnchor,
+) -> Option<CameraAnchor> {
+    if preset == LayoutPreset::PictureInPicture {
+        Some(pip_anchor.unwrap_or(fallback_anchor))
+    } else {
+        None
+    }
 }
 
 pub fn clip_has_camera(doc: &AxcutDocument, clip: &AxcutClip) -> bool {
@@ -121,6 +295,11 @@ impl RulerRegion for LayoutRegion {
     fn identity_key(&self) -> String {
         let mut map = Map::new();
         map.insert("preset".to_owned(), Value::String(self.preset.as_str().to_owned()));
+        if self.preset == LayoutPreset::PictureInPicture {
+            if let Some(anchor) = self.pip_anchor {
+                map.insert("pipAnchor".to_owned(), Value::String(anchor.as_str().to_owned()));
+            }
+        }
         if let Some(ref lc) = self.legacy_camera {
             map.insert(
                 "legacyCamera".to_owned(),
@@ -183,6 +362,7 @@ fn parse_legacy_camera_regions(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 source_start_sec: obj.get("sourceStartSec").and_then(Value::as_f64),
                 source_end_sec: obj.get("sourceEndSec").and_then(Value::as_f64),
                 preset: LayoutPreset::CameraOnly,
+                pip_anchor: None,
                 legacy_camera: None,
                 follows_default: false,
             })
@@ -195,6 +375,7 @@ fn parse_legacy_camera_regions(doc: &AxcutDocument) -> Vec<LayoutRegion> {
 pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
     let clips = &doc.timeline.clips;
     let fallback = default_layout_preset(doc);
+    let fallback_anchor = default_webcam_anchor(doc);
     let stored = doc.layout_regions.as_deref().unwrap_or(&[]);
     let old_camera = if stored.is_empty() {
         parse_legacy_camera_regions(doc)
@@ -204,7 +385,7 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
 
     let mut result: Vec<LayoutRegion> = Vec::new();
     for clip in clips {
-        let prev_clip_preset = result.last().map(|r| r.preset);
+        let prev_clip_layout = result.last().map(|r| (r.preset, r.pip_anchor));
         let clip_end_src = clip.resolved_source_end_sec();
         let start = clip.timeline_start_sec * 1000.0;
         let end = (clip.timeline_start_sec + clip_end_src - clip.source_start_sec) * 1000.0;
@@ -223,12 +404,13 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
             .collect();
         // Inserted-speech clips are layout-agnostic SSOT clips: when no explicit layout region is
         // anchored to the inserted clip itself, seamlessly carry the active layout overlay from
-        // the immediately preceding clip boundary (e.g. fullscreen `camera-only` across a split).
-        let clip_fallback = if clip.is_synth_speech() && regions.is_empty() && !stored.is_empty() {
-            prev_clip_preset.unwrap_or(fallback)
-        } else {
-            fallback
-        };
+        // the immediately preceding clip boundary (e.g. fullscreen `camera-only` or positioned PiP).
+        let (clip_fallback_preset, clip_fallback_anchor) =
+            if clip.is_synth_speech() && regions.is_empty() && !stored.is_empty() {
+                prev_clip_layout.unwrap_or((fallback, normalized_pip_anchor(fallback, None, fallback_anchor)))
+            } else {
+                (fallback, normalized_pip_anchor(fallback, None, fallback_anchor))
+            };
 
         let envelopes: Vec<SourceEnvelope> = if stored.is_empty() {
             old_camera
@@ -294,25 +476,49 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 env.source_start_sec <= source_start_sec + 1e-6
                     && env.source_end_sec >= source_end_sec - 1e-6
             });
-            let (preset, follows_default) = match existing {
+            let (preset, pip_anchor, follows_default) = match existing {
                 Some(r) => {
                     if r.follows_default {
-                        (fallback, true)
+                        (
+                            fallback,
+                            normalized_pip_anchor(fallback, None, fallback_anchor),
+                            true,
+                        )
                     } else {
-                        (r.preset, false)
+                        (
+                            r.preset,
+                            normalized_pip_anchor(r.preset, r.pip_anchor, fallback_anchor),
+                            false,
+                        )
                     }
                 }
                 None => {
                     if camera {
-                        (LayoutPreset::CameraOnly, false)
+                        (LayoutPreset::CameraOnly, None, false)
                     } else if let Some(inh) = inherited {
                         if inh.follows_default {
-                            (fallback, true)
+                            (
+                                fallback,
+                                normalized_pip_anchor(fallback, None, fallback_anchor),
+                                true,
+                            )
                         } else {
-                            (inh.preset, false)
+                            (
+                                inh.preset,
+                                normalized_pip_anchor(inh.preset, inh.pip_anchor, fallback_anchor),
+                                false,
+                            )
                         }
                     } else {
-                        (clip_fallback, true)
+                        (
+                            clip_fallback_preset,
+                            normalized_pip_anchor(
+                                clip_fallback_preset,
+                                clip_fallback_anchor,
+                                fallback_anchor,
+                            ),
+                            true,
+                        )
                     }
                 }
             };
@@ -336,6 +542,7 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 source_start_sec: Some(source_start_sec),
                 source_end_sec: Some(source_end_sec),
                 preset,
+                pip_anchor,
                 legacy_camera,
                 follows_default,
             });
@@ -357,6 +564,7 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 source_start_sec: None,
                 source_end_sec: None,
                 preset: LayoutPreset::CameraOnly,
+                pip_anchor: None,
                 legacy_camera: Some(LegacyCameraMetadata {
                     base_preset: fallback,
                     envelopes: vec![SourceEnvelope {
@@ -409,7 +617,13 @@ pub fn shown_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
             if from - at >= EPSILON_SEC {
                 shown.push(part(at, from));
             }
-            shown.push(LayoutRegion { preset: LayoutPreset::NoWebcam, legacy_camera: None, follows_default: false, ..part(from, to) });
+            shown.push(LayoutRegion {
+                preset: LayoutPreset::NoWebcam,
+                pip_anchor: None,
+                legacy_camera: None,
+                follows_default: false,
+                ..part(from, to)
+            });
             at = to;
         }
         if at == start {
@@ -421,7 +635,8 @@ pub fn shown_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
     shown
 }
 
-/// Coalesced ruler runs (`LayoutLane` pills), merging touching fragments with identical preset.
+/// Coalesced ruler runs (`LayoutLane` pills), merging touching fragments with identical
+/// `(preset, effective_pip_anchor)`.
 pub fn layout_runs(doc: &AxcutDocument) -> Vec<RegionPill<LayoutRegion>> {
     let regions = materialize_layouts(doc);
     coalesce_regions_for_ruler(
@@ -439,12 +654,24 @@ pub fn has_layout_lane(doc: &AxcutDocument) -> bool {
 
 /// Active layout preset at `time_sec` in RAW timeline time.
 pub fn layout_at(doc: &AxcutDocument, time_sec: f64) -> LayoutPreset {
+    layout_state_at(doc, time_sec).0
+}
+
+/// Active `(preset, effective_pip_anchor)` at `time_sec` in RAW timeline time.
+pub fn layout_state_at(doc: &AxcutDocument, time_sec: f64) -> (LayoutPreset, Option<CameraAnchor>) {
     let runs = layout_runs(doc);
-    runs.iter()
+    if let Some(run) = runs
+        .iter()
         .find(|r| time_sec >= r.start && time_sec < r.end)
         .or_else(|| runs.last().filter(|r| (time_sec - r.end).abs() <= 0.05))
-        .map(|r| r.member.preset)
-        .unwrap_or_else(|| default_layout_preset(doc))
+    {
+        return (run.member.preset, effective_pip_anchor(doc, &run.member));
+    }
+    let preset = default_layout_preset(doc);
+    (
+        preset,
+        normalized_pip_anchor(preset, None, default_webcam_anchor(doc)),
+    )
 }
 
 fn as_region(run: &RegionPill<LayoutRegion>) -> LayoutRegion {
@@ -460,6 +687,12 @@ fn as_region(run: &RegionPill<LayoutRegion>) -> LayoutRegion {
         source_start_sec: None,
         source_end_sec: None,
         preset: run.member.preset,
+        pip_anchor: if run.member.preset == LayoutPreset::PictureInPicture && !run.member.follows_default
+        {
+            run.member.pip_anchor
+        } else {
+            None
+        },
         legacy_camera: run.member.legacy_camera.clone(),
         follows_default: run.member.follows_default,
     }
@@ -502,6 +735,7 @@ fn anchor_layout_regions(runs: &[LayoutRegion], clips: &[AxcutClip]) -> Vec<Layo
                 source_start_sec: Some(source_start_sec),
                 source_end_sec: Some(source_end_sec),
                 preset: region.preset,
+                pip_anchor: region.pip_anchor,
                 legacy_camera: region.legacy_camera.clone(),
                 follows_default: region.follows_default,
             });
@@ -510,12 +744,45 @@ fn anchor_layout_regions(runs: &[LayoutRegion], clips: &[AxcutClip]) -> Vec<Layo
     out
 }
 
+fn normalize_authoring_runs(doc: &AxcutDocument, runs: Vec<LayoutRegion>) -> Vec<LayoutRegion> {
+    let fallback_anchor = default_webcam_anchor(doc);
+    let mut normalized: Vec<LayoutRegion> = Vec::with_capacity(runs.len());
+    for mut reg in runs {
+        if reg.preset != LayoutPreset::PictureInPicture || reg.follows_default {
+            reg.pip_anchor = None;
+        }
+        let eff_anchor = normalized_pip_anchor(reg.preset, reg.pip_anchor, fallback_anchor);
+        if let Some(prev) = normalized.last_mut() {
+            let prev_eff_anchor =
+                normalized_pip_anchor(prev.preset, prev.pip_anchor, fallback_anchor);
+            if prev.preset == reg.preset
+                && prev_eff_anchor == eff_anchor
+                && prev.legacy_camera.is_none()
+                && reg.legacy_camera.is_none()
+                && (reg.start_ms - prev.end_ms).abs() <= DEFAULT_COALESCE_EPSILON_SEC * 1000.0 + 0.5
+            {
+                prev.end_ms = prev.end_ms.max(reg.end_ms);
+                prev.follows_default = prev.follows_default && reg.follows_default;
+                if prev.preset == LayoutPreset::PictureInPicture && !prev.follows_default {
+                    prev.pip_anchor = eff_anchor;
+                } else {
+                    prev.pip_anchor = None;
+                }
+                continue;
+            }
+        }
+        normalized.push(reg);
+    }
+    normalized
+}
+
 fn write_runs(doc: &AxcutDocument, runs: Vec<LayoutRegion>) -> AxcutDocument {
     let mut next = doc.clone();
     if let Some(obj) = next.legacy_editor.as_mut().and_then(Value::as_object_mut) {
         obj.remove("cameraFullscreenRegions");
     }
-    let anchored = anchor_layout_regions(&runs, &next.timeline.clips);
+    let normalized = normalize_authoring_runs(&next, runs);
+    let anchored = anchor_layout_regions(&normalized, &next.timeline.clips);
     next.layout_regions = Some(anchored);
     let merged = layout_runs(&next);
     if merged.len() == 1 && merged[0].member.legacy_camera.is_none() {
@@ -528,6 +795,18 @@ fn write_runs(doc: &AxcutDocument, runs: Vec<LayoutRegion>) -> AxcutDocument {
                 "webcamLayoutPreset".to_owned(),
                 Value::String(merged[0].member.preset.as_str().to_owned()),
             );
+            m.insert(
+                "showWebcam".to_owned(),
+                Value::Bool(merged[0].member.preset != LayoutPreset::NoWebcam),
+            );
+            if merged[0].member.preset == LayoutPreset::PictureInPicture {
+                if let Some(anc) = merged[0].member.pip_anchor {
+                    m.insert(
+                        "webcamAnchor".to_owned(),
+                        Value::String(anc.as_str().to_owned()),
+                    );
+                }
+            }
         }
     }
     next
@@ -538,6 +817,16 @@ pub fn add_layout_change(
     doc: &AxcutDocument,
     time_sec: f64,
     preset: LayoutPreset,
+) -> AxcutDocument {
+    add_layout_change_with_anchor(doc, time_sec, preset, None)
+}
+
+/// Apply `(preset, pip_anchor)` from `time_sec` until the end of the active layout run.
+pub fn add_layout_change_with_anchor(
+    doc: &AxcutDocument,
+    time_sec: f64,
+    preset: LayoutPreset,
+    pip_anchor: Option<CameraAnchor>,
 ) -> AxcutDocument {
     if !time_sec.is_finite() {
         return doc.clone();
@@ -554,9 +843,17 @@ pub fn add_layout_change(
     let Some(active_idx) = active else {
         return doc.clone();
     };
-    if runs[active_idx].member.preset == preset && runs[active_idx].member.legacy_camera.is_none() {
+    let fallback_anchor = default_webcam_anchor(doc);
+    let target_anchor = normalized_pip_anchor(preset, pip_anchor, fallback_anchor);
+    let active_anchor = effective_pip_anchor(doc, &runs[active_idx].member);
+
+    if runs[active_idx].member.preset == preset
+        && active_anchor == target_anchor
+        && runs[active_idx].member.legacy_camera.is_none()
+    {
         return doc.clone();
     }
+
     let mut regions: Vec<LayoutRegion> = runs.iter().map(as_region).collect();
     let mut old = regions[active_idx].clone();
     old.legacy_camera = None;
@@ -575,6 +872,7 @@ pub fn add_layout_change(
         source_start_sec: None,
         source_end_sec: None,
         preset,
+        pip_anchor: target_anchor,
         legacy_camera: None,
         follows_default: false,
     };
@@ -591,19 +889,46 @@ pub fn add_layout_change(
 
 /// Change the preset of the layout segment containing `id` (`setLayoutPreset`).
 pub fn set_layout_preset(doc: &AxcutDocument, id: &str, preset: LayoutPreset) -> AxcutDocument {
+    set_layout_segment(doc, id, preset, None)
+}
+
+/// Change preset and optional PiP anchor of layout segment `id`.
+pub fn set_layout_segment(
+    doc: &AxcutDocument,
+    id: &str,
+    preset: LayoutPreset,
+    pip_anchor: Option<CameraAnchor>,
+) -> AxcutDocument {
     let runs = layout_runs(doc);
-    let Some(existing) = runs.iter().find(|r| r.ids.iter().any(|x| x == id)) else {
+    let Some(index) = runs.iter().position(|r| r.ids.iter().any(|x| x == id)) else {
         return doc.clone();
     };
-    if existing.member.preset == preset && existing.member.legacy_camera.is_none() {
+    let existing = &runs[index];
+    let fallback_anchor = default_webcam_anchor(doc);
+    let target_anchor = if preset == LayoutPreset::PictureInPicture {
+        Some(
+            pip_anchor
+                .or(existing.member.pip_anchor)
+                .unwrap_or(fallback_anchor),
+        )
+    } else {
+        None
+    };
+    let existing_anchor = effective_pip_anchor(doc, &existing.member);
+    if existing.member.preset == preset
+        && existing_anchor == target_anchor
+        && existing.member.legacy_camera.is_none()
+    {
         return doc.clone();
     }
     let regions: Vec<LayoutRegion> = runs
         .iter()
-        .map(|r| {
+        .enumerate()
+        .map(|(i, r)| {
             let mut reg = as_region(r);
-            if r.ids.iter().any(|x| x == id) {
+            if i == index {
                 reg.preset = preset;
+                reg.pip_anchor = target_anchor;
                 reg.legacy_camera = None;
                 reg.follows_default = false;
             }
@@ -617,6 +942,15 @@ pub fn set_layout_preset(doc: &AxcutDocument, id: &str, preset: LayoutPreset) ->
 /// the default while keeping explicit timeline overrides intact. If all runs now match, the lane
 /// collapses back to a single default layout (`layout_regions = None`).
 pub fn set_default_layout_preset(doc: &AxcutDocument, preset: LayoutPreset) -> AxcutDocument {
+    set_default_layout_with_anchor(doc, preset, None)
+}
+
+/// Update the document's default layout preset AND optional PiP corner anchor.
+pub fn set_default_layout_with_anchor(
+    doc: &AxcutDocument,
+    preset: LayoutPreset,
+    pip_anchor: Option<CameraAnchor>,
+) -> AxcutDocument {
     let mut next = doc.clone();
     let obj = next
         .legacy_editor
@@ -629,6 +963,33 @@ pub fn set_default_layout_preset(doc: &AxcutDocument, preset: LayoutPreset) -> A
         m.insert(
             "showWebcam".to_owned(),
             Value::Bool(preset != LayoutPreset::NoWebcam),
+        );
+        if preset == LayoutPreset::PictureInPicture {
+            if let Some(anchor) = pip_anchor {
+                m.insert(
+                    "webcamAnchor".to_owned(),
+                    Value::String(anchor.as_str().to_owned()),
+                );
+            }
+        }
+    }
+    if next.layout_regions.as_ref().is_some_and(|v| !v.is_empty()) {
+        let regions: Vec<LayoutRegion> = layout_runs(&next).iter().map(as_region).collect();
+        return write_runs(&next, regions);
+    }
+    next
+}
+
+/// Update the document's default `webcamAnchor` and re-normalize any `follows_default` PiP runs.
+pub fn set_default_webcam_anchor(doc: &AxcutDocument, anchor: CameraAnchor) -> AxcutDocument {
+    let mut next = doc.clone();
+    let obj = next
+        .legacy_editor
+        .get_or_insert_with(|| Value::Object(Map::new()));
+    if let Some(m) = obj.as_object_mut() {
+        m.insert(
+            "webcamAnchor".to_owned(),
+            Value::String(anchor.as_str().to_owned()),
         );
     }
     if next.layout_regions.as_ref().is_some_and(|v| !v.is_empty()) {
@@ -720,6 +1081,7 @@ pub fn legacy_camera_envelopes(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 source_start_sec: Some(env.source_start_sec),
                 source_end_sec: Some(env.source_end_sec),
                 preset: LayoutPreset::CameraOnly,
+                pip_anchor: None,
                 legacy_camera: None,
                 follows_default: false,
             });
@@ -782,6 +1144,7 @@ mod tests {
             source_start_sec: Some(3.0),
             source_end_sec: Some(7.0),
             preset: LayoutPreset::CameraOnly,
+            pip_anchor: None,
             legacy_camera: None,
             follows_default: false,
         }]);
@@ -836,5 +1199,125 @@ mod tests {
         assert!(!after_runs[0].member.follows_default);
         assert_eq!(after_runs[1].member.preset, LayoutPreset::PictureInPicture);
         assert!(!after_runs[1].member.follows_default);
+    }
+
+    #[test]
+    fn adjacent_pip_segments_with_different_corners_never_coalesce() {
+        let mut doc = single_clip_doc(12.0, "picture-in-picture");
+        doc = set_default_layout_with_anchor(
+            &doc,
+            LayoutPreset::PictureInPicture,
+            Some(CameraAnchor::BottomLeft),
+        );
+        // Segment 0 = PiP Bottom-Left [0..4s], Segment 1 = PiP Top-Right [4..8s], Segment 2 = DualFrame [8..12s]
+        doc = add_layout_change_with_anchor(
+            &doc,
+            4.0,
+            LayoutPreset::PictureInPicture,
+            Some(CameraAnchor::TopRight),
+        );
+        doc = add_layout_change_with_anchor(&doc, 8.0, LayoutPreset::DualFrame, None);
+
+        let runs = layout_runs(&doc);
+        assert_eq!(
+            runs.len(),
+            3,
+            "PiP-BL, PiP-TR, and DualFrame must remain 3 distinct segments"
+        );
+        assert_eq!(runs[0].member.preset, LayoutPreset::PictureInPicture);
+        assert_eq!(runs[0].member.pip_anchor, Some(CameraAnchor::BottomLeft));
+
+        assert_eq!(runs[1].member.preset, LayoutPreset::PictureInPicture);
+        assert_eq!(runs[1].member.pip_anchor, Some(CameraAnchor::TopRight));
+
+        assert_eq!(runs[2].member.preset, LayoutPreset::DualFrame);
+        assert_eq!(runs[2].member.pip_anchor, None);
+
+        assert_eq!(
+            layout_state_at(&doc, 2.0),
+            (LayoutPreset::PictureInPicture, Some(CameraAnchor::BottomLeft))
+        );
+        assert_eq!(
+            layout_state_at(&doc, 6.0),
+            (LayoutPreset::PictureInPicture, Some(CameraAnchor::TopRight))
+        );
+        assert_eq!(layout_state_at(&doc, 10.0), (LayoutPreset::DualFrame, None));
+
+        // Switching segment 1 back to PiP Bottom-Left merges it back into segment 0 cleanly!
+        let seg1_id = runs[1].ids[0].clone();
+        let merged = set_layout_segment(
+            &doc,
+            &seg1_id,
+            LayoutPreset::PictureInPicture,
+            Some(CameraAnchor::BottomLeft),
+        );
+        let merged_runs = layout_runs(&merged);
+        assert_eq!(merged_runs.len(), 2);
+        assert!((merged_runs[0].end - 8.0).abs() < 1e-3);
+        assert_eq!(merged_runs[0].member.pip_anchor, Some(CameraAnchor::BottomLeft));
+        assert_eq!(merged_runs[1].member.preset, LayoutPreset::DualFrame);
+    }
+
+    #[test]
+    fn v9_legacy_layout_region_without_pip_anchor_deserializes_identically() {
+        let mut doc = single_clip_doc(10.0, "picture-in-picture");
+        doc.legacy_editor = Some(serde_json::json!({
+            "webcamLayoutPreset": "picture-in-picture",
+            "webcamAnchor": "top-left"
+        }));
+        let legacy_json = serde_json::json!([
+            {
+                "id": "lay_v9_0",
+                "startMs": 0.0,
+                "endMs": 5000.0,
+                "clipId": "c1",
+                "sourceStartSec": 0.0,
+                "sourceEndSec": 5.0,
+                "preset": "picture-in-picture"
+            },
+            {
+                "id": "lay_v9_1",
+                "startMs": 5000.0,
+                "endMs": 10000.0,
+                "clipId": "c1",
+                "sourceStartSec": 5.0,
+                "sourceEndSec": 10.0,
+                "preset": "dual-frame"
+            }
+        ]);
+        let regions: Vec<LayoutRegion> = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(regions[0].pip_anchor, None);
+        assert_eq!(regions[1].pip_anchor, None);
+
+        doc.layout_regions = Some(regions);
+        let runs = layout_runs(&doc);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            runs[0].member.pip_anchor,
+            Some(CameraAnchor::TopLeft),
+            "v9 PiP region with pip_anchor=None must inherit project legacyEditor.webcamAnchor"
+        );
+        assert_eq!(runs[1].member.preset, LayoutPreset::DualFrame);
+    }
+
+    #[test]
+    fn collapsing_single_positioned_pip_run_persists_anchor_to_legacy_editor() {
+        let doc = single_clip_doc(10.0, "picture-in-picture"); // default bottom-right
+        let doc = add_layout_change_with_anchor(
+            &doc,
+            5.0,
+            LayoutPreset::PictureInPicture,
+            Some(CameraAnchor::TopLeft),
+        );
+        let seg0_id = layout_runs(&doc)[0].ids[0].clone();
+        let collapsed = set_layout_segment(
+            &doc,
+            &seg0_id,
+            LayoutPreset::PictureInPicture,
+            Some(CameraAnchor::TopLeft),
+        );
+        assert!(collapsed.layout_regions.is_none());
+        assert_eq!(default_layout_preset(&collapsed), LayoutPreset::PictureInPicture);
+        assert_eq!(default_webcam_anchor(&collapsed), CameraAnchor::TopLeft);
     }
 }

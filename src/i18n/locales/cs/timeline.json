@@ -168,7 +168,11 @@
 		"dual-frame": "Vedle sebe",
 		"vertical-stack": "Nahoře / dole",
 		"camera-only": "Pouze kamera",
-		"no-webcam": "Pouze obrazovka"
+		"no-webcam": "Pouze obrazovka",
+		"pip-bottom-right": "Obraz v obraze · Vpravo dole",
+		"pip-bottom-left": "Obraz v obraze · Vlevo dole",
+		"pip-top-left": "Obraz v obraze · Vlevo nahoře",
+		"pip-top-right": "Obraz v obraze · Vpravo nahoře"
 	},
 	"markerTitle": "Značka v {{time}}"
 }

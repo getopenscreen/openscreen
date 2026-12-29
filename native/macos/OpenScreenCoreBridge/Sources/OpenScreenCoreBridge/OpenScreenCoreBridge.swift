@@ -195,6 +195,23 @@ public final class OpenScreenEngine {
         return (hpf, boost)
     }
 
+    public static func mixPlanarStereoToMono(
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>,
+        frameCount: Int
+    ) {
+        guard frameCount > 0 else { return }
+        os_audio_mix_planar_stereo_to_mono(left, right, frameCount)
+    }
+
+    public static func mixInterleavedStereoToMono(
+        _ samples: UnsafeMutablePointer<Float>,
+        sampleCount: Int
+    ) {
+        guard sampleCount >= 2 else { return }
+        os_audio_mix_interleaved_stereo_to_mono(samples, sampleCount)
+    }
+
     /// Run pure-Rust WebRTC AEC3 on `voicePath` against `systemPath`, writing 48 kHz mono PCM16
     /// atomically to `outPath` and returning the serialized `AecReport` JSON.
     public static func processEchoCancellationJSON(
@@ -326,6 +343,23 @@ public final class OpenScreenEngine {
     public static func madeWithShareURL() throws -> String {
         var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
         try checkStatus(os_export_made_with_share_url(&owned))
+        return consumeOwnedString(owned)
+    }
+
+    /// Canonical built-in LUT presets JSON array (`#1869`).
+    public static func listBuiltinLutsJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_lut_list_builtins_json(&owned))
+        return consumeOwnedString(owned)
+    }
+
+    /// Validate an Adobe `.cube` LUT file on disk via `openscreen-core` SSOT parser (`#1869`).
+    @discardableResult
+    public static func validateCubeFile(path: String) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try path.withCString { cstr in
+            try checkStatus(os_lut_validate_cube_file(cstr, path.utf8.count, &owned))
+        }
         return consumeOwnedString(owned)
     }
 }

@@ -168,7 +168,11 @@
 		"dual-frame": "左右に並べる",
 		"vertical-stack": "上下に並べる",
 		"camera-only": "カメラのみ",
-		"no-webcam": "画面のみ"
+		"no-webcam": "画面のみ",
+		"pip-bottom-right": "PiP · 右下",
+		"pip-bottom-left": "PiP · 左下",
+		"pip-top-left": "PiP · 左上",
+		"pip-top-right": "PiP · 右上"
 	},
 	"markerTitle": "{{time}} のマーカー"
 }

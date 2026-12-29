@@ -136,7 +136,22 @@
 		"shadowNone": "Aucune",
 		"shadowLight": "Légère",
 		"shadowMedium": "Moyenne",
-		"shadowStrong": "Forte"
+		"shadowStrong": "Forte",
+		"colorGrade": "Étalonnage (LUT)",
+		"lutPreset": "Style",
+		"lutNone": "Aucun",
+		"lutCrispStudio": "Studio Net",
+		"lutCinematicWarm": "Cinéma Chaud",
+		"lutTealOrange": "Sarcelle & Orange",
+		"lutMoodyFilm": "Film Sombre",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "N&B Net",
+		"lutCustom": "LUT personnalisée",
+		"lutImportCube": "Importer .cube…",
+		"lutIntensity": "Intensité",
+		"lutReset": "Réinitialiser",
+		"lutInvalidFile": "Fichier LUT .cube invalide"
 	},
 	"stylePresets": {
 		"button": "Préréglages",
@@ -421,7 +436,16 @@
 		"echoCancellation": "Annulation d’écho haut-parleur",
 		"echoCancellationHint": "Supprime l’écho des haut-parleurs du micro sans baisser le son système",
 		"echoCancellationNoRef": "Aucune référence audio système dans cet enregistrement",
-		"echoCancellationProcessing": "Suppression de l’écho…"
+		"echoCancellationProcessing": "Suppression de l’écho…",
+		"mixToMono": "Mixer stéréo en mono",
+		"mixToMonoHint": "Combine à parts égales les canaux gauche et droit — corrige les micros XLR ou interfaces audio mono",
+		"loudnessPreset": "Normalisation du volume",
+		"loudnessPresetHint": "Niveau sonore intégré cible pour l’aperçu et l’exportation de la voix",
+		"loudnessOff": "Désactivée",
+		"loudnessBroadcast": "Broadcast (−23 LUFS)",
+		"loudnessPodcast": "Podcast (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "Fort (−12 LUFS)"
 	},
 	"language": {
 		"title": "Langue"

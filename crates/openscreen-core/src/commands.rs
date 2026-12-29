@@ -13,7 +13,8 @@ use crate::document::{
     validate_document, AnnotationStyle, AnnotationType, ArrowDirection, AudioTrackKind,
     AxcutAnnotationRegion, AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange,
     AxcutShaderEffect, AxcutShaderEffectRange, AxcutTrimRange, AxcutWord, AxcutZoomRegion,
-    BlurColor, BlurData, BlurShape, BlurType, FigureData, LayoutPreset, Point2D, RegionOrigin,
+    BlurColor, BlurData, BlurShape, BlurType, CameraAnchor, FigureData, LayoutPreset, Point2D,
+    RegionOrigin,
     Rotation3DPreset, ShaderEffectCost, ShaderEffectImage, ShaderEffectKeyframe, ShaderEffectParam,
     ShaderEffectTarget, ShaderEffectValue, Size2D, WordSource, ZoomFocus, ZoomFocusMode,
     ZoomSource,
@@ -327,11 +328,15 @@ pub enum DocumentCommand {
     AddLayoutChange {
         time_sec: f64,
         preset: LayoutPreset,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pip_anchor: Option<CameraAnchor>,
     },
     #[serde(rename_all = "camelCase")]
     SetLayoutPreset {
         id: String,
         preset: LayoutPreset,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pip_anchor: Option<CameraAnchor>,
     },
     #[serde(rename_all = "camelCase")]
     MoveLayoutBoundary {
@@ -1813,11 +1818,20 @@ pub fn apply_command_raw(
             Ok(("Move or resize trim".to_string(), Some(primary_id)))
         }
 
-        DocumentCommand::AddLayoutChange { time_sec, preset } => {
+        DocumentCommand::AddLayoutChange {
+            time_sec,
+            preset,
+            pip_anchor,
+        } => {
             if !time_sec.is_finite() || time_sec < 0.0 {
                 bail!("invalid layout change time {time_sec}");
             }
-            let next = crate::layout_regions::add_layout_change(doc, time_sec, preset);
+            let next = crate::layout_regions::add_layout_change_with_anchor(
+                doc,
+                time_sec,
+                preset,
+                pip_anchor,
+            );
             let runs = crate::layout_regions::layout_runs(&next);
             let created_id = runs
                 .iter()
@@ -1828,12 +1842,16 @@ pub fn apply_command_raw(
             Ok(("Add layout change".to_string(), created_id))
         }
 
-        DocumentCommand::SetLayoutPreset { id, preset } => {
+        DocumentCommand::SetLayoutPreset {
+            id,
+            preset,
+            pip_anchor,
+        } => {
             let runs = crate::layout_regions::layout_runs(doc);
             if !runs.iter().any(|r| r.ids.iter().any(|x| x == &id)) {
                 bail!("layout region `{id}` not found");
             }
-            let next = crate::layout_regions::set_layout_preset(doc, &id, preset);
+            let next = crate::layout_regions::set_layout_segment(doc, &id, preset, pip_anchor);
             *doc = next;
             Ok(("Set layout preset".to_string(), Some(id)))
         }
@@ -2969,6 +2987,48 @@ mod tests {
             crate::layout_regions::layout_at(&doc, 5.0),
             LayoutPreset::PictureInPicture
         );
+
+        // Positioned PiP round-trip & Undo/Redo (#1627)
+        let pip_add_wire = serde_json::json!({
+            "type": "addLayoutChange",
+            "timeSec": 3.0,
+            "preset": "picture-in-picture",
+            "pipAnchor": "top-right"
+        });
+        let pip_add_cmd: DocumentCommand = serde_json::from_value(pip_add_wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&pip_add_cmd).unwrap(), pip_add_wire);
+        let pip_res = hist.apply(&mut doc, pip_add_cmd).unwrap();
+        let pip_id = pip_res.created_id.expect("pip-tr id");
+        let runs = crate::layout_regions::layout_runs(&doc);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].member.pip_anchor, Some(CameraAnchor::BottomRight));
+        assert_eq!(runs[1].member.pip_anchor, Some(CameraAnchor::TopRight));
+
+        let pip_set_wire = serde_json::json!({
+            "type": "setLayoutPreset",
+            "id": pip_id,
+            "preset": "picture-in-picture",
+            "pipAnchor": "top-left"
+        });
+        let pip_set_cmd: DocumentCommand = serde_json::from_value(pip_set_wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&pip_set_cmd).unwrap(), pip_set_wire);
+        hist.apply(&mut doc, pip_set_cmd).unwrap();
+        assert_eq!(
+            crate::layout_regions::layout_runs(&doc)[1].member.pip_anchor,
+            Some(CameraAnchor::TopLeft)
+        );
+
+        // Undo restores TopRight, Redo restores TopLeft
+        hist.undo(&mut doc).unwrap();
+        assert_eq!(
+            crate::layout_regions::layout_runs(&doc)[1].member.pip_anchor,
+            Some(CameraAnchor::TopRight)
+        );
+        hist.redo(&mut doc).unwrap();
+        assert_eq!(
+            crate::layout_regions::layout_runs(&doc)[1].member.pip_anchor,
+            Some(CameraAnchor::TopLeft)
+        );
     }
 
     #[test]
@@ -3129,6 +3189,7 @@ mod tests {
             DocumentCommand::AddLayoutChange {
                 time_sec: 5.0,
                 preset: LayoutPreset::CameraOnly,
+                pip_anchor: None,
             },
         )
         .unwrap();

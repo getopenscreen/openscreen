@@ -2231,7 +2231,7 @@ mod tests {
         assert!((preset0.rect.height - 38.0).abs() <= 0.5);
         assert!(cam_lay.inspector_controls.iter().any(|c| {
             c.id == "lay.preset.hdr"
-                && c.value_label == "Picture in picture"
+                && c.value_label == "PiP · Bottom right"
                 && matches!(c.visual, ControlVisual::InlineSectionHeader)
         }));
 
@@ -3055,6 +3055,60 @@ mod tests {
             },
         );
         assert!(sc_aec.audio.echo_cancellation);
+
+        // Issue #1868 & #1853: ToggleMixToMono + SetLoudnessPreset persist and sync into SceneAudio.
+        assert!(!state.mix_to_mono);
+        assert_eq!(
+            state.loudness_preset,
+            openscreen_core::document::LoudnessPreset::Podcast
+        );
+        state.apply_panel_action(InspectorControlAction::ToggleMixToMono);
+        state.apply_panel_action(InspectorControlAction::SetLoudnessPreset(
+            openscreen_core::document::LoudnessPreset::YouTube,
+        ));
+        assert!(state.mix_to_mono);
+        assert_eq!(
+            state.loudness_preset,
+            openscreen_core::document::LoudnessPreset::YouTube
+        );
+        assert_eq!(
+            state.doc.legacy_editor.as_ref().unwrap()["mixToMono"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            state.doc.legacy_editor.as_ref().unwrap()["loudnessPreset"].as_str(),
+            Some("youtube")
+        );
+        assert_eq!(
+            state.doc.legacy_editor.as_ref().unwrap()["loudnessTargetLufs"].as_f64(),
+            Some(-14.0)
+        );
+        let sc_audio = openscreen_core::scene::build_scene_description(
+            &state.doc,
+            openscreen_core::scene::SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert!(sc_audio.audio.mix_to_mono);
+        assert_eq!(
+            sc_audio.audio.loudness_preset,
+            openscreen_core::document::LoudnessPreset::YouTube
+        );
+        assert_eq!(sc_audio.audio.loudness_target_lufs, Some(-14.0));
+        state.apply_panel_action(InspectorControlAction::SetLoudnessPreset(
+            openscreen_core::document::LoudnessPreset::Off,
+        ));
+        assert_eq!(
+            state.doc.loudness_target_lufs(),
+            None,
+            "Off preset must clear loudness_target_lufs"
+        );
+        state.apply_panel_action(InspectorControlAction::ToggleMixToMono);
+        state.apply_panel_action(InspectorControlAction::SetLoudnessPreset(
+            openscreen_core::document::LoudnessPreset::Podcast,
+        ));
 
         // E-10: SetCamShape preserves user-customized roundness.
         state.apply_panel_action(InspectorControlAction::SetCamRoundness(42.0));
@@ -4116,15 +4170,15 @@ mod tests {
             "PanelsTopLeft toolbar tool must be ChangeLayout"
         );
 
-        // Open LayoutChangeMenu popover (290 px wide, header + 5 preset tiles)
+        // Open LayoutChangeMenu popover (348 px wide, header + 8 first-class layout tiles)
         state.layout_change_popover_open = true;
         let lay_pop = compute_editor_layout(&state, 1440.0, 900.0);
         let lp_rect = lay_pop
             .layout_popover_panel
             .expect("layout_popover_panel must open");
-        assert!((lp_rect.width - 290.0).abs() <= 0.5);
+        assert!((lp_rect.width - 348.0).abs() <= 0.5);
         assert!(lay_pop.layout_popover_header.starts_with("From "));
-        assert_eq!(lay_pop.layout_popover_controls.len(), 5);
+        assert_eq!(lay_pop.layout_popover_controls.len(), 8);
         assert!(!lay_pop.layout_popover_no_camera);
 
         // Apply layout change -> NEVER splits clips, creates 2 runs, populates scene.layout_regions!
@@ -4187,12 +4241,22 @@ mod tests {
             Some(UiControlHit::LayoutBoundaryHandle { .. })
         ));
 
-        // Move boundary & select segment -> contextual Layout SelectionPane with Remove button
+        // Move boundary & select segment 1 -> contextual Layout SelectionPane with 8 layout tiles + Remove button
         let seg1_id = runs[1].ids[0].clone();
         state.doc = move_layout_boundary(&state.doc, &seg1_id, 5.5);
         assert!((layout_runs(&state.doc)[1].start - 5.5).abs() < 0.05);
         state.selected_id = Some(seg1_id.clone());
         let lay_sel = compute_editor_layout(&state, 1440.0, 900.0);
+        assert_eq!(
+            (0..8)
+                .filter(|i| lay_sel
+                    .inspector_controls
+                    .iter()
+                    .any(|c| c.id == format!("sel.layout.preset.{i}")))
+                .count(),
+            8,
+            "Selected layout segment must expose all 8 first-class layout tiles"
+        );
         assert!(
             lay_sel
                 .inspector_controls
@@ -4200,6 +4264,20 @@ mod tests {
                 .any(|c| c.id == "sel.layout.remove"),
             "Selected layout segment (index > 0) must expose Remove this change button"
         );
+
+        // `#1627` Switch segment 1 to PiP Top-Right via positioned PiP tile -> distinct from segment 0 PiP Bottom-Right!
+        state.apply_panel_action(InspectorControlAction::SetLayoutSegmentTile {
+            segment_id: seg1_id.clone(),
+            tile: openscreen_core::layout_regions::LayoutTile::PipTopRight,
+        });
+        let pip_runs = layout_runs(&state.doc);
+        assert_eq!(pip_runs.len(), 2, "PiP-BR and PiP-TR must NOT coalesce");
+        assert_eq!(
+            pip_runs[1].member.pip_anchor,
+            Some(openscreen_core::document::CameraAnchor::TopRight)
+        );
+        assert!(state.undo().is_some());
+        assert_eq!(layout_runs(&state.doc)[1].member.preset, LayoutPreset::DualFrame);
 
         // Remove change merges back to single uniform preset and hides LayoutLane; Undo restores it!
         state.apply_panel_action(InspectorControlAction::RemoveLayoutChange(seg1_id));
@@ -4216,9 +4294,14 @@ mod tests {
         let disabled_cnt = nc_lay
             .layout_popover_controls
             .iter()
-            .filter(|c| matches!(c.visual, ControlVisual::CamPresetDisabled(_)))
+            .filter(|c| {
+                matches!(
+                    c.visual,
+                    ControlVisual::CamPresetDisabled(_) | ControlVisual::LayoutTileDisabled(_)
+                )
+            })
             .count();
-        assert_eq!(disabled_cnt, 4, "4 camera presets must be disabled when clip has no webcam");
+        assert_eq!(disabled_cnt, 7, "7 camera layout tiles must be disabled when clip has no webcam");
         let _ = (add_layout_change, remove_layout_change);
 
         // 2. Dynamic Timeline Lane Shortcut Hints (`#198.1`) across all 5 lanes & custom rebinds

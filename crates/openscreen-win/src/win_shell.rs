@@ -6058,9 +6058,9 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
                 ctx.state.dirty = true;
                 ctx.state.scene_dirty = true;
             }
-        } else if let ActiveDrag::PreviewWebcamPip { orig_anchor, .. } = drag {
+        } else if let ActiveDrag::PreviewWebcamPip { .. } = drag {
             if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
-                if ctx.state.cam_anchor != orig_anchor && ctx.state.doc != orig_doc {
+                if ctx.state.doc != orig_doc {
                     ctx.state.history.push_snapshot(label, orig_doc);
                     ctx.state.dirty = true;
                     ctx.state.scene_dirty = true;
@@ -8212,49 +8212,37 @@ unsafe extern "system" fn editor_wnd_proc(
                         return LRESULT(0);
                     }
                     let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
-                    if let Some(ActiveDrag::LayoutBoundary { orig_doc, .. }) =
-                        ctx.state.active_drag.take()
-                    {
-                        ctx.state.doc = *orig_doc;
-                        ctx.state.sync_cached_fields_from_doc();
-                        ctx.state.scene_dirty = true;
-                        unsafe {
-                            let _ = ReleaseCapture();
+                    let cancelable_drag = matches!(
+                        ctx.state.active_drag,
+                        Some(
+                            ActiveDrag::LayoutBoundary { .. }
+                                | ActiveDrag::PreviewAnnotation { .. }
+                                | ActiveDrag::PreviewWebcamPip { .. }
+                        )
+                    );
+                    if cancelable_drag {
+                        match ctx.state.active_drag.take() {
+                            Some(
+                                ActiveDrag::LayoutBoundary { orig_doc, .. }
+                                | ActiveDrag::PreviewAnnotation { orig_doc, .. },
+                            ) => {
+                                ctx.state.doc = *orig_doc;
+                                ctx.state.sync_cached_fields_from_doc();
+                                ctx.state.scene_dirty = true;
+                            }
+                            Some(ActiveDrag::PreviewWebcamPip { orig_anchor, .. }) => {
+                                if let Some((_, orig_doc)) = ctx.drag_undo_snapshot.take() {
+                                    ctx.state.doc = orig_doc;
+                                    ctx.state.sync_cached_fields_from_doc();
+                                    ctx.state.scene_dirty = true;
+                                } else {
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::SetCamAnchor(orig_anchor),
+                                    );
+                                }
+                            }
+                            _ => {}
                         }
-                        ctx.layout_dirty = true;
-                        ctx.needs_render = true;
-                        if let Some((hx, hy)) = ctx.state.hover_point {
-                            let layout = ensure_cached_layout(ctx, hwnd).clone();
-                            let next_cur = resolve_editor_cursor(&ctx.state, &layout, hx, hy);
-                            ctx.current_cursor = next_cur;
-                            apply_native_cursor(next_cur);
-                        }
-                        return LRESULT(0);
-                    }
-                    if let Some(ActiveDrag::PreviewAnnotation { orig_doc, .. }) =
-                        ctx.state.active_drag.take()
-                    {
-                        ctx.state.doc = *orig_doc;
-                        ctx.state.sync_cached_fields_from_doc();
-                        ctx.state.scene_dirty = true;
-                        unsafe {
-                            let _ = ReleaseCapture();
-                        }
-                        ctx.layout_dirty = true;
-                        ctx.needs_render = true;
-                        if let Some((hx, hy)) = ctx.state.hover_point {
-                            let layout = ensure_cached_layout(ctx, hwnd).clone();
-                            let next_cur = resolve_editor_cursor(&ctx.state, &layout, hx, hy);
-                            ctx.current_cursor = next_cur;
-                            apply_native_cursor(next_cur);
-                        }
-                        return LRESULT(0);
-                    }
-                    if let Some(ActiveDrag::PreviewWebcamPip { orig_anchor, .. }) =
-                        ctx.state.active_drag.take()
-                    {
-                        ctx.drag_undo_snapshot = None;
-                        ctx.state.apply_panel_action(InspectorControlAction::SetCamAnchor(orig_anchor));
                         unsafe {
                             let _ = ReleaseCapture();
                         }
@@ -8833,10 +8821,15 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         ActiveDrag::PreviewWebcamPip { viewport_rect, .. } => {
                             let next = crate::ui_model::nearest_cam_anchor(viewport_rect, x, y);
-                            if next != ctx.state.cam_anchor {
-                                ctx.state.apply_panel_action(
-                                    InspectorControlAction::SetCamAnchor(next),
-                                );
+                            if next != ctx.state.effective_pip_anchor_at_playhead() {
+                                if let Some((_, ref orig_doc)) = ctx.drag_undo_snapshot {
+                                    let orig = orig_doc.clone();
+                                    ctx.state.preview_pip_drag_anchor(&orig, next);
+                                } else {
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::SetCamAnchor(next),
+                                    );
+                                }
                                 ctx.layout_dirty = true;
                             }
                         }
@@ -10173,7 +10166,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 ctx.drag_undo_snapshot = Some(("Move camera", ctx.state.doc.clone()));
                 ctx.state.active_drag = Some(ActiveDrag::PreviewWebcamPip {
                     viewport_rect: vp_rect,
-                    orig_anchor: ctx.state.cam_anchor,
+                    orig_anchor: ctx.state.effective_pip_anchor_at_playhead(),
                 });
                 unsafe { SetCapture(hwnd) };
                 started_direct_drag = true;
@@ -11025,6 +11018,31 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         let s = path.to_string_lossy().into_owned();
                         ctx.state
                             .apply_panel_action(InspectorControlAction::SelectCustomWallpaper(s));
+                    }
+                }
+                InspectorControlAction::ImportCustomLut => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("3D LUT (.cube)", &["cube"])
+                        .pick_file()
+                    {
+                        match openscreen_core::lut::validate_cube_file(&path) {
+                            Ok(_) => {
+                                let s = path.to_string_lossy().into_owned();
+                                ctx.state
+                                    .apply_panel_action(InspectorControlAction::SetCustomLutPath(s));
+                                ctx.layout_dirty = true;
+                                ctx.needs_render = true;
+                            }
+                            Err(err) => {
+                                ctx.state.status_banner = Some(format!(
+                                    "{}: {err}",
+                                    ctx.state
+                                        .tr("settings.effects.lutInvalidFile", "Invalid .cube LUT file")
+                                ));
+                                ctx.layout_dirty = true;
+                                ctx.needs_render = true;
+                            }
+                        }
                     }
                 }
                 InspectorControlAction::PickAnnotationImage => {
@@ -13011,6 +13029,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::SelectMediaTranscriptLang(_)
                             | InspectorControlAction::ToggleVoiceEnhance
                             | InspectorControlAction::ToggleEchoCancellation
+                            | InspectorControlAction::ToggleMixToMono
+                            | InspectorControlAction::SetLoudnessPreset(_)
                             | InspectorControlAction::SelectTtsProvider(_)
                             | InspectorControlAction::ToggleMuteRecording
                             | InspectorControlAction::ToggleMcpServer
@@ -13602,6 +13622,13 @@ fn execute_dropdown_action(
                 hwnd,
                 ctx,
                 UiControlHit::PanelControl(InspectorControlAction::SelectMediaTranscriptLang(lang)),
+            );
+        }
+        DropdownOptionAction::SelectColorLutPreset(preset_id) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectColorLutPreset(preset_id)),
             );
         }
         DropdownOptionAction::ContextDeleteItem(id) => {
@@ -17040,19 +17067,29 @@ fn sync_audio_settings_to_mixer(
     state: &EditorPilotState,
     audio: &Arc<Mutex<SharedAudioMixerState>>,
 ) {
-    let should_warm = if let Ok(mut g) = audio.lock() {
+    let target_lufs = state.loudness_preset.target_lufs();
+    let mix_to_mono = state.mix_to_mono;
+    let (should_warm, loudness_changed) = if let Ok(mut g) = audio.lock() {
         g.doc = state.doc.clone();
         g.clock.mute_recording = state.mute_recording;
         g.output_gain_linear = state.output_gain_linear();
         g.voice_enhance_enabled = state.voice_enhance_enabled;
+        g.mix_to_mono = mix_to_mono;
+        g.loudness_target_lufs = target_lufs;
         g.sync_click_sound(
             state.cursor_visible && state.cursor_click_sound,
             state.cursor_click_volume_db,
         );
-        state.voice_enhance_enabled && !g.voice_enhance_warmed
+        (
+            state.voice_enhance_enabled && !g.voice_enhance_warmed,
+            g.loudness_gains_key != (target_lufs, mix_to_mono),
+        )
     } else {
-        false
+        (false, false)
     };
+    if loudness_changed {
+        crate::audio_wasapi::refresh_loudness_gains_for_target(audio, target_lufs, mix_to_mono);
+    }
     if state.echo_cancellation_enabled {
         let _ = openscreen_app::aec_cache::poll_aec_for_doc(&state.doc);
     }

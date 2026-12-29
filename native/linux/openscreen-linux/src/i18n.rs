@@ -261,6 +261,59 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "settings.effects.title" => "Composition",
         "settings.layout.title" => "Camera layout",
         "settings.audio.title" => "Audio",
+        "settings.audio.mixToMono" => {
+            if fr {
+                "Mixer stéréo en mono"
+            } else if fa {
+                "تبدیل استریو به مونو"
+            } else {
+                "Mix stereo to mono"
+            }
+        }
+        "settings.audio.mixToMonoHint" => {
+            if fr {
+                "Combine à parts égales les canaux gauche et droit — corrige les micros XLR ou interfaces audio mono"
+            } else {
+                "Combines left and right channels equally — fixes single-channel XLR or audio interface microphones"
+            }
+        }
+        "settings.audio.loudnessPreset" => {
+            if fr {
+                "Normalisation du volume"
+            } else if fa {
+                "نرمال‌سازی بلندی صدا"
+            } else {
+                "Loudness normalization"
+            }
+        }
+        "settings.audio.loudnessPresetHint" => {
+            if fr {
+                "Niveau sonore intégré cible pour l'aperçu et l'exportation de la voix"
+            } else {
+                "Target integrated loudness for voice playback and export"
+            }
+        }
+        "settings.audio.loudnessOff" => {
+            if fr {
+                "Désactivée"
+            } else if fa {
+                "خاموش"
+            } else {
+                "Off"
+            }
+        }
+        "settings.audio.loudnessBroadcast" => "Broadcast (−23 LUFS)",
+        "settings.audio.loudnessPodcast" => "Podcast (−16 LUFS)",
+        "settings.audio.loudnessYouTube" => "YouTube (−14 LUFS)",
+        "settings.audio.loudnessLoud" => {
+            if fr {
+                "Fort (−12 LUFS)"
+            } else if fa {
+                "بلند (‎−12 LUFS)"
+            } else {
+                "Loud (−12 LUFS)"
+            }
+        }
         "settings.cursor.title" => "Cursor",
         "settings.transcript.title" => "Transcript",
         "settings.captions.title" => "Captions",

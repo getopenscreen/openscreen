@@ -367,6 +367,7 @@ fn layout_and_shader_legacy_ranges_anchor_before_reorder() {
         source_start_sec: None,
         source_end_sec: None,
         preset: LayoutPreset::DualFrame,
+        pip_anchor: None,
         legacy_camera: None,
         follows_default: false,
     }]);

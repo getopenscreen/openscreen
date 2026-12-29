@@ -30,5 +30,13 @@ pub fn appearance_from_editor_state(state: &EditorPilotState) -> StylePresetAppe
         cursor_3d: state.cursor_3d,
         click_bounce: state.cursor_click_bounce,
         click_impact: state.click_impact,
+        loudness_preset: Some(state.loudness_preset),
+        lut_preset: if state.lut_preset == openscreen_core::lut::LUT_PRESET_NONE {
+            None
+        } else {
+            Some(state.lut_preset.clone())
+        },
+        lut_custom_path: state.lut_custom_path.clone(),
+        lut_intensity: (state.lut_intensity_pct / 100.0).clamp(0.0, 1.0),
     }
 }

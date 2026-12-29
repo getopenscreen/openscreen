@@ -168,7 +168,11 @@
 		"dual-frame": "Cạnh nhau",
 		"vertical-stack": "Trên / dưới",
 		"camera-only": "Chỉ camera",
-		"no-webcam": "Chỉ màn hình"
+		"no-webcam": "Chỉ màn hình",
+		"pip-bottom-right": "Hình trong hình · Dưới phải",
+		"pip-bottom-left": "Hình trong hình · Dưới trái",
+		"pip-top-left": "Hình trong hình · Trên trái",
+		"pip-top-right": "Hình trong hình · Trên phải"
 	},
 	"markerTitle": "Dấu mốc lúc {{time}}"
 }

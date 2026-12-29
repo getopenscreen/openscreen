@@ -136,7 +136,22 @@
 		"shadowNone": "Yok",
 		"shadowLight": "Hafif",
 		"shadowMedium": "Orta",
-		"shadowStrong": "Güçlü"
+		"shadowStrong": "Güçlü",
+		"colorGrade": "Renk Derecelendirme (LUT)",
+		"lutPreset": "Görünüm",
+		"lutNone": "Yok",
+		"lutCrispStudio": "Net Stüdyo",
+		"lutCinematicWarm": "Sinematik Sıcak",
+		"lutTealOrange": "Turkuaz & Turuncu",
+		"lutMoodyFilm": "Karanlık Film",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "Net Siyah-Beyaz",
+		"lutCustom": "Özel LUT",
+		"lutImportCube": ".cube içe aktar…",
+		"lutIntensity": "Yoğunluk",
+		"lutReset": "Sıfırla",
+		"lutInvalidFile": "Geçersiz .cube LUT dosyası"
 	},
 	"stylePresets": {
 		"button": "Ön ayarlar",
@@ -421,7 +436,16 @@
 		"echoCancellation": "Hoparlör yankı engelleme",
 		"echoCancellationHint": "Sistem sesini kısmadan hoparlör yankısını mikrofondan temizler",
 		"echoCancellationNoRef": "Bu kayıtta sistem sesi referansı yok",
-		"echoCancellationProcessing": "Hoparlör yankısı temizleniyor…"
+		"echoCancellationProcessing": "Hoparlör yankısı temizleniyor…",
+		"mixToMono": "Stereoyu monoya karıştır",
+		"mixToMonoHint": "Sol ve sağ kanalları eşit olarak birleştirir — tek kanallı XLR veya ses kartı mikrofonlarını düzeltir",
+		"loudnessPreset": "Ses yüksekliği normalleştirme",
+		"loudnessPresetHint": "Ses oynatma ve dışa aktarma için hedef bütünleşik ses yüksekliği",
+		"loudnessOff": "Kapalı",
+		"loudnessBroadcast": "Yayın (−23 LUFS)",
+		"loudnessPodcast": "Podcast (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "Yüksek (−12 LUFS)"
 	},
 	"language": {
 		"title": "Dil"

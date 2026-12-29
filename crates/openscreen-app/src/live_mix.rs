@@ -9,11 +9,13 @@ use std::sync::Mutex;
 pub fn live_mix(doc: &AxcutDocument, at: f64, mute_recording: bool) -> (AudioMixerPlan, bool) {
     let mut plan = resolve_audio_mix(doc, at, mute_recording);
     duck_music(&mut plan);
+    let target_lufs = plan.loudness_target_lufs;
+    let mix_to_mono = plan.mix_to_mono;
     let mut settled = true;
     let mut level = |asset_id: &str, gain: &mut f32| {
         if *gain > 0. {
             if let Some((_, heard_as)) = crate::take_sounds::planned(doc, asset_id) {
-                let voice = voice_gain(&heard_as);
+                let voice = voice_gain_for_target(&heard_as, target_lufs, mix_to_mono);
                 settled &= voice.is_some();
                 *gain *= voice.unwrap_or(1.);
             }
@@ -28,25 +30,42 @@ pub fn live_mix(doc: &AxcutDocument, at: f64, mute_recording: bool) -> (AudioMix
     (plan, settled)
 }
 
-/// `None` while the file is measured on its own thread.
-fn voice_gain(heard_as: &str) -> Option<f32> {
-    // ponytail: measured once per path, takes and generated voices never reuse a file name.
-    static GAINS: Mutex<Option<HashMap<String, Option<f32>>>> = Mutex::new(None);
+/// `None` while the file is measured on its own thread. Returns `Some(1.0)` immediately
+/// when `target_lufs` is `None` (`LoudnessPreset::Off`).
+fn voice_gain_for_target(
+    heard_as: &str,
+    target_lufs: Option<f64>,
+    mix_to_mono: bool,
+) -> Option<f32> {
+    let Some(target) = target_lufs else {
+        return Some(1.0);
+    };
+    let target_key = (target * 10.0).round() as i32;
+    // Keyed by `(path, target_key, mix_to_mono)` so switching LUFS presets or mono downmix
+    // updates immediately without losing the shared integrated loudness cache in `compositor::audio`.
+    type LoudnessGainCache = HashMap<(String, i32, bool), Option<f32>>;
+    static GAINS: Mutex<Option<LoudnessGainCache>> = Mutex::new(None);
     let gains = || GAINS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(known) = gains().get_or_insert_default().get(heard_as) {
+    let key = (heard_as.to_owned(), target_key, mix_to_mono);
+    if let Some(known) = gains().get_or_insert_default().get(&key) {
         return *known;
     }
     let file = crate::settings_store::resolve_bundled_asset_path(heard_as);
     if !std::path::Path::new(&file).is_file() {
         return Some(1.);
     }
-    let key = heard_as.to_owned();
     gains().get_or_insert_default().insert(key.clone(), None);
     std::thread::spawn(move || {
-        let gain = crate::clip_wave::heard_gain(&file);
+        let gain =
+            crate::clip_wave::heard_gain_for_target_with_mono(&file, Some(target), mix_to_mono);
         gains().get_or_insert_default().insert(key, Some(gain));
     });
     None
+}
+
+#[cfg(all(test, feature = "compositor-bridge"))]
+fn voice_gain(heard_as: &str) -> Option<f32> {
+    voice_gain_for_target(heard_as, Some(-16.0), false)
 }
 
 #[cfg(all(test, feature = "compositor-bridge"))]

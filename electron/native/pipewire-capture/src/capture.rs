@@ -707,6 +707,16 @@ impl Capture {
         // so a heartbeat can never take the slot a frame that is arriving right
         // now belongs in. Only the static-screen tail is affected, and `finish`
         // stamps the true end.
+        //
+        // "The first free one after it" is ONE slot at most. A source faster than
+        // the file's rate (a window on a 100 Hz monitor) would otherwise take a new
+        // slot per frame and run the timeline ahead of the clock. Such a picture
+        // stays staged, for the next arrival to replace or a heartbeat to write.
+        if let Some(arrived) = self.staged_arrival {
+            if self.arrival_index(arrived) + 1 < self.next_index {
+                self.staged_arrival = None;
+            }
+        }
         let target = match self.staged_arrival {
             Some(arrived) => self.arrival_index(arrived).max(self.next_index),
             None => self.current_index() - HELD_FRAME_LAG_SLOTS,
@@ -1960,6 +1970,30 @@ mod tests {
         let skew = (summary.duration_ms as i64 - summary.wall_clock_ms as i64).abs();
         assert!(
             skew <= 60,
+            "duration {} ms and wall-clock {} ms diverged by {} ms",
+            summary.duration_ms, summary.wall_clock_ms, skew
+        );
+        let _ = std::fs::remove_file(&output);
+    }
+
+    #[test]
+    fn a_source_faster_than_the_file_does_not_stretch_the_timeline() {
+        let output = std::env::temp_dir().join("openscreen-capture-fast-source.mp4");
+        let (mut capture, _) =
+            Capture::start(&output, 320, 240, 30, Some(1_000_000), Some(Backend::Software), Vec::new(), None)
+                .expect("start");
+        // 60 frames at about 100 Hz into a 30 fps file: ~600 ms, not 2 s.
+        for _ in 0..60 {
+            capture
+                .stage(&frame(320, 240, shim::constants().video_format_bgrx))
+                .expect("stage");
+            capture.advance().expect("advance");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let summary = capture.finish().expect("finish");
+        let skew = (summary.duration_ms as i64 - summary.wall_clock_ms as i64).abs();
+        assert!(
+            skew <= 100,
             "duration {} ms and wall-clock {} ms diverged by {} ms",
             summary.duration_ms, summary.wall_clock_ms, skew
         );

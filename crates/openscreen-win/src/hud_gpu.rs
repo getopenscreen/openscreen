@@ -508,10 +508,10 @@ impl ZeroCopyGpuPipeline {
         let rec_r = local(hud.record_btn);
         let rec_hov = is_hov(&HudHitAction::ToggleRecord) && !hud.saving;
         let halo_r = RectF {
-            x: rec_r.x - 2.5,
-            y: rec_r.y - 2.5,
-            width: rec_r.width + 5.0,
-            height: rec_r.height + 5.0,
+            x: rec_r.x - 1.5,
+            y: rec_r.y - 1.5,
+            width: rec_r.width + 3.0,
+            height: rec_r.height + 3.0,
         };
         self.fill_round(halo_r, halo_r.height * 0.5, &rec_halo_b);
         let rec_bg = if rec_hov { &rec_sq_hov_b } else { &rec_sq_b };

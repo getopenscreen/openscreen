@@ -522,19 +522,51 @@ final class PermissionsAndUpdaterTests: XCTestCase {
         }
         """.data(using: .utf8)!
 
+        var fetchStarted = false
+        var fetchStartedWaiter: CheckedContinuation<Void, Never>?
+        var releaseFetch: CheckedContinuation<Void, Never>?
+        var fetchCount = 0
+
         let bgTask = Task { @MainActor in
             await updater.checkAndPrepareOutcome(
                 endpointOverride: "https://example.invalid/latest-v3.json"
             ) { _, _ in
-                try await Task.sleep(nanoseconds: 80_000_000)
+                fetchCount += 1
+                fetchStarted = true
+                fetchStartedWaiter?.resume()
+                fetchStartedWaiter = nil
+                await withCheckedContinuation { continuation in
+                    releaseFetch = continuation
+                }
                 return upToDateJSON
             }
         }
-        try? await Task.sleep(nanoseconds: 15_000_000)
+
+        if !fetchStarted {
+            await withCheckedContinuation { continuation in
+                fetchStartedWaiter = continuation
+            }
+        }
         XCTAssertTrue(updater.isChecking)
 
-        let joinedOutcome = await updater.checkOrJoinInFlightOutcome()
+        let joinTask = Task { @MainActor in
+            await updater.checkOrJoinInFlightOutcome(
+                endpointOverride: "https://example.invalid/latest-v3.json"
+            ) { _, _ in
+                XCTFail("Expected join path without triggering a second network fetch")
+                return upToDateJSON
+            }
+        }
+        while updater.inFlightCheckWaiterCount == 0 {
+            await Task.yield()
+        }
+
+        releaseFetch?.resume()
+        releaseFetch = nil
+
+        let joinedOutcome = await joinTask.value
         let bgOutcome = await bgTask.value
+        XCTAssertEqual(fetchCount, 1)
         XCTAssertEqual(bgOutcome, .upToDate)
         XCTAssertEqual(joinedOutcome, .upToDate)
     }

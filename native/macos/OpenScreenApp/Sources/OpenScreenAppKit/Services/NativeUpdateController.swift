@@ -77,6 +77,10 @@ public final class NativeUpdateController: ObservableObject {
     private var checkingPanel: NSPanel?
     private var inFlightCheckContinuations: [CheckedContinuation<ManualUpdateCheckOutcome, Never>] = []
 
+    internal var inFlightCheckWaiterCount: Int {
+        inFlightCheckContinuations.count
+    }
+
     public init() {}
 
     public nonisolated static var currentArchTargetKey: String {

@@ -1254,12 +1254,20 @@ unsafe extern "system" fn update_dialog_wnd_proc(
                                 UpdateDialogState::UpdateAvailable { release_url, .. }
                                     if !release_url.is_empty() =>
                                 {
-                                    release_url.as_str()
+                                    release_url.clone()
                                 }
-                                _ => openscreen_app::updater::DEFAULT_RELEASE_PAGE_URL,
+                                _ => openscreen_app::updater::DEFAULT_RELEASE_PAGE_URL.to_string(),
                             };
-                            let _ = open_url_in_browser(hwnd, url);
-                            let _ = ShowWindow(hwnd, SW_HIDE);
+                            if open_url_in_browser(hwnd, &url) {
+                                let _ = ShowWindow(hwnd, SW_HIDE);
+                            } else {
+                                if let Ok(mut guard) = st.shared.lock() {
+                                    guard.state = UpdateDialogState::Failed {
+                                        error: "Failed to open release page in browser".to_string(),
+                                    };
+                                }
+                                st.sync_from_shared(hwnd);
+                            }
                         }
                         Some(UpdateDialogPrimaryAction::Retry) => {
                             let _ = PostMessageW(

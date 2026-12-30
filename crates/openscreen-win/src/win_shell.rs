@@ -2060,6 +2060,9 @@ struct EditorWindowCtx {
     mic_ctrl: MicMeterController,
     cam_ctrl: CameraPreviewController,
     last_desired_cam: Option<CameraTarget>,
+    /// True while `start_native_recording` is handing the camera off to `wgc-capture.exe`
+    /// so `WM_SIZE` / `show_or_restore_hud` never re-open the preview camera mid-startup.
+    capture_starting: bool,
     cam_shm: Option<WebcamShmSession>,
     last_cam_frame_seq: u64,
     device_refresh_running: Arc<AtomicBool>,
@@ -2295,7 +2298,8 @@ fn show_or_restore_hud(ctx: &mut EditorWindowCtx, move_to_cursor: bool, foregrou
 
 fn sync_floating_camera_preview(ctx: &mut EditorWindowCtx) {
     let hud_vis = is_hud_on_screen(ctx.hud_hwnd);
-    let is_recording = ctx.capture.is_some() || ctx.hud.recording || ctx.hud.saving;
+    let is_recording =
+        ctx.capture.is_some() || ctx.capture_starting || ctx.hud.recording || ctx.hud.saving;
     let cam_on = ctx.hud.camera_enabled || (is_recording && ctx.state.rec_camera);
     let want_visible = cam_on && ctx.hud.camera_preview_visible && (hud_vis || is_recording);
     let currently_vis = unsafe { IsWindowVisible(ctx.cam_preview_hwnd) }.as_bool();
@@ -2353,6 +2357,7 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
         && ctx.state.settings_tab == SettingsTab::VoiceLipSync
         && ctx.state.avatar_capture_recording;
     let want_stream = ctx.capture.is_none()
+        && !ctx.capture_starting
         && !ctx.hud.saving
         && ctx.rec_countdown_pending.is_none()
         && ctx.rec_marquee_pending.is_none()
@@ -3344,10 +3349,11 @@ fn start_background_update_thread(
         });
 }
 
-/// Click-only installer handoff matching v2.5.0: NEVER called on app quit.
-fn trigger_windows_update_install(hwnd: HWND, ctx: &mut EditorWindowCtx) {
+/// Check whether update installation is currently blocked (active recording or unsaved changes).
+fn windows_update_install_block_reason(ctx: &EditorWindowCtx) -> Option<&'static str> {
     let readiness = openscreen_app::updater::InstallReadiness {
         recording: ctx.capture.is_some()
+            || ctx.capture_starting
             || ctx.rec_countdown_pending.is_some()
             || ctx.rec_marquee_pending.is_some(),
         editor_has_unsaved_changes: ctx.state.dirty,
@@ -3355,12 +3361,17 @@ fn trigger_windows_update_install(hwnd: HWND, ctx: &mut EditorWindowCtx) {
         is_windows: true,
         is_macos: false,
     };
-    if let Some(reason) = openscreen_app::updater::blocked_from_installing(readiness) {
-        ctx.state.status_banner = Some(match reason {
-            "recording" => "Stop recording before installing the update.".into(),
-            "unsaved-changes" => "Save your project before installing the update.".into(),
-            _ => "Cannot install update right now.".into(),
-        });
+    openscreen_app::updater::blocked_from_installing(readiness).map(|reason| match reason {
+        "recording" => "Stop recording before installing the update.",
+        "unsaved-changes" => "Save your project before installing the update.",
+        _ => "Cannot install update right now.",
+    })
+}
+
+/// Click-only installer handoff matching v2.5.0: NEVER called on app quit.
+fn trigger_windows_update_install(hwnd: HWND, ctx: &mut EditorWindowCtx) {
+    if let Some(reason) = windows_update_install_block_reason(ctx) {
+        ctx.state.status_banner = Some(reason.into());
         ctx.needs_render = true;
         return;
     }
@@ -3945,6 +3956,7 @@ impl Win32PilotSession {
             mic_ctrl: MicMeterController::new()?,
             cam_ctrl: CameraPreviewController::new()?,
             last_desired_cam: None,
+            capture_starting: false,
             cam_shm: None,
             last_cam_frame_seq: 0,
             device_refresh_running: Arc::new(AtomicBool::new(false)),
@@ -4083,6 +4095,11 @@ impl Win32PilotSession {
                     && msg.wParam.0 as u16 == VK_ESCAPE.0
                     && (about_window::handle_escape_if_targeted(&self.ctx, msg.hwnd)
                         || update_dialog::handle_escape_if_targeted(&self.ctx, msg.hwnd))
+                {
+                    continue;
+                }
+                if about_window::handle_dialog_message_if_targeted(&self.ctx, &msg)
+                    || update_dialog::handle_dialog_message_if_targeted(&self.ctx, &msg)
                 {
                     continue;
                 }
@@ -6676,7 +6693,25 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             update_dialog::WM_UPDATE_DIALOG_TRIGGER_INSTALL => {
-                trigger_windows_update_install(quit_dialog_owner(ctx), ctx);
+                if let Some(reason) = windows_update_install_block_reason(ctx) {
+                    ctx.state.status_banner = Some(reason.into());
+                    ctx.needs_render = true;
+                    update_dialog::update_dialog_set_state(
+                        ctx,
+                        update_dialog::UpdateDialogState::InstallBlocked {
+                            current_version: crate::settings_store::APP_VERSION.to_string(),
+                            new_version: ctx
+                                .state
+                                .available_update_version
+                                .clone()
+                                .unwrap_or_default(),
+                            reason: reason.to_string(),
+                        },
+                    );
+                } else {
+                    update_dialog::hide_update_dialog(ctx);
+                    trigger_windows_update_install(quit_dialog_owner(ctx), ctx);
+                }
                 return LRESULT(0);
             }
             update_dialog::WM_UPDATE_DIALOG_TRIGGER_RETRY => {
@@ -15591,6 +15626,9 @@ fn start_wgc_recording_inner(
     }
     // Single-owner handoff: cleanly release the preview camera and WASAPI mic meter
     // BEFORE spawning `wgc-capture.exe` so there is zero device-busy contention!
+    // Hold `capture_starting` until `WgcCaptureProcess::spawn` finishes so intermediate
+    // `WM_SIZE` / `show_or_restore_hud` calls cannot re-acquire the preview camera.
+    ctx.capture_starting = true;
     ctx.last_desired_cam = None;
     let _ = ctx
         .cam_ctrl
@@ -15841,6 +15879,7 @@ fn start_wgc_recording_inner(
                 aec_reference_only: want_aec_ref,
                 echo_cancellation_pre_enabled: pre_enabled_aec,
             });
+            ctx.capture_starting = false;
             ctx.hud.recording = true;
             ctx.hud.saving = false;
             ctx.hud.paused = false;
@@ -15856,6 +15895,7 @@ fn start_wgc_recording_inner(
             ctx.hud_needs_paint = true;
         }
         Err(err) => {
+            ctx.capture_starting = false;
             ctx.cam_shm = None;
             if let Some(cs) = cursor_sampler {
                 cs.cancel();
@@ -15878,6 +15918,7 @@ fn start_wgc_recording_inner(
                 ctx.hud.saving = false;
                 ctx.hud.recompute_layout();
                 sync_floating_camera_preview(ctx);
+                sync_live_camera_stream(ctx);
                 ctx.hud_needs_paint = true;
                 if launched_from_editor {
                     ctx.hud.visible = false;
@@ -15922,6 +15963,7 @@ fn start_wgc_recording_inner(
                 ctx.hud.saving = false;
                 ctx.hud.recompute_layout();
                 sync_floating_camera_preview(ctx);
+                sync_live_camera_stream(ctx);
                 ctx.hud_needs_paint = true;
                 if launched_from_editor {
                     ctx.hud.visible = false;

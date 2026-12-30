@@ -1352,10 +1352,12 @@ impl HudWindowWidget {
         let show_update_check = !hud_install_channel.platform_owns_updates();
         check_updates_sep.set_visible(show_update_check);
         check_updates_btn.set_visible(show_update_check);
+        let guard_quit_slot: Rc<RefCell<Option<GuardQuitFn>>> = Rc::new(RefCell::new(None));
         {
             let close_ui = Rc::clone(&close_device_settings_ui);
             let win_weak = window.downgrade();
             let rt_ref = Rc::clone(&runtime);
+            let guard_slot = Rc::clone(&guard_quit_slot);
             check_updates_btn.connect_clicked(move |_| {
                 close_ui();
                 if let Some(w) = win_weak.upgrade() {
@@ -1364,10 +1366,26 @@ impl HudWindowWidget {
                         .application()
                         .and_then(|a| a.downcast::<adw::Application>().ok())
                     {
+                        let slot_for_guard = Rc::clone(&guard_slot);
+                        let win_for_guard = w.downgrade();
+                        let quit_guard: super::header_bar::UpdateQuitGuard =
+                            Rc::new(move |proceed: Rc<dyn Fn()>| {
+                                let guard_fn = slot_for_guard.borrow().clone();
+                                if let Some(guard) = guard_fn {
+                                    let parent = win_for_guard
+                                        .upgrade()
+                                        .filter(|win| win.is_visible())
+                                        .map(|win| win.upcast::<gtk4::Widget>());
+                                    guard(parent, proceed);
+                                } else {
+                                    proceed();
+                                }
+                            });
                         super::header_bar::present_standalone_update_check_window(
                             &app,
                             &cat,
                             hud_install_channel,
+                            Some(quit_guard),
                         );
                     } else {
                         super::header_bar::present_update_check_dialog(
@@ -2577,6 +2595,8 @@ impl HudWindowWidget {
             let slot_ref = Rc::clone(&hud_prepared_update);
             let rt_ref = Rc::clone(&runtime);
             let btn_weak = hud_update_btn.downgrade();
+            let guard_slot = Rc::clone(&guard_quit_slot);
+            let win_weak = window.downgrade();
             hud_update_btn.connect_clicked(move |_| {
                 if let (Some(prepared), Some(widget)) =
                     (slot_ref.borrow().clone(), btn_weak.upgrade())
@@ -2588,11 +2608,27 @@ impl HudWindowWidget {
                         .and_then(|w| w.application())
                         .and_then(|a| a.downcast::<adw::Application>().ok())
                     {
+                        let slot_for_guard = Rc::clone(&guard_slot);
+                        let win_for_guard = win_weak.clone();
+                        let quit_guard: super::header_bar::UpdateQuitGuard =
+                            Rc::new(move |proceed: Rc<dyn Fn()>| {
+                                let guard_fn = slot_for_guard.borrow().clone();
+                                if let Some(guard) = guard_fn {
+                                    let parent = win_for_guard
+                                        .upgrade()
+                                        .filter(|win| win.is_visible())
+                                        .map(|win| win.upcast::<gtk4::Widget>());
+                                    guard(parent, proceed);
+                                } else {
+                                    proceed();
+                                }
+                            });
                         super::header_bar::trigger_standalone_linux_update_install(
                             &app,
                             &cat,
                             hud_install_channel,
                             &prepared,
+                            Some(quit_guard),
                         );
                     } else {
                         super::header_bar::trigger_linux_update_install(
@@ -4354,6 +4390,7 @@ impl HudWindowWidget {
                 }
             })
         };
+        *guard_quit_slot.borrow_mut() = Some(Rc::clone(&guard_quit_fn));
 
         {
             let quit_cb = Rc::clone(&opts.on_quit);
@@ -4739,6 +4776,9 @@ impl HudWindowWidget {
             (was_visible, session, cmd)
         };
         if cmd == HudWindowCommand::ShowAndPresent {
+            // Clear any pending GTK `minimize_initially` request from a prior `minimize()`
+            // before remapping/presenting so compositors never immediately re-minimize the HUD.
+            self.window.unminimize();
             if crate::hyprland::runs_under_hyprland() {
                 let bar_size = measure_hyprland_size(&self.bar_box);
                 let _ = crate::hyprland::preset_hud_bar_env(bar_size);

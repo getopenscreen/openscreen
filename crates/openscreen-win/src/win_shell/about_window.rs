@@ -11,24 +11,25 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD,
-    FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-    TRANSPARENT,
+    FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER,
+    FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HGDIOBJ, NULL_BRUSH,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetAncestor, GetClientRect, GetDlgCtrlID, GetDlgItem,
-    GetWindowLongPtrW, IsWindowVisible, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, CS_HREDRAW,
-    CS_VREDRAW, GA_ROOT, GWLP_USERDATA, HMENU, HTCLIENT, HWND_TOPMOST, SWP_NOACTIVATE, SW_HIDE,
-    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DRAWITEM, WM_KEYDOWN,
-    WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
-    WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
+    GetWindowLongPtrW, IsDialogMessageW, IsWindowVisible, MoveWindow, PostMessageW,
+    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GWLP_USERDATA, HMENU, HTCLIENT,
+    HWND_TOPMOST, IDCANCEL, IDOK, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_DRAWITEM,
+    WM_KEYDOWN, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WNDCLASSEXW,
+    WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use super::{
@@ -237,6 +238,61 @@ impl AboutWindowState {
         self.bg_brush = CreateSolidBrush(COLORREF(self.palette().bg));
     }
 
+    unsafe fn rebuild_fonts(&mut self, hwnd: HWND) {
+        for font in [
+            self.title_font,
+            self.ui_font,
+            self.ui_semibold_font,
+            self.small_font,
+        ] {
+            if !font.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(font.0));
+            }
+        }
+        self.title_font = make_font(((20.0 * self.scale).round()) as i32, FW_BOLD.0 as i32);
+        self.ui_font = make_font(((12.5 * self.scale).round()) as i32, FW_NORMAL.0 as i32);
+        self.ui_semibold_font =
+            make_font(((12.5 * self.scale).round()) as i32, FW_SEMIBOLD.0 as i32);
+        self.small_font = make_font(((11.5 * self.scale).round()) as i32, FW_NORMAL.0 as i32);
+        for id in [
+            ID_BTN_WEBSITE,
+            ID_BTN_GITHUB,
+            ID_BTN_COPY_INFO,
+            ID_BTN_SAVE_DIAG,
+            ID_BTN_CLOSE,
+        ] {
+            if let Ok(ch) = GetDlgItem(hwnd, i32::from(id)) {
+                let _ = SendMessageW(ch, WM_SETFONT, WPARAM(self.ui_font.0 as usize), LPARAM(0));
+            }
+        }
+    }
+
+    unsafe fn update_scale(&mut self, hwnd: HWND, new_scale: f32) {
+        let clamped = new_scale.max(1.0);
+        if (self.scale - clamped).abs() < 0.01 {
+            return;
+        }
+        self.scale = clamped;
+        self.rebuild_fonts(hwnd);
+        self.layout_children(hwnd);
+        let _ = InvalidateRect(hwnd, None, true);
+    }
+
+    unsafe fn sync_button_names(&self, hwnd: HWND) {
+        let buttons = [
+            (ID_BTN_WEBSITE, self.content.website_label.as_str()),
+            (ID_BTN_GITHUB, self.content.github_label.as_str()),
+            (ID_BTN_COPY_INFO, self.content.copy_label.as_str()),
+            (ID_BTN_SAVE_DIAG, self.content.diagnostics_label.as_str()),
+            (ID_BTN_CLOSE, self.content.close_label.as_str()),
+        ];
+        for (id, label) in buttons {
+            if let Ok(ch) = GetDlgItem(hwnd, i32::from(id)) {
+                set_window_text_str(ch, label);
+            }
+        }
+    }
+
     unsafe fn sync_from_shared(&mut self, hwnd: HWND) {
         if let Ok(guard) = self.shared.lock() {
             self.theme = guard.theme;
@@ -251,6 +307,7 @@ impl AboutWindowState {
         apply_dwm_theme(hwnd, self.theme);
         self.rebuild_resources();
         set_window_text_str(hwnd, &self.content.window_title);
+        self.sync_button_names(hwnd);
         let _ = InvalidateRect(hwnd, None, true);
     }
 
@@ -459,6 +516,7 @@ impl AboutWindowState {
         let pal = self.palette();
         let id = dis.CtlID as u16;
         let pressed = (dis.itemState.0 & ODS_SELECTED.0) != 0;
+        let focused = (dis.itemState.0 & ODS_FOCUS.0) != 0;
         let is_primary = id == ID_BTN_CLOSE;
         let label = match id {
             ID_BTN_WEBSITE => self.content.website_label.as_str(),
@@ -486,6 +544,21 @@ impl AboutWindowState {
         let hdc = dis.hDC;
         let _ = FillRect(hdc, &dis.rcItem, self.bg_brush);
         draw_rounded_rect(hdc, dis.rcItem, self.s(8), fill_col, border_col);
+        if focused {
+            let inset = self.s(3).max(2);
+            let focus_rc = RECT {
+                left: dis.rcItem.left + inset,
+                top: dis.rcItem.top + inset,
+                right: dis.rcItem.right - inset,
+                bottom: dis.rcItem.bottom - inset,
+            };
+            let focus_col = if is_primary {
+                pal.accent_fg
+            } else {
+                pal.accent_text
+            };
+            draw_focus_ring(hdc, focus_rc, self.s(6).max(3), focus_col);
+        }
 
         let font = if is_primary {
             self.ui_semibold_font
@@ -565,6 +638,19 @@ unsafe fn draw_rounded_rect(hdc: HDC, rc: RECT, radius: i32, fill_col: u32, bord
     let _ = DeleteObject(border_pen);
 }
 
+unsafe fn draw_focus_ring(hdc: HDC, rc: RECT, radius: i32, color: u32) {
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return;
+    }
+    let pen = CreatePen(PS_SOLID, 2, COLORREF(color));
+    let prev_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    let prev_pen = SelectObject(hdc, HGDIOBJ(pen.0));
+    let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    let _ = SelectObject(hdc, prev_brush);
+    let _ = SelectObject(hdc, prev_pen);
+    let _ = DeleteObject(pen);
+}
+
 unsafe fn draw_text_str(
     hdc: HDC,
     text: &str,
@@ -626,12 +712,13 @@ pub(super) fn show_about_window(ctx: &mut EditorWindowCtx) {
         centered_window_rect(ABOUT_CLIENT_W_DIP, ABOUT_CLIENT_H_DIP, style, ex_style);
 
     if let Some(ah) = ctx.about_hwnd {
+        let target_dpi = (scale * 96.0).round().max(96.0) as usize;
         unsafe {
-            let _ = SendMessageW(ah, WM_ABOUT_REFRESH, WPARAM(0), LPARAM(0));
+            let _ = SendMessageW(ah, WM_ABOUT_REFRESH, WPARAM(target_dpi), LPARAM(0));
             let _ = SetWindowPos(ah, HWND_TOPMOST, x, y, win_w, win_h, SWP_NOACTIVATE);
             let _ = ShowWindow(ah, SW_SHOW);
             let _ = SetForegroundWindow(ah);
-            let _ = SetFocus(ah);
+            focus_about_initial_button(ah);
         }
         return;
     }
@@ -684,18 +771,19 @@ pub(super) fn show_about_window(ctx: &mut EditorWindowCtx) {
         let ui_semibold_font = make_font(((12.5 * scale).round()) as i32, FW_SEMIBOLD.0 as i32);
         let small_font = make_font(((11.5 * scale).round()) as i32, FW_NORMAL.0 as i32);
 
-        for id in [
-            ID_BTN_WEBSITE,
-            ID_BTN_GITHUB,
-            ID_BTN_COPY_INFO,
-            ID_BTN_SAVE_DIAG,
-            ID_BTN_CLOSE,
+        for (id, label) in [
+            (ID_BTN_WEBSITE, content.website_label.as_str()),
+            (ID_BTN_GITHUB, content.github_label.as_str()),
+            (ID_BTN_COPY_INFO, content.copy_label.as_str()),
+            (ID_BTN_SAVE_DIAG, content.diagnostics_label.as_str()),
+            (ID_BTN_CLOSE, content.close_label.as_str()),
         ] {
+            let label_w: Vec<u16> = label.encode_utf16().chain([0]).collect();
             if let Ok(ch) = CreateWindowExW(
                 Default::default(),
                 w!("BUTTON"),
-                w!(""),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_OWNERDRAW),
+                PCWSTR(label_w.as_ptr()),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
                 0,
                 0,
                 10,
@@ -723,6 +811,7 @@ pub(super) fn show_about_window(ctx: &mut EditorWindowCtx) {
             ui_semibold_font,
             small_font,
         });
+        st.sync_button_names(ah);
         st.layout_children(ah);
         let raw = Box::into_raw(st);
         SetWindowLongPtrW(ah, GWLP_USERDATA, raw as isize);
@@ -730,7 +819,15 @@ pub(super) fn show_about_window(ctx: &mut EditorWindowCtx) {
         ctx.about_hwnd = Some(ah);
         let _ = ShowWindow(ah, SW_SHOW);
         let _ = SetForegroundWindow(ah);
-        let _ = SetFocus(ah);
+        focus_about_initial_button(ah);
+    }
+}
+
+unsafe fn focus_about_initial_button(hwnd: HWND) {
+    if let Ok(btn) = GetDlgItem(hwnd, i32::from(ID_BTN_CLOSE)) {
+        let _ = SetFocus(btn);
+    } else {
+        let _ = SetFocus(hwnd);
     }
 }
 
@@ -786,6 +883,24 @@ pub(super) fn handle_escape_if_targeted(ctx: &EditorWindowCtx, msg_hwnd: HWND) -
     false
 }
 
+/// Route standard Win32 dialog keyboard navigation (`Tab`, `Shift+Tab`, `Space`, `Enter`)
+/// when the About window or one of its child buttons has focus.
+pub(super) fn handle_dialog_message_if_targeted(ctx: &EditorWindowCtx, msg: &MSG) -> bool {
+    let Some(ah) = ctx.about_hwnd else {
+        return false;
+    };
+    unsafe {
+        if !IsWindowVisible(ah).as_bool() {
+            return false;
+        }
+        let root = GetAncestor(msg.hwnd, GA_ROOT);
+        if msg.hwnd == ah || root == ah {
+            return IsDialogMessageW(ah, msg).as_bool();
+        }
+    }
+    false
+}
+
 unsafe extern "system" fn about_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -798,8 +913,31 @@ unsafe extern "system" fn about_wnd_proc(
         WM_ABOUT_REFRESH => {
             if !ptr.is_null() {
                 let st = &mut *ptr;
+                if wparam.0 >= 96 {
+                    st.update_scale(hwnd, (wparam.0 as f32) / 96.0);
+                }
                 st.sync_from_shared(hwnd);
                 st.layout_children(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if !ptr.is_null() {
+                let st = &mut *ptr;
+                let new_dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
+                st.update_scale(hwnd, (new_dpi as f32) / 96.0);
+                if lparam.0 != 0 {
+                    let suggested = &*(lparam.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
             }
             LRESULT(0)
         }
@@ -857,9 +995,18 @@ unsafe extern "system" fn about_wnd_proc(
         WM_COMMAND => {
             if !ptr.is_null() {
                 let st = &mut *ptr;
-                let ctl_id = (wparam.0 & 0xFFFF) as u16;
+                let mut ctl_id = (wparam.0 & 0xFFFF) as u16;
                 let notify = ((wparam.0 >> 16) & 0xFFFF) as u16;
-                if notify != BN_CLICKED {
+                if ctl_id == IDCANCEL.0 as u16 {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    return LRESULT(0);
+                }
+                if ctl_id == IDOK.0 as u16 {
+                    let focused = GetFocus();
+                    if !focused.0.is_null() && GetAncestor(focused, GA_ROOT) == hwnd {
+                        ctl_id = GetDlgCtrlID(focused) as u16;
+                    }
+                } else if notify != BN_CLICKED {
                     return LRESULT(0);
                 }
                 match ctl_id {

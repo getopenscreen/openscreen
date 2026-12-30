@@ -74,6 +74,7 @@ public final class NativeUpdateController: ObservableObject {
     @Published public private(set) var lastCheckError: String?
 
     private var backgroundTask: Task<Void, Never>?
+    private var checkingPanel: NSPanel?
 
     public init() {}
 
@@ -438,9 +439,91 @@ public final class NativeUpdateController: ObservableObject {
         alert.runModal()
     }
 
+    internal func makeManualCheckingPanel(i18n: LocalizationManager = .shared) -> NSPanel {
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 340, height: 108),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = i18n.pick(
+            en: "Check for Updates",
+            fr: "Rechercher des mises à jour",
+            fa: "بررسی به‌روزرسانی‌ها"
+        )
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.allowsToolTipsWhenApplicationIsInactive = true
+
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.startAnimation(nil)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+
+        let headline = NSTextField(labelWithString: i18n.pick(
+            en: "Checking for updates…",
+            fr: "Recherche de mises à jour…",
+            fa: "در حال بررسی به‌روزرسانی…"
+        ))
+        headline.font = .systemFont(ofSize: 13, weight: .semibold)
+        headline.lineBreakMode = .byWordWrapping
+
+        let detail = NSTextField(labelWithString: i18n.pick(
+            en: "Current version: v\(AppVersion.current)",
+            fr: "Version actuelle : v\(AppVersion.current)",
+            fa: "نسخهٔ فعلی: v\(AppVersion.current)"
+        ))
+        detail.font = .systemFont(ofSize: 11)
+        detail.textColor = .secondaryLabelColor
+
+        let textStack = NSStackView(views: [headline, detail])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 4
+
+        let row = NSStackView(views: [spinner, textStack])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 12
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let contentView = NSView(frame: panel.contentLayoutRect)
+        contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -20),
+            row.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+        ])
+        panel.contentView = contentView
+        panel.center()
+        return panel
+    }
+
     public func checkManuallyAndPresent(i18n: LocalizationManager = .shared) {
+        if let existing = checkingPanel {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        let panel = makeManualCheckingPanel(i18n: i18n)
+        checkingPanel = panel
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+
         Task { @MainActor in
-            let outcome = await checkAndPrepareOutcome()
+            var outcome = await checkAndPrepareOutcome()
+            var waitAttempts = 0
+            while outcome == .alreadyChecking && waitAttempts < 300 && !Task.isCancelled {
+                waitAttempts += 1
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                outcome = await checkAndPrepareOutcome()
+            }
+            if self.checkingPanel === panel {
+                panel.orderOut(nil)
+                self.checkingPanel = nil
+            }
             await presentManualCheckOutcome(outcome, i18n: i18n)
         }
     }

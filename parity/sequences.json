@@ -116,7 +116,7 @@
 					"id": "hud-tooltip-no-clip",
 					"type": "hover",
 					"description": "Hover long HUD button tooltips (Cursor, Open Studio, Hide) in horizontal and vertical modes",
-					"expect": "Tooltips wrap cleanly inside HUD bounds with zero left/right clipping"
+					"expect": "Windows HUD tooltips wrap cleanly inside HUD bounds with zero left/right clipping; macOS and Linux native OS tooltips render fully legible and unclipped"
 				},
 				{
 					"id": "hud-taskbar-hide",

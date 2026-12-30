@@ -174,7 +174,11 @@ pub const fn resolve_fluent_specular_border(
     }
     match tokens.mode {
         ThemeMode::Dark => (
-            RgbaColor::from_hex(0xffffff, if elevated { 0.16 } else { 0.12 }),
+            if elevated {
+                RgbaColor::from_hex(0xffffff, 0.06)
+            } else {
+                tokens.border
+            },
             if elevated {
                 tokens.border_hi
             } else {
@@ -405,9 +409,18 @@ mod tests {
         assert!(hud_pop.border_top.a > hud_pop.border_bot.a);
 
         let dark_tokens = ThemeTokens::dark();
-        let (top_d, _, _, w_d) = resolve_fluent_specular_border(&dark_tokens, normal, true);
+        let (top_d, mid_d, bot_d, w_d) = resolve_fluent_specular_border(&dark_tokens, normal, true);
         assert_eq!(w_d, 1.0);
-        assert!(top_d.a > 0.10 && top_d.a < 0.25);
+        assert!(top_d.a > 0.0 && top_d.a <= 0.07);
+        assert_eq!(mid_d, dark_tokens.border_hi);
+        assert_eq!(bot_d, dark_tokens.border);
+
+        let (top_flat, mid_flat, bot_flat, w_flat) =
+            resolve_fluent_specular_border(&dark_tokens, normal, false);
+        assert_eq!(w_flat, 1.0);
+        assert_eq!(top_flat, dark_tokens.border);
+        assert_eq!(mid_flat, dark_tokens.border);
+        assert_eq!(bot_flat, dark_tokens.border_soft);
 
         let light_tokens = ThemeTokens::light();
         let (top_l, _, _, w_l) = resolve_fluent_specular_border(&light_tokens, normal, true);

@@ -120,17 +120,25 @@ impl ZeroCopyGpuPipeline {
         let tokens = state.tokens();
         let hover = state.hover_point;
         let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let is_pressed = |r: RectF| state.is_rect_pressed(r);
         let dark_ink = RgbaColor::from_hex(0x0b1220, 1.0);
 
         let surface_b = self.make_brush(tokens.surface)?;
         let s1_b = self.make_brush(tokens.surface_1)?;
         let s2_b = self.make_brush(tokens.surface_2)?;
+        let s3_b = self.make_brush(tokens.surface_3)?;
+        let press_wash_b = self.make_brush(RgbaColor::from_hex(
+            0x000000,
+            if tokens.mode == ThemeMode::Dark { 0.22 } else { 0.12 },
+        ))?;
         let border_b = self.make_brush(tokens.border)?;
         let rule_b = self.make_brush(tokens.shell_rule)?;
         let rule_soft_b = self.make_brush(tokens.shell_rule_soft)?;
         let border_soft_b = self.make_brush(tokens.border_soft)?;
         let playhead_b = self.make_brush(tokens.playhead)?;
         let play_circle_b = self.make_brush(tokens.fg)?;
+        let play_hov_b = self.make_brush(tokens.fg_emphasis)?;
+        let play_press_b = self.make_brush(tokens.fg.with_alpha(0.78))?;
         let tick_major_b = self.make_brush(tokens.border_hi)?;
         let tick_minor_b = self.make_brush(tokens.border)?;
 
@@ -206,6 +214,11 @@ impl ZeroCopyGpuPipeline {
                 if active {
                     let soft = self.make_brush(tokens.accent_soft)?;
                     self.fill_round(rect, 8.0, &soft);
+                    if !disabled && is_pressed(rect) {
+                        self.fill_round(rect, 8.0, &press_wash_b);
+                    }
+                } else if !disabled && is_pressed(rect) {
+                    self.fill_round(rect, 8.0, &s3_b);
                 } else if !disabled && is_hov(rect) {
                     self.fill_round(rect, 8.0, &s2_b);
                 }
@@ -266,7 +279,9 @@ impl ZeroCopyGpuPipeline {
             // Center Transport: 34px circular Play/Pause button + Geist tabular-nums timecode
             let play_cx = layout.transport_play_btn.x + layout.transport_play_btn.width * 0.5;
             let play_cy = layout.transport_play_btn.y + layout.transport_play_btn.height * 0.5;
-            let play_r = layout.transport_play_btn.width * 0.5;
+            let play_pressed = is_pressed(layout.transport_play_btn);
+            let play_hov = is_hov(layout.transport_play_btn);
+            let play_r = layout.transport_play_btn.width * 0.5 - if play_pressed { 0.8 } else { 0.0 };
             self.d2d_context.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F {
@@ -276,7 +291,13 @@ impl ZeroCopyGpuPipeline {
                     radiusX: play_r,
                     radiusY: play_r,
                 },
-                &play_circle_b,
+                if play_pressed {
+                    &play_press_b
+                } else if play_hov {
+                    &play_hov_b
+                } else {
+                    &play_circle_b
+                },
             );
             self.draw_vec_icon_filled(
                 if state.playing {
@@ -320,7 +341,9 @@ impl ZeroCopyGpuPipeline {
                 &state.locale,
             );
             let tc_r = layout.transport_timecode_rect;
-            if is_hov(tc_r) {
+            if is_pressed(tc_r) {
+                self.fill_round(tc_r, 6.0, &s3_b);
+            } else if is_hov(tc_r) {
                 self.fill_round(tc_r, 6.0, &s2_b);
             }
             let text_x = tc_r.x + 6.0;
@@ -409,18 +432,40 @@ impl ZeroCopyGpuPipeline {
                 let z_in = layout.timeline_zoom_in_btn;
                 for (zr, icon) in [(z_out, VectorIcon::Minus), (z_in, VectorIcon::Plus)] {
                     let hov = is_hov(zr);
-                    self.fill_round(zr, 6.0, if hov { &s2_b } else { &s1_b });
+                    let pressed = is_pressed(zr);
+                    self.fill_round(
+                        zr,
+                        6.0,
+                        if pressed {
+                            &s3_b
+                        } else if hov {
+                            &s2_b
+                        } else {
+                            &s1_b
+                        },
+                    );
                     self.stroke_round(zr, 6.0, &border_b, 1.0);
                     self.draw_vec_icon(
                         icon,
                         zr.x + zr.width * 0.5,
                         zr.y + zr.height * 0.5,
                         12.5,
-                        if hov { tokens.fg_emphasis } else { tokens.muted },
+                        if hov || pressed { tokens.fg_emphasis } else { tokens.muted },
                     );
                 }
                 let fit_hov = is_hov(z_fit);
-                self.fill_round(z_fit, 6.0, if fit_hov { &s2_b } else { &s1_b });
+                let fit_pressed = is_pressed(z_fit);
+                self.fill_round(
+                    z_fit,
+                    6.0,
+                    if fit_pressed {
+                        &s3_b
+                    } else if fit_hov {
+                        &s2_b
+                    } else {
+                        &s1_b
+                    },
+                );
                 self.stroke_round(z_fit, 6.0, &border_b, 1.0);
                 let z_lbl = if (state.timeline_zoom - 1.0).abs() < 0.05 {
                     state.tr_bi("timeline.zoom.fit", "Fit", "Ajuster").to_string()
@@ -434,7 +479,7 @@ impl ZeroCopyGpuPipeline {
                     DWRITE_FONT_WEIGHT_MEDIUM,
                     FontFamilyKind::UiTabular,
                     TextAlignKind::Center,
-                    if fit_hov { tokens.fg_emphasis } else { tokens.muted },
+                    if fit_hov || fit_pressed { tokens.fg_emphasis } else { tokens.muted },
                     &state.locale,
                 )?;
             }

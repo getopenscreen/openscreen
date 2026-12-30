@@ -196,6 +196,7 @@ impl ThemeTokensGtkExt for ThemeTokens {
         let muted = self.muted.to_css_rgba();
         let brand = self.brand.to_css_rgba();
         let brand_lo = self.brand_lo.to_css_rgba();
+        let brand_press = "#00734a";
         let accent_on = self.accent_on.to_css_rgba();
         let accent_soft = if opaque {
             self.brand.with_alpha(0.28).to_css_rgba()
@@ -341,6 +342,10 @@ impl ThemeTokensGtkExt for ThemeTokens {
             .danger
             .with_alpha(if opaque { 0.42 } else { 0.26 })
             .to_css_rgba();
+        let hud_rec_press_bg = dark_ref
+            .danger
+            .with_alpha(if opaque { 0.52 } else { 0.36 })
+            .to_css_rgba();
         let hud_rec_border = dark_ref
             .danger
             .with_alpha(if opaque { 1.0 } else { 0.30 })
@@ -398,6 +403,11 @@ popover > contents button.flat:hover {{
     background-color: {surface_2};
     color: {fg_emph};
 }}
+popover > contents button.flat:active {{
+    background-color: {surface_3};
+    color: {fg_emph};
+    opacity: 0.88;
+}}
 popover.openscreen-hud-popover > contents {{
     background-color: {osd_popover_bg};
     border: {osd_border_w} solid {osd_border_color};
@@ -446,6 +456,12 @@ popover.openscreen-hud-popover .openscreen-popover-surface {{
 .openscreen-header menubutton.flat > button.toggle:hover {{
     background-color: {surface_2};
 }}
+.openscreen-header button.flat:active,
+.openscreen-header button.toggle.flat:active,
+.openscreen-header menubutton.flat > button.toggle:active {{
+    background-color: {surface_3};
+    opacity: 0.88;
+}}
 .openscreen-header button.openscreen-export-btn {{
     background-color: {brand};
     background-image: none;
@@ -460,6 +476,10 @@ popover.openscreen-hud-popover .openscreen-popover-surface {{
 }}
 .openscreen-header button.openscreen-export-btn:hover {{
     background-color: {brand_lo};
+}}
+.openscreen-header button.openscreen-export-btn:active {{
+    background-color: {brand_press};
+    opacity: 0.90;
 }}
 .openscreen-header.openscreen-header-compact headerbar {{
     padding: 0 4px;
@@ -490,6 +510,10 @@ popover.openscreen-hud-popover .openscreen-popover-surface {{
 .openscreen-update-btn:hover {{
     background-color: #1d4ed8;
 }}
+.openscreen-update-btn:active {{
+    background-color: #1e40af;
+    opacity: 0.90;
+}}
 .openscreen-header button.openscreen-export-btn:disabled,
 .openscreen-export-btn:disabled {{
     opacity: 0.42;
@@ -508,6 +532,11 @@ popover.openscreen-hud-popover .openscreen-popover-surface {{
     background-color: {surface_2};
     border-color: {panel_border_color};
 }}
+.openscreen-title-btn:active {{
+    background-color: {surface_3};
+    border-color: {border_hi};
+    opacity: 0.88;
+}}
 .openscreen-danger-btn {{
     background-color: {danger_soft};
     background-image: none;
@@ -523,6 +552,11 @@ popover.openscreen-hud-popover .openscreen-popover-surface {{
 .openscreen-danger-btn:hover {{
     background-color: {danger};
     color: #ffffff;
+}}
+.openscreen-danger-btn:active {{
+    background-color: {danger};
+    color: #ffffff;
+    opacity: 0.84;
 }}
 .openscreen-header-sep {{
     background-color: {border};
@@ -574,6 +608,13 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     color: {fg_emph};
     font-weight: 600;
 }}
+headerbar .openscreen-mode-pill button.toggle:active,
+.openscreen-panel .openscreen-mode-pill button.toggle:active,
+.openscreen-mode-pill button.toggle:active {{
+    background-color: {surface_3};
+    color: {fg_emph};
+    opacity: 0.88;
+}}
 .openscreen-panel .openscreen-mode-pill button.toggle {{
     padding: 3px 6px;
     min-width: 0;
@@ -602,6 +643,11 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 .openscreen-seg-btn:hover {{
     background-color: {surface_2};
     color: {fg_emph};
+}}
+.openscreen-seg-btn:active {{
+    background-color: {surface_3};
+    color: {fg_emph};
+    opacity: 0.88;
 }}
 .openscreen-seg-btn:checked,
 .openscreen-seg-btn.active {{
@@ -661,6 +707,11 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     background-color: {surface_1};
     border-color: {brand};
 }}
+.openscreen-dashed-btn:active {{
+    background-color: {surface_2};
+    border-color: {brand};
+    opacity: 0.88;
+}}
 .openscreen-rec-preview {{
     background: linear-gradient(135deg, #1a1c22 0%, #0e0f14 100%);
     border: {osd_border_w} solid {osd_border_color};
@@ -714,6 +765,11 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     border-color: {border_hi};
     color: {fg_emph};
 }}
+.openscreen-rec-toggle:active {{
+    background-color: {surface_3};
+    border-color: {border_hi};
+    opacity: 0.88;
+}}
 .openscreen-rec-toggle:checked {{
     background-color: {accent_soft};
     border: {panel_border_w} solid {accent_border};
@@ -735,6 +791,11 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     border-color: {border_hi};
     background-color: {surface_3};
 }}
+.openscreen-rec-picker-btn:active {{
+    background-color: {surface_3};
+    border-color: {border_hi};
+    opacity: 0.86;
+}}
 .openscreen-rec-cancel-btn {{
     background-color: {surface_1};
     background-image: none;
@@ -752,6 +813,12 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     border-color: {border_hi};
     color: {fg_emph};
 }}
+.openscreen-rec-cancel-btn:active {{
+    background-color: {surface_3};
+    border-color: {border_hi};
+    color: {fg_emph};
+    opacity: 0.88;
+}}
 .openscreen-rec-start-btn {{
     background-color: {brand};
     background-image: none;
@@ -767,6 +834,10 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 }}
 .openscreen-rec-start-btn:hover {{
     background-color: {brand_lo};
+}}
+.openscreen-rec-start-btn:active {{
+    background-color: {brand_press};
+    opacity: 0.90;
 }}
 .openscreen-rec-start-dot {{
     background-color: #ffffff;
@@ -822,6 +893,11 @@ switch:checked {{
 .openscreen-card:hover {{
     border-color: {border_hi};
     background-color: {surface_2};
+}}
+.openscreen-card:active {{
+    border-color: {border_hi};
+    background-color: {surface_3};
+    opacity: 0.90;
 }}
 .openscreen-card-active {{
     background-color: {accent_soft};
@@ -887,6 +963,11 @@ switch:checked {{
     background-color: {surface_2};
     color: {fg_emph};
 }}
+.openscreen-rail button.toggle:active {{
+    background-color: {surface_3};
+    color: {fg_emph};
+    opacity: 0.88;
+}}
 .openscreen-rail button.toggle:checked {{
     background-color: {accent_soft};
     border-color: {accent_border};
@@ -915,6 +996,10 @@ switch:checked {{
 }}
 .openscreen-export-btn:hover {{
     background-color: {brand_lo};
+}}
+.openscreen-export-btn:active {{
+    background-color: {brand_press};
+    opacity: 0.90;
 }}
 .openscreen-badge-accent {{
     background-color: {accent_soft};
@@ -1115,6 +1200,12 @@ window.osd.openscreen-camera-bubble,
     background-color: rgba(255, 255, 255, 0.08);
     color: #f5f7fa;
 }}
+.openscreen-hud-btn:active,
+.openscreen-hud-btn > button.toggle:active {{
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+    opacity: 0.88;
+}}
 .openscreen-hud-btn:checked {{
     color: {hud_brand};
     background-color: {hud_brand_soft};
@@ -1139,6 +1230,12 @@ window.osd.openscreen-camera-bubble,
     background-color: rgba(255, 255, 255, 0.08);
     color: #ffffff;
 }}
+.openscreen-hud-pill-btn:active,
+.openscreen-hud-pill-btn > button.toggle:active {{
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+    opacity: 0.88;
+}}
 .openscreen-hud-cursor-active {{
     background-color: {hud_brand};
     background-image: none;
@@ -1152,6 +1249,10 @@ window.osd.openscreen-camera-bubble,
 }}
 .openscreen-hud-cursor-active:hover {{
     background-color: {hud_brand_lo};
+}}
+.openscreen-hud-cursor-active:active {{
+    background-color: {brand_press};
+    opacity: 0.90;
 }}
 .openscreen-record-btn {{
     background-color: {hud_rec_bg};
@@ -1167,6 +1268,10 @@ window.osd.openscreen-camera-bubble,
 }}
 .openscreen-record-btn:hover {{
     background-color: {hud_rec_hover_bg};
+}}
+.openscreen-record-btn:active {{
+    background-color: {hud_rec_press_bg};
+    opacity: 0.88;
 }}
 .openscreen-record-btn-recording {{
     background-color: {danger_soft};
@@ -1191,6 +1296,11 @@ window.osd.openscreen-camera-bubble,
 .openscreen-hud-quit:hover {{
     background-color: {hud_rec_bg};
     color: #f87171;
+}}
+.openscreen-hud-quit:active {{
+    background-color: {hud_rec_press_bg};
+    color: #ffffff;
+    opacity: 0.88;
 }}
 .openscreen-hud-marker-badge {{
     background-color: #f59e0b;
@@ -1314,6 +1424,11 @@ window.osd.openscreen-camera-bubble,
     background-color: {surface_hi};
     color: {fg_emph};
 }}
+.openscreen-timeline-btn:active {{
+    background-color: {surface_3};
+    color: {fg_emph};
+    opacity: 0.86;
+}}
 .openscreen-timeline-btn.active,
 .openscreen-timeline-btn:checked {{
     background-color: {accent_soft};
@@ -1328,6 +1443,12 @@ window.osd.openscreen-camera-bubble,
     min-width: 34px;
     min-height: 34px;
     padding: 0;
+}}
+.openscreen-play-circle:hover {{
+    opacity: 0.92;
+}}
+.openscreen-play-circle:active {{
+    opacity: 0.80;
 }}
 .openscreen-timecode {{
     font-size: 13px;
@@ -1346,6 +1467,10 @@ window.osd.openscreen-camera-bubble,
 .openscreen-timecode-btn:hover {{
     background-color: {surface_2};
 }}
+.openscreen-timecode-btn:active {{
+    background-color: {surface_3};
+    opacity: 0.88;
+}}
 .openscreen-help-btn,
 .openscreen-help-btn > button.toggle {{
     background-color: transparent;
@@ -1362,6 +1487,12 @@ window.osd.openscreen-camera-bubble,
 .openscreen-help-btn > button.toggle:hover {{
     background-color: {surface_2};
     color: {fg_emph};
+}}
+.openscreen-help-btn:active,
+.openscreen-help-btn > button.toggle:active {{
+    background-color: {surface_3};
+    color: {fg_emph};
+    opacity: 0.88;
 }}
 #transcript-writing,
 #transcript-writing text,
@@ -1396,6 +1527,11 @@ window.osd.openscreen-camera-bubble,
 .openscreen-transcript-menu button.openscreen-transcript-pill:hover {{
     background-color: {surface_2};
     color: {fg_emph};
+}}
+.openscreen-transcript-menu button.openscreen-transcript-pill:active {{
+    background-color: {surface_3};
+    color: {fg_emph};
+    opacity: 0.88;
 }}
 .openscreen-transcript-menu button.os-pill-active,
 .openscreen-transcript-menu button.toggle.os-pill-active,
@@ -1859,5 +1995,49 @@ mod tests {
         assert!(css.contains(".openscreen-star-prompt-card"));
         assert!(css.contains("scrolledwindow > scrollbar.vertical"));
         assert!(css.contains(".openscreen-timeline {\n    background-color: #14181f;\n    background-image: none;\n    border-top: none;\n}"));
+    }
+
+    #[test]
+    fn gtk_css_defines_hover_and_active_rules_for_core_button_classes_in_dark_and_light() {
+        let required_selectors = [
+            ".openscreen-export-btn",
+            ".openscreen-update-btn",
+            ".openscreen-seg-btn",
+            ".openscreen-title-btn",
+            ".openscreen-danger-btn",
+            ".openscreen-dashed-btn",
+            ".openscreen-rec-toggle",
+            ".openscreen-rec-picker-btn",
+            ".openscreen-rec-cancel-btn",
+            ".openscreen-rec-start-btn",
+            ".openscreen-hud-btn",
+            ".openscreen-hud-pill-btn",
+            ".openscreen-record-btn",
+            ".openscreen-hud-quit",
+            ".openscreen-timeline-btn",
+            ".openscreen-timecode-btn",
+            ".openscreen-help-btn",
+            ".openscreen-header button.flat",
+            ".openscreen-rail button.toggle",
+            ".openscreen-card",
+            "popover > contents button.flat",
+        ];
+
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let profile = linux_design_profile(mode, AccessibilityPrefs::default());
+            let css = ThemeTokens::for_mode(mode).to_gtk_css_with_profile(&profile);
+            for selector in required_selectors {
+                let hover_sel = format!("{selector}:hover");
+                let active_sel = format!("{selector}:active");
+                assert!(
+                    css.contains(&hover_sel),
+                    "{mode:?} CSS missing hover rule for `{selector}`"
+                );
+                assert!(
+                    css.contains(&active_sel),
+                    "{mode:?} CSS missing active (pressed) rule for `{selector}`"
+                );
+            }
+        }
     }
 }

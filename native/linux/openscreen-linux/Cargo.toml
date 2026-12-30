@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 gtk4 = { version = "0.9", features = ["v4_14"] }
 libadwaita = { version = "0.7", features = ["v1_5"] }
+pangocairo = "0.20"
 ashpd = { version = "0.9", default-features = false, features = ["async-std"] }
 zbus = { version = "4", default-features = false, features = ["async-io"] }
 pollster = "0.4"

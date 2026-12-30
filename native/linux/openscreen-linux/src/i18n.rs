@@ -237,6 +237,15 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "editor.topbar.unsaved" => "Unsaved",
         "editor.topbar.export" => "Export",
         "editor.topbar.toggleChatPanel" => "AI Chat",
+        "editor.transport.output" => {
+            if fr {
+                "Sortie"
+            } else if fa {
+                "خروجی"
+            } else {
+                "Output"
+            }
+        }
         "editor.chat.send" => "Send",
         "editor.chat.stop" => "Stop",
         "editor.chat.compactContext" => "Compact",
@@ -260,7 +269,13 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "editor.providerSettings.title" => "AI settings",
         "settings.effects.title" => "Composition",
         "settings.layout.title" => "Camera layout",
-        "settings.audio.title" => "Audio",
+        "settings.audio.title" => {
+            if fa {
+                "صدا"
+            } else {
+                "Audio"
+            }
+        }
         "settings.audio.mixToMono" => {
             if fr {
                 "Mixer stéréo en mono"

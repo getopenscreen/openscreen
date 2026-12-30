@@ -23,7 +23,7 @@ use openscreen_app::hud_bounds::HotkeyNoticeKind;
 use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
 use openscreen_app::settings_store::{
     default_app_config_dir, load_persisted_settings, onnx_segmentation_ready,
-    resolve_ffmpeg_executable,
+    resolve_ffmpeg_executable, save_persisted_settings,
 };
 use openscreen_app::shortcuts_store::{ShortcutActionId, ShortcutMap};
 use openscreen_core::document::{
@@ -302,8 +302,36 @@ fn main() -> glib::ExitCode {
             relaunch(None);
             return;
         }
-        // Apply v4.css Dark theme CSS immediately so HUD & Editor share identical styling
-        let tokens = apply_adwaita_theme(ThemeMode::Dark);
+        let projects_root = default_projects_dir();
+        let config_dir = default_app_config_dir();
+        let editor_config_dir = projects_root.join("config");
+        let init_settings = load_persisted_settings(&config_dir);
+        let editor_settings = load_persisted_settings(&editor_config_dir);
+        let initial_theme = match editor_settings
+            .recording_prefs
+            .ui_theme
+            .as_deref()
+            .or(init_settings.recording_prefs.ui_theme.as_deref())
+            .map(str::trim)
+        {
+            Some(t) if t.eq_ignore_ascii_case("light") => ThemeMode::Light,
+            _ => ThemeMode::Dark,
+        };
+        let initial_catalog = match editor_settings
+            .recording_prefs
+            .ui_locale
+            .as_deref()
+            .or(init_settings.recording_prefs.ui_locale.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(saved) => LocaleCatalog::load_default(saved),
+            None => LocaleCatalog::from_system_language(),
+        };
+        openscreen_linux::i18n::apply_gtk_locale_direction(&initial_catalog);
+
+        // Apply persisted v4.css theme CSS immediately so HUD & Editor share identical styling
+        let tokens = apply_adwaita_theme(initial_theme);
         let css = gtk4::CssProvider::new();
         css.load_from_string(&tokens.to_gtk_css());
         if let Some(display) = gdk::Display::default() {
@@ -314,8 +342,6 @@ fn main() -> glib::ExitCode {
             );
         }
 
-        let projects_root = default_projects_dir();
-        let config_dir = default_app_config_dir();
         let (initial_doc, initial_path) = if let Some(path) = launch.project_path.as_deref() {
             let Some((doc, project_path)) = open_launch_file(path) else {
                 eprintln!("Could not open {}", path.display());
@@ -334,7 +360,6 @@ fn main() -> glib::ExitCode {
         let editor_slot: Rc<RefCell<Option<Rc<OpenScreenAppWindow>>>> = Rc::new(RefCell::new(None));
         let hud_slot: Rc<RefCell<Option<Rc<HudWindowWidget>>>> = Rc::new(RefCell::new(None));
         let install_channel = openscreen_app::updater::probe_install_channel();
-        let init_settings = load_persisted_settings(&config_dir);
         let init_rec_dir = resolve_effective_recordings_dir(
             &config_dir,
             init_settings
@@ -472,7 +497,7 @@ fn main() -> glib::ExitCode {
         let hud_config_dir = config_dir.clone();
         let hud = Rc::new(HudWindowWidget::build(
             app,
-            &LocaleCatalog::from_system_language(),
+            &initial_catalog,
             HudOptions {
                 config_dir: hud_config_dir,
                 add_to_current_project: false,
@@ -567,8 +592,15 @@ fn main() -> glib::ExitCode {
                 },
                 on_locale_changed: {
                     let ed_slot = Rc::clone(&editor_slot);
+                    let hud_cfg = config_dir.clone();
+                    let ed_cfg = editor_config_dir.clone();
                     Rc::new(move |code| {
                         let next = LocaleCatalog::load_default(&code);
+                        for dir in [&hud_cfg, &ed_cfg] {
+                            let mut s = load_persisted_settings(dir);
+                            s.recording_prefs.ui_locale = Some(next.locale.clone());
+                            let _ = save_persisted_settings(dir, &s);
+                        }
                         openscreen_linux::i18n::apply_gtk_locale_direction(&next);
                         if let Some(ed) = ed_slot.borrow().as_ref() {
                             ed.apply_locale(&next);

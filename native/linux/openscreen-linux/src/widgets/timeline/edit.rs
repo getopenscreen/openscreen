@@ -493,13 +493,19 @@ impl Drag {
             let _ = cr.save();
             super::rounded_rect_path(cr, x, y, w, p.height, radius);
             cr.clip();
-            cr.move_to(x + 8., y + p.height * 0.5 + 4.);
             if p.lane == Lane::Layout && !is_light {
                 cr.set_source_rgba(0.86, 0.96, 0.92, 0.96);
             } else {
                 cr.set_source_rgb(0.05, 0.06, 0.1);
             }
-            let _ = cr.show_text(&p.label);
+            super::draw_pango_text_vcenter(
+                cr,
+                "Sans",
+                11.0,
+                true,
+                (x + 8., y + p.height * 0.5),
+                &p.label,
+            );
             let _ = cr.restore();
         }
         let _ = cr.restore();

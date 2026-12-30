@@ -688,10 +688,33 @@ impl OpenScreenAppWindow {
         openscreen_app::media_probe::prepare_document(&mut doc.borrow_mut());
         let opened_project_path = Rc::new(RefCell::new(initial_project_path));
 
-        let theme_mode = ThemeMode::Dark;
+        let config_dir = projects_root.join("config");
+        let settings = Rc::new(RefCell::new(load_persisted_settings(&config_dir)));
+        let theme_mode = match settings
+            .borrow()
+            .recording_prefs
+            .ui_theme
+            .as_deref()
+            .map(str::trim)
+        {
+            Some(t) if t.eq_ignore_ascii_case("light") => ThemeMode::Light,
+            _ => ThemeMode::Dark,
+        };
         let tokens = Rc::new(RefCell::new(apply_adwaita_theme(theme_mode)));
-        let catalog = Rc::new(RefCell::new(LocaleCatalog::from_system_language()));
+        let initial_catalog = match settings
+            .borrow()
+            .recording_prefs
+            .ui_locale
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(saved) => LocaleCatalog::load_default(saved),
+            None => LocaleCatalog::from_system_language(),
+        };
+        let catalog = Rc::new(RefCell::new(initial_catalog));
         apply_gtk_locale_direction(&catalog.borrow());
+        super::timeline::sync_locale_from_catalog(&catalog.borrow());
         let app_locale_reg = Rc::new(LocaleRegistry::new());
 
         let css_provider = gtk4::CssProvider::new();
@@ -712,7 +735,6 @@ impl OpenScreenAppWindow {
             .build();
         window.add_css_class("openscreen-root");
 
-        let config_dir = projects_root.join("config");
         if !cfg!(test) {
             if let Some(b) = load_editor_window_bounds(&config_dir) {
                 window.set_default_size(b.width, b.height);
@@ -744,7 +766,6 @@ impl OpenScreenAppWindow {
         let legacy_bundle = Rc::new(RefCell::new(LinuxPreferencesBundle::load_from_dir(
             &config_dir,
         )));
-        let settings = Rc::new(RefCell::new(load_persisted_settings(&config_dir)));
         let shortcuts = Rc::new(RefCell::new(ShortcutMap::load(&config_dir)));
         let mcp_runtime = Rc::new(RefCell::new(McpRuntimeController::new(
             projects_root.clone(),
@@ -2948,10 +2969,23 @@ impl OpenScreenAppWindow {
                     let stg_ref = Rc::clone(&stage);
                     let tl_ref = Rc::clone(&timeline);
                     let aud_ref = Rc::clone(&audio_worker);
+                    let set_ref = Rc::clone(&settings);
+                    let cfg_ref = config_dir.clone();
                     Rc::new(move |mode| {
                         let next = ThemeTokens::for_mode(mode);
                         *tok_ref.borrow_mut() = next;
                         css_ref.load_from_string(&next.to_gtk_css());
+                        {
+                            let mut s = set_ref.borrow_mut();
+                            s.recording_prefs.ui_theme = Some(
+                                match mode {
+                                    ThemeMode::Light => "light",
+                                    ThemeMode::Dark => "dark",
+                                }
+                                .to_string(),
+                            );
+                            let _ = save_persisted_settings(&cfg_ref, &s);
+                        }
                         tl_ref.set_play_button_icon(
                             aud_ref.read_heard_state().1,
                             mode == ThemeMode::Dark,
@@ -2969,8 +3003,15 @@ impl OpenScreenAppWindow {
                     let tl_slot = Rc::clone(&timeline_slot);
                     let insp_slot = Rc::clone(&inspector_slot);
                     let reg_ref = Rc::clone(&app_locale_reg);
+                    let set_ref = Rc::clone(&settings);
+                    let cfg_ref = config_dir.clone();
                     Rc::new(move |code| {
                         let next = LocaleCatalog::load_default(&code);
+                        {
+                            let mut s = set_ref.borrow_mut();
+                            s.recording_prefs.ui_locale = Some(next.locale.clone());
+                            let _ = save_persisted_settings(&cfg_ref, &s);
+                        }
                         apply_gtk_locale_direction(&next);
                         *rtl_ref.borrow_mut() = false;
                         *cat_ref.borrow_mut() = next.clone();

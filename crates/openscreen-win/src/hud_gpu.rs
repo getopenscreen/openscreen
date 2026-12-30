@@ -31,6 +31,35 @@ use crate::win_design::{
 };
 use crate::win_gpu::{d2d_rect, FontFamilyKind, TextAlignKind, ZeroCopyGpuPipeline};
 
+pub(crate) const HUD_TOOLTIP_PAD_X: f32 = 12.0;
+pub(crate) const HUD_TOOLTIP_PAD_Y: f32 = 6.0;
+pub(crate) const HUD_TOOLTIP_FONT_PX: f32 = 11.5;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HudTooltipLayout {
+    pub pill_rect: RectF,
+    pub text_rect: RectF,
+    pub max_pill_w: f32,
+    pub measured_w: f32,
+    pub measured_h: f32,
+}
+
+pub(crate) fn hud_tooltip_max_pill_width(
+    canvas_w: f32,
+    bar: RectF,
+    vertical_layout: bool,
+    is_popover_item: bool,
+) -> f32 {
+    let avail_canvas = (canvas_w - 16.0).max(64.0);
+    let min_w = 160.0_f32.min(avail_canvas);
+    if vertical_layout && !is_popover_item {
+        let side_space = (canvas_w - (bar.x + bar.width + 16.0)).max(bar.x - 16.0);
+        side_space.clamp(min_w, 340.0_f32.min(avail_canvas))
+    } else {
+        avail_canvas.clamp(min_w, 380.0_f32.min(avail_canvas))
+    }
+}
+
 pub(crate) fn hud_device_settings_footer() -> String {
     format!("OpenScreen Native · v{}", crate::settings_store::APP_VERSION)
 }
@@ -783,58 +812,29 @@ impl ZeroCopyGpuPipeline {
             )?;
         }
 
-        // ── 4. Floating Hover Tooltip (`8px` above bar in H mode or flipped below near top edge, `8px` right in V mode) ──
+        // ── 4. Floating Hover Tooltip (DirectWrite multi-line wrapped & strictly clamped inside HUD canvas) ──
         let show_tip = hud.open_popover == HudPopoverKind::None
             || matches!(hud.hover_action, Some(HudHitAction::PopoverItem(_)));
         if show_tip {
             if let (Some(ref act), Some(anchor_abs)) = (&hud.hover_action, hud.hover_rect) {
                 if let Some(tip) = hud.tooltip_text_for(act) {
                     let anchor = local(anchor_abs);
-                    let tip_w = (self.measure_text_width(
+                    let layout = self.compute_hud_tooltip_layout(
                         &tip,
-                        11.5,
-                        DWRITE_FONT_WEIGHT_MEDIUM,
-                        FontFamilyKind::Ui,
                         &hud.active_locale,
-                    ) + 20.0)
-                        .clamp(64.0, 280.0);
-                    let tip_h = 26.0_f32;
-                    let (tx, ty) = if matches!(act, HudHitAction::PopoverItem(_)) {
-                        let x = (anchor.x + (anchor.width - tip_w) * 0.5)
-                            .clamp(8.0, (w - tip_w - 8.0).max(8.0));
-                        let y = if anchor.y >= tip_h + 12.0 {
-                            anchor.y - tip_h - 6.0
-                        } else {
-                            (anchor.y + anchor.height + 6.0).min((h - tip_h - 8.0).max(8.0))
-                        };
-                        (x, y)
-                    } else if hud.vertical_layout {
-                        let rx = bar.x + bar.width + 8.0;
-                        let x = if rx + tip_w <= w - 8.0 {
-                            rx
-                        } else {
-                            (bar.x - 8.0 - tip_w).max(8.0)
-                        };
-                        let y = (anchor.y + (anchor.height - tip_h) * 0.5)
-                            .clamp(8.0, (h - tip_h - 8.0).max(8.0));
-                        (x, y)
-                    } else {
-                        let x = (anchor.x + (anchor.width - tip_w) * 0.5)
-                            .clamp(8.0, (w - tip_w - 8.0).max(8.0));
-                        let y = if bar.y >= tip_h + 16.0 {
-                            bar.y - 8.0 - tip_h
-                        } else {
-                            (bar.y + bar.height + 8.0).min((h - tip_h - 8.0).max(8.0))
-                        };
-                        (x, y)
-                    };
-                    let tr = RectF { x: tx.round(), y: ty.round(), width: tip_w.round(), height: tip_h };
+                        w,
+                        h,
+                        bar,
+                        anchor,
+                        hud.vertical_layout,
+                        matches!(act, HudHitAction::PopoverItem(_)),
+                    );
                     let tip_surface = resolve_fluent_hud_tooltip_surface(hud.accessibility);
-                    self.draw_fluent_surface(tr, r_tip, &tip_surface)?;
-                    self.draw_text(
+                    self.draw_fluent_surface(layout.pill_rect, r_tip, &tip_surface)?;
+                    self.draw_text_wrapped_aligned(
                         &tip,
-                        tr,
-                        11.5,
+                        layout.text_rect,
+                        HUD_TOOLTIP_FONT_PX,
                         DWRITE_FONT_WEIGHT_MEDIUM,
                         FontFamilyKind::Ui,
                         TextAlignKind::Center,
@@ -1892,5 +1892,310 @@ impl ZeroCopyGpuPipeline {
             )?;
         }
         Ok(())
+    }
+
+    /// Measure and position a multi-line wrapped HUD hover tooltip strictly within the HUD canvas
+    /// `[8.0, w - tip_w - 8.0] × [8.0, h - tip_h - 8.0]` with generous inset padding.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn compute_hud_tooltip_layout(
+        &self,
+        tip: &str,
+        locale: &str,
+        canvas_w: f32,
+        canvas_h: f32,
+        bar: RectF,
+        anchor: RectF,
+        vertical_layout: bool,
+        is_popover_item: bool,
+    ) -> HudTooltipLayout {
+        let pad_x = HUD_TOOLTIP_PAD_X;
+        let pad_y = HUD_TOOLTIP_PAD_Y;
+        let max_pill_w =
+            hud_tooltip_max_pill_width(canvas_w, bar, vertical_layout, is_popover_item);
+        let max_text_w = (max_pill_w - pad_x * 2.0).max(40.0);
+        let max_pill_h = (canvas_h - 16.0).max(26.0);
+        let max_text_h = (max_pill_h - pad_y * 2.0).max(14.0);
+        let (measured_w, measured_h) = self.measure_wrapped_text_box(
+            tip,
+            HUD_TOOLTIP_FONT_PX,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            FontFamilyKind::Ui,
+            TextAlignKind::Center,
+            locale,
+            max_text_w,
+            max_text_h,
+        );
+        let min_pill_w = 64.0_f32.min(max_pill_w);
+        // Add 2px horizontal breathing room before ceiling so subpixel DirectWrite rounding
+        // never triggers an unexpected extra wrap inside `text_rect`.
+        let tip_w = ((measured_w + 2.0).ceil() + pad_x * 2.0).clamp(min_pill_w, max_pill_w);
+        let tip_h = (measured_h.ceil() + pad_y * 2.0).max(26.0).min(max_pill_h);
+
+        let max_x = (canvas_w - tip_w - 8.0).max(8.0);
+        let max_y = (canvas_h - tip_h - 8.0).max(8.0);
+        let (tx, ty) = if is_popover_item {
+            let x = (anchor.x + (anchor.width - tip_w) * 0.5).clamp(8.0, max_x);
+            let y = if anchor.y >= tip_h + 12.0 {
+                anchor.y - tip_h - 6.0
+            } else {
+                anchor.y + anchor.height + 6.0
+            }
+            .clamp(8.0, max_y);
+            (x, y)
+        } else if vertical_layout {
+            let rx = bar.x + bar.width + 8.0;
+            let x = if rx + tip_w <= canvas_w - 8.0 {
+                rx
+            } else {
+                bar.x - 8.0 - tip_w
+            }
+            .clamp(8.0, max_x);
+            let y = (anchor.y + (anchor.height - tip_h) * 0.5).clamp(8.0, max_y);
+            (x, y)
+        } else {
+            let x = (anchor.x + (anchor.width - tip_w) * 0.5).clamp(8.0, max_x);
+            let y = if bar.y >= tip_h + 16.0 {
+                bar.y - 8.0 - tip_h
+            } else {
+                bar.y + bar.height + 8.0
+            }
+            .clamp(8.0, max_y);
+            (x, y)
+        };
+
+        let pill_w = tip_w.ceil().min((canvas_w - 16.0).max(min_pill_w));
+        let pill_h = tip_h.ceil().min(max_pill_h);
+        let pill_rect = RectF {
+            x: tx.round().clamp(8.0, (canvas_w - pill_w - 8.0).max(8.0)),
+            y: ty.round().clamp(8.0, (canvas_h - pill_h - 8.0).max(8.0)),
+            width: pill_w,
+            height: pill_h,
+        };
+        let text_rect = RectF {
+            x: pill_rect.x + pad_x,
+            y: pill_rect.y + pad_y,
+            width: (pill_rect.width - pad_x * 2.0).max(16.0),
+            height: (pill_rect.height - pad_y * 2.0).max(14.0),
+        };
+        HudTooltipLayout {
+            pill_rect,
+            text_rect,
+            max_pill_w,
+            measured_w,
+            measured_h,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tooltip_wrap_tests {
+    use super::*;
+
+    #[allow(clippy::too_many_arguments)]
+    fn assert_tooltip_unclipped(
+        gpu: &ZeroCopyGpuPipeline,
+        tip: &str,
+        locale: &str,
+        canvas_w: f32,
+        canvas_h: f32,
+        bar: RectF,
+        anchor: RectF,
+        vertical: bool,
+        expect_multiline: bool,
+    ) {
+        let lay = gpu.compute_hud_tooltip_layout(
+            tip,
+            locale,
+            canvas_w,
+            canvas_h,
+            bar,
+            anchor,
+            vertical,
+            false,
+        );
+        assert!(
+            lay.pill_rect.x >= 8.0,
+            "[{locale} v={vertical}] left overflow: {:?}",
+            lay.pill_rect
+        );
+        assert!(
+            lay.pill_rect.x + lay.pill_rect.width <= canvas_w - 8.0 + 0.5,
+            "[{locale} v={vertical}] right overflow: {:?} (canvas_w={canvas_w})",
+            lay.pill_rect
+        );
+        assert!(
+            lay.pill_rect.y >= 8.0,
+            "[{locale} v={vertical}] top overflow: {:?}",
+            lay.pill_rect
+        );
+        assert!(
+            lay.pill_rect.y + lay.pill_rect.height <= canvas_h - 8.0 + 0.5,
+            "[{locale} v={vertical}] bottom overflow: {:?} (canvas_h={canvas_h})",
+            lay.pill_rect
+        );
+        assert!(
+            lay.pill_rect.width <= lay.max_pill_w + 1.0,
+            "[{locale} v={vertical}] exceeded max_pill_w {}: {:?}",
+            lay.max_pill_w,
+            lay.pill_rect
+        );
+        if expect_multiline {
+            assert!(
+                lay.pill_rect.height > 26.0,
+                "[{locale} v={vertical}] expected wrapped height > 26px for {:?}, got {:?}",
+                tip,
+                lay.pill_rect
+            );
+        }
+        // Re-measure inside the final padded `text_rect` to prove zero horizontal or vertical clipping!
+        let (final_w, final_h) = gpu.measure_wrapped_text_box(
+            tip,
+            HUD_TOOLTIP_FONT_PX,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            FontFamilyKind::Ui,
+            TextAlignKind::Center,
+            locale,
+            lay.text_rect.width,
+            canvas_h,
+        );
+        assert!(
+            final_w <= lay.text_rect.width + 0.5,
+            "[{locale} v={vertical}] text width {final_w} clipped inside text_rect.width {}",
+            lay.text_rect.width
+        );
+        assert!(
+            final_h <= lay.text_rect.height + 0.5,
+            "[{locale} v={vertical}] text height {final_h} clipped inside text_rect.height {}",
+            lay.text_rect.height
+        );
+    }
+
+    #[test]
+    fn hud_tooltips_wrap_without_clipping_in_fr_en_fa_horizontal_and_vertical() {
+        let gpu = ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
+        let canvas_w = 906.0;
+        let canvas_h = 694.0;
+        let h_bar = RectF {
+            x: 120.0,
+            y: 620.0,
+            width: 666.0,
+            height: 54.0,
+        };
+        let v_bar_left = RectF {
+            x: 16.0,
+            y: 60.0,
+            width: 54.0,
+            height: 540.0,
+        };
+        let v_bar_right = RectF {
+            x: 836.0,
+            y: 60.0,
+            width: 54.0,
+            height: 540.0,
+        };
+
+        let long_cases = [
+            (
+                "fr",
+                "Curseur éditable : enregistré séparément, pour changer son style et utiliser le zoom automatique dans l'éditeur",
+                true,
+            ),
+            (
+                "fr",
+                "Masquer la barre. Réaffichez-la depuis l'icône de la zone de notification.",
+                true,
+            ),
+            (
+                "fr",
+                "Ouvrir le Studio : l'éditeur de vos enregistrements",
+                false,
+            ),
+            (
+                "en",
+                "Editable cursor: recorded separately, so you can restyle it and auto-zoom in the editor",
+                true,
+            ),
+            (
+                "fa",
+                "نشانگر جداگانه ضبط می‌شود و در ویرایشگر می‌توانید ظاهرش را عوض کنید یا بزرگ‌نمایی خودکار داشته باشید",
+                true,
+            ),
+            (
+                "fa",
+                "نوار ضبط را پنهان کنید. برای نمایش دوباره، از آیکون برنامه در ناحیهٔ اعلان‌ها استفاده کنید.",
+                true,
+            ),
+        ];
+
+        for (locale, tip, expect_multi_h) in long_cases {
+            // Horizontal bar — test left edge, center, and right edge button anchors
+            for ax in [124.0_f32, 430.0, 750.0] {
+                let anchor = RectF {
+                    x: ax,
+                    y: h_bar.y + 8.0,
+                    width: 34.0,
+                    height: 34.0,
+                };
+                assert_tooltip_unclipped(
+                    &gpu,
+                    tip,
+                    locale,
+                    canvas_w,
+                    canvas_h,
+                    h_bar,
+                    anchor,
+                    false,
+                    expect_multi_h,
+                );
+            }
+            // Horizontal bar near top edge -> flips below bar and stays inside [8, canvas_h - 8]
+            let top_bar = RectF {
+                x: 120.0,
+                y: 12.0,
+                width: 666.0,
+                height: 54.0,
+            };
+            assert_tooltip_unclipped(
+                &gpu,
+                tip,
+                locale,
+                canvas_w,
+                canvas_h,
+                top_bar,
+                RectF {
+                    x: 420.0,
+                    y: 20.0,
+                    width: 34.0,
+                    height: 34.0,
+                },
+                false,
+                expect_multi_h,
+            );
+            // Vertical bar on left & right sides (bottom-most and top-most buttons)
+            for (v_bar, ay) in [
+                (v_bar_left, 68.0_f32),
+                (v_bar_left, 560.0),
+                (v_bar_right, 68.0),
+                (v_bar_right, 560.0),
+            ] {
+                let anchor = RectF {
+                    x: v_bar.x + 8.0,
+                    y: ay,
+                    width: 36.0,
+                    height: 36.0,
+                };
+                assert_tooltip_unclipped(
+                    &gpu,
+                    tip,
+                    locale,
+                    canvas_w,
+                    canvas_h,
+                    v_bar,
+                    anchor,
+                    true,
+                    expect_multi_h,
+                );
+            }
+        }
     }
 }

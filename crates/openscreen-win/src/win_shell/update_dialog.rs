@@ -78,6 +78,11 @@ pub(crate) enum UpdateDialogState {
         new_version: String,
         release_url: String,
     },
+    ReleasePageOpenFailed {
+        current_version: String,
+        new_version: String,
+        release_url: String,
+    },
     InstallBlocked {
         current_version: String,
         new_version: String,
@@ -295,6 +300,51 @@ pub(crate) fn format_update_dialog_view(
                 primary_label: Some(primary_label),
                 secondary_label: later_label,
                 badge_kind: UpdateBadgeKind::Accent,
+                rtl,
+            }
+        }
+        UpdateDialogState::ReleasePageOpenFailed {
+            current_version,
+            new_version,
+            release_url,
+        } => {
+            let headline = if fr {
+                "Impossible d'ouvrir la page de téléchargement dans le navigateur".to_string()
+            } else if fa {
+                "باز کردن صفحهٔ انتشار در مرورگر ممکن نشد".to_string()
+            } else {
+                "Could not open release page in browser".to_string()
+            };
+            let body = if fr {
+                format!(
+                    "La mise à jour v{new_version} (actuelle v{current_version}) est disponible sur {release_url}."
+                )
+            } else if fa {
+                format!(
+                    "نسخهٔ v{new_version} (فعلی v{current_version}) در نشانی {release_url} در دسترس است."
+                )
+            } else {
+                format!(
+                    "Update v{new_version} (current v{current_version}) is available at {release_url}."
+                )
+            };
+            let primary_label = if fr {
+                "Ouvrir la page de téléchargement".to_string()
+            } else if en {
+                "Open Release Page".to_string()
+            } else {
+                bundle
+                    .get("common.actions.viewRelease", "Open Release Page")
+                    .to_string()
+            };
+            UpdateDialogView {
+                window_title,
+                headline,
+                body,
+                primary_action: Some(UpdateDialogPrimaryAction::OpenReleasePage),
+                primary_label: Some(primary_label),
+                secondary_label: later_label,
+                badge_kind: UpdateBadgeKind::Error,
                 rtl,
             }
         }
@@ -1250,20 +1300,40 @@ unsafe extern "system" fn update_dialog_wnd_proc(
                             );
                         }
                         Some(UpdateDialogPrimaryAction::OpenReleasePage) => {
-                            let url = match &st.state {
-                                UpdateDialogState::UpdateAvailable { release_url, .. }
-                                    if !release_url.is_empty() =>
-                                {
-                                    release_url.clone()
+                            let (cur_ver, new_ver, url) = match &st.state {
+                                UpdateDialogState::UpdateAvailable {
+                                    current_version,
+                                    new_version,
+                                    release_url,
                                 }
-                                _ => openscreen_app::updater::DEFAULT_RELEASE_PAGE_URL.to_string(),
+                                | UpdateDialogState::ReleasePageOpenFailed {
+                                    current_version,
+                                    new_version,
+                                    release_url,
+                                } => (
+                                    current_version.clone(),
+                                    new_version.clone(),
+                                    if release_url.is_empty() {
+                                        openscreen_app::updater::DEFAULT_RELEASE_PAGE_URL
+                                            .to_string()
+                                    } else {
+                                        release_url.clone()
+                                    },
+                                ),
+                                _ => (
+                                    crate::settings_store::APP_VERSION.to_string(),
+                                    String::new(),
+                                    openscreen_app::updater::DEFAULT_RELEASE_PAGE_URL.to_string(),
+                                ),
                             };
                             if open_url_in_browser(hwnd, &url) {
                                 let _ = ShowWindow(hwnd, SW_HIDE);
                             } else {
                                 if let Ok(mut guard) = st.shared.lock() {
-                                    guard.state = UpdateDialogState::Failed {
-                                        error: "Failed to open release page in browser".to_string(),
+                                    guard.state = UpdateDialogState::ReleasePageOpenFailed {
+                                        current_version: cur_ver,
+                                        new_version: new_ver,
+                                        release_url: url,
                                     };
                                 }
                                 st.sync_from_shared(hwnd);
@@ -1422,5 +1492,26 @@ mod tests {
         );
         assert_eq!(blocked.primary_label.as_deref(), Some("Restart & Install"));
         assert_eq!(blocked.secondary_label, "Later");
+
+        let browser_err = format_update_dialog_view(
+            &UpdateDialogState::ReleasePageOpenFailed {
+                current_version: "3.0.0-rc.17".into(),
+                new_version: "3.0.0-rc.18".into(),
+                release_url: "https://github.com/getopenscreen/openscreen/releases".into(),
+            },
+            "en",
+        );
+        assert_eq!(
+            browser_err.headline,
+            "Could not open release page in browser"
+        );
+        assert_eq!(browser_err.badge_kind, UpdateBadgeKind::Error);
+        assert_eq!(
+            browser_err.primary_action,
+            Some(UpdateDialogPrimaryAction::OpenReleasePage)
+        );
+        assert!(browser_err
+            .body
+            .contains("https://github.com/getopenscreen/openscreen/releases"));
     }
 }

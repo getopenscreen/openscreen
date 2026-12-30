@@ -2026,16 +2026,40 @@ mod tests {
         for mode in [ThemeMode::Dark, ThemeMode::Light] {
             let profile = linux_design_profile(mode, AccessibilityPrefs::default());
             let css = ThemeTokens::for_mode(mode).to_gtk_css_with_profile(&profile);
+            // Strip /* ... */ comments and collect complete, trimmed CSS selectors so scoped
+            // rules (e.g. `.openscreen-header button.openscreen-export-btn:active`) cannot
+            // falsely satisfy assertions for global rules (`.openscreen-export-btn:active`).
+            let mut stripped = String::with_capacity(css.len());
+            let mut rest = css.as_str();
+            while let Some(start) = rest.find("/*") {
+                stripped.push_str(&rest[..start]);
+                if let Some(end) = rest[start + 2..].find("*/") {
+                    rest = &rest[start + 2 + end + 2..];
+                } else {
+                    rest = "";
+                    break;
+                }
+            }
+            stripped.push_str(rest);
+            let complete_selectors: std::collections::HashSet<&str> = stripped
+                .split('}')
+                .filter_map(|block| block.split('{').next())
+                .map(|header| header.rsplit(';').next().unwrap_or(header))
+                .flat_map(|header| header.split(','))
+                .map(str::trim)
+                .filter(|sel| !sel.is_empty())
+                .collect();
+
             for selector in required_selectors {
                 let hover_sel = format!("{selector}:hover");
                 let active_sel = format!("{selector}:active");
                 assert!(
-                    css.contains(&hover_sel),
-                    "{mode:?} CSS missing hover rule for `{selector}`"
+                    complete_selectors.contains(hover_sel.as_str()),
+                    "{mode:?} CSS missing complete hover selector `{hover_sel}`"
                 );
                 assert!(
-                    css.contains(&active_sel),
-                    "{mode:?} CSS missing active (pressed) rule for `{selector}`"
+                    complete_selectors.contains(active_sel.as_str()),
+                    "{mode:?} CSS missing complete active (pressed) selector `{active_sel}`"
                 );
             }
         }

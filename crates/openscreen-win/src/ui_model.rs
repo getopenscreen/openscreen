@@ -2097,11 +2097,10 @@ pub struct HudPilotState {
 }
 
 impl HudPilotState {
-    /// Returns `true` when `act` is actively pressed (pointer went down on `act` and has not
-    /// dragged away onto a different target).
+    /// Returns `true` when `act` is actively pressed (pointer went down on `act` and is still
+    /// hovering over `act`).
     pub fn is_action_pressed(&self, act: &HudHitAction) -> bool {
-        self.pressed_action.as_ref() == Some(act)
-            && self.hover_action.as_ref().is_none_or(|h| h == act)
+        self.pressed_action.as_ref() == Some(act) && self.hover_action.as_ref() == Some(act)
     }
 
     /// Bottom-centered transparent `906×694` HUD overlay anchored to the primary monitor work area,
@@ -8310,7 +8309,7 @@ impl EditorPilotState {
     /// Resolve the canonical Windows [`DesignProfile`] for the current theme & OS accessibility state.
     pub fn is_rect_pressed(&self, r: RectF) -> bool {
         self.pressed_point.is_some_and(|(px, py)| r.contains(px, py))
-            && self.hover_point.is_none_or(|(hx, hy)| r.contains(hx, hy))
+            && self.hover_point.is_some_and(|(hx, hy)| r.contains(hx, hy))
     }
 
     pub fn design_profile(&self) -> DesignProfile {
@@ -23226,15 +23225,17 @@ mod zoom_3d_parity_tests {
         st.pressed_point = Some(exp_c);
         assert!(st.is_rect_pressed(lay.export_btn));
         assert!(!st.is_rect_pressed(lay.presets_btn));
-        // Dragging pointer off button clears active visual press until pointer returns or releases.
+        // Dragging pointer off button (or clearing hover_point) clears active visual press.
         st.hover_point = Some(center(lay.presets_btn));
         assert!(!st.is_rect_pressed(lay.export_btn));
         assert!(!st.is_rect_pressed(lay.presets_btn));
+        st.hover_point = None;
+        assert!(!st.is_rect_pressed(lay.export_btn));
         // Releasing clears pressed_point cleanly.
         st.pressed_point = None;
         assert!(!st.is_rect_pressed(lay.export_btn));
 
-        // HUD `pressed_action` lifecycle: press, hover away, release.
+        // HUD `pressed_action` lifecycle: press, hover away to another button or blank area (`None`), release.
         let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
         assert!(!hud.is_action_pressed(&HudHitAction::ToggleRecord));
         hud.hover_action = Some(HudHitAction::ToggleRecord);
@@ -23243,6 +23244,11 @@ mod zoom_3d_parity_tests {
         assert!(!hud.is_action_pressed(&HudHitAction::OpenStudio));
         hud.hover_action = Some(HudHitAction::OpenStudio);
         assert!(!hud.is_action_pressed(&HudHitAction::ToggleRecord));
+        hud.hover_action = None;
+        assert!(
+            !hud.is_action_pressed(&HudHitAction::ToggleRecord),
+            "moving off a HUD button into blank space (`hover_action = None`) must clear pressed visual"
+        );
         hud.pressed_action = None;
         assert!(!hud.is_action_pressed(&HudHitAction::ToggleRecord));
     }

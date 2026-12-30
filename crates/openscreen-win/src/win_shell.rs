@@ -10792,7 +10792,19 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
 
     if !started_direct_drag {
         if let Some(hit) = hit_test_editor_ui(&ctx.state, &layout, x, y) {
+            let pre_press_target =
+                crate::ui_model::resolve_editor_hover_target(&ctx.state, &layout, x, y);
             handle_ui_hit(hwnd, ctx, hit);
+            ctx.layout_dirty = true;
+            let _ = ensure_cached_layout(ctx, hwnd);
+            let post_press_target = {
+                let post_layout = &ctx.cached_layout.as_ref().expect("layout").3;
+                crate::ui_model::resolve_editor_hover_target(&ctx.state, post_layout, x, y)
+            };
+            if post_press_target != pre_press_target {
+                ctx.state.pressed_point = None;
+            }
+            ctx.current_hover_target = post_press_target;
         } else if ctx.state.dialog == ActiveDialog::None
             && no_overlay_popover
             && crate::ui_model::is_timeline_empty_scrub_region(&ctx.state, &layout, x, y)
@@ -17083,10 +17095,22 @@ unsafe extern "system" fn hud_wnd_proc(
             }
             WM_LBUTTONDOWN => {
                 let (lx, ly) = logical_coords(hwnd, lparam);
-                if let Some(act) = ctx.hud.hit_local(lx, ly) {
+                if let Some((act, rect)) =
+                    ctx.hud.hit_screen(ctx.hud.bounds.x + lx, ctx.hud.bounds.y + ly)
+                {
+                    ctx.hud.hover_action = Some(act.clone());
+                    ctx.hud.hover_rect = Some(rect);
                     ctx.hud.pressed_action = Some(act.clone());
                     ctx.hud_needs_paint = true;
-                    execute_hud_action(hwnd, ctx, act);
+                    execute_hud_action(hwnd, ctx, act.clone());
+                    let post_hit = ctx
+                        .hud
+                        .hit_screen(ctx.hud.bounds.x + lx, ctx.hud.bounds.y + ly);
+                    if post_hit.as_ref().map(|(a, _)| a) != Some(&act) {
+                        ctx.hud.pressed_action = None;
+                        ctx.hud.hover_action = post_hit.as_ref().map(|(a, _)| a.clone());
+                        ctx.hud.hover_rect = post_hit.map(|(_, r)| r);
+                    }
                     return LRESULT(0);
                 } else if ctx.hud.open_popover != HudPopoverKind::None {
                     ctx.hud.open_popover = HudPopoverKind::None;

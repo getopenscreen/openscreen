@@ -903,9 +903,8 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             return true
         }
         if hud.isVisible {
-            if hud.moveToCursorDisplayIfNeeded() {
-                hud.panel?.orderFrontRegardless()
-            }
+            _ = hud.moveToCursorDisplayIfNeeded()
+            hud.panel?.orderFrontRegardless()
             return true
         }
         hud.show(
@@ -936,6 +935,7 @@ if CommandLine.arguments.dropFirst().first == "--probe-screen-access" {
 }
 
 let app = NSApplication.shared
+app.setActivationPolicy(.regular)
 let delegate = OpenScreenAppDelegate()
 app.delegate = delegate
 app.run()

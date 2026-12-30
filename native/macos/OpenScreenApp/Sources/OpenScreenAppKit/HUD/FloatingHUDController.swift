@@ -463,6 +463,7 @@ public final class FloatingHUDPanel: NSPanel, HUDCursorTrackablePanel {
         defer flag: Bool
     ) {
         super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
+        hidesOnDeactivate = false
         allowsToolTipsWhenApplicationIsInactive = true
         acceptsMouseMovedEvents = true
         HUDBackgroundCursorSupport.enableIfAvailable()
@@ -510,6 +511,7 @@ public final class FloatingHUDPopoverPanel: NSPanel, HUDCursorTrackablePanel {
         defer flag: Bool
     ) {
         super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
+        hidesOnDeactivate = false
         allowsToolTipsWhenApplicationIsInactive = true
         acceptsMouseMovedEvents = true
         HUDBackgroundCursorSupport.enableIfAvailable()
@@ -705,6 +707,7 @@ public final class FloatingHUDController: ObservableObject {
             hudPanel.backgroundColor = .clear
             hudPanel.hasShadow = true
             hudPanel.isMovableByWindowBackground = false
+            hudPanel.hidesOnDeactivate = false
             hudPanel.appearance = NSAppearance(named: .darkAqua)
             hudPanel.allowsToolTipsWhenApplicationIsInactive = true
             hudPanel.acceptsMouseMovedEvents = true
@@ -1224,6 +1227,7 @@ public final class FloatingHUDController: ObservableObject {
         popPanel.backgroundColor = .clear
         popPanel.hasShadow = true
         popPanel.isMovableByWindowBackground = false
+        popPanel.hidesOnDeactivate = false
         popPanel.appearance = NSAppearance(named: .darkAqua)
         popPanel.allowsToolTipsWhenApplicationIsInactive = true
         popPanel.acceptsMouseMovedEvents = true

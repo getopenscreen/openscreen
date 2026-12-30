@@ -47,7 +47,15 @@ const ALLOWED_NAMES = new Set(["LICENSE", ".gitignore"]);
 // Codex manifest, which Claude does not read, and the icon. The directory refuses any
 // image it can't check in a new plugin from an unverified organization, the icon
 // included; the listing's icon is uploaded in the directory itself.
-const DIRECTORY_DROPS = [".mcp.json", "scripts", ".codex-plugin", ".claude-plugin/icon.png"];
+// The avatar guide stays in the full plugin and in the app (getSkill): it needs
+// a paid provider and clones a face and voice, which slows the directory review.
+const DIRECTORY_DROPS = [
+	".mcp.json",
+	"scripts",
+	".codex-plugin",
+	".claude-plugin/icon.png",
+	"skills/openscreen-avatar",
+];
 // Manifest fields the directory refuses from an unverified organization. Claude Code
 // reads `network` (the hosts the plugin reaches), but the directory does not list it.
 const DIRECTORY_MANIFEST_DROPS = ["network"];

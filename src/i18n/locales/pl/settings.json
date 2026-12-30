@@ -136,7 +136,22 @@
 		"shadowNone": "Brak",
 		"shadowLight": "Lekki",
 		"shadowMedium": "Średni",
-		"shadowStrong": "Mocny"
+		"shadowStrong": "Mocny",
+		"colorGrade": "Korekcja kolorów (LUT)",
+		"lutPreset": "Styl",
+		"lutNone": "Brak",
+		"lutCrispStudio": "Wyraziste Studio",
+		"lutCinematicWarm": "Ciepłe Kino",
+		"lutTealOrange": "Turkus i Pomarańcz",
+		"lutMoodyFilm": "Nastrojowy Film",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "Czyste Cz-B",
+		"lutCustom": "Własna LUT",
+		"lutImportCube": "Importuj .cube…",
+		"lutIntensity": "Intensywność",
+		"lutReset": "Resetuj",
+		"lutInvalidFile": "Nieprawidłowy plik LUT .cube"
 	},
 	"stylePresets": {
 		"button": "Gotowe ustawienia",
@@ -421,7 +436,16 @@
 		"echoCancellation": "Redukcja echa głośników",
 		"echoCancellationHint": "Usuwa przesłuch głośników z mikrofonu bez ściszania dźwięku systemu",
 		"echoCancellationNoRef": "Brak ścieżki referencyjnej dźwięku systemu w tym nagraniu",
-		"echoCancellationProcessing": "Usuwanie echa głośników…"
+		"echoCancellationProcessing": "Usuwanie echa głośników…",
+		"mixToMono": "Miksuj stereo do mono",
+		"mixToMonoHint": "Równomiernie łączy lewy i prawy kanał — naprawia jednokanałowe mikrofony XLR i interfejsy audio",
+		"loudnessPreset": "Normalizacja głośności",
+		"loudnessPresetHint": "Docelowa zintegrowana głośność dla odtwarzania i eksportu głosu",
+		"loudnessOff": "Wyłączona",
+		"loudnessBroadcast": "Broadcast (−23 LUFS)",
+		"loudnessPodcast": "Podcast (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "Głośny (−12 LUFS)"
 	},
 	"language": {
 		"title": "Język"

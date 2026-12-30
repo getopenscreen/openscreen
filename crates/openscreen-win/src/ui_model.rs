@@ -856,6 +856,7 @@ pub enum DropdownKind {
     SettingsFalVoiceModel,
     SettingsFalVideoModel,
     SettingsFalAvatarModel,
+    ColorLut,
 }
 
 /// Action executed when a row inside `OpenDropdownState` is activated via click or `Enter`.
@@ -895,6 +896,7 @@ pub enum DropdownOptionAction {
     SelectFalVoiceModel(String),
     SelectFalVideoModel(String),
     SelectFalAvatarModel(String),
+    SelectColorLutPreset(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1047,6 +1049,8 @@ pub enum ControlVisual {
     FrameTile(crate::lucide_data::VectorIcon),
     CamPreset(CamLayoutPreset),
     CamPresetDisabled(CamLayoutPreset),
+    LayoutTile(openscreen_core::layout_regions::LayoutTile),
+    LayoutTileDisabled(openscreen_core::layout_regions::LayoutTile),
     CamShape(CamMaskShape),
     CamBgMode(CamBackgroundMode),
     CamAnchor(CamAnchorKind),
@@ -1169,6 +1173,11 @@ pub enum InspectorControlAction {
     SetPadding(f32),
     SetRoundness(f32),
     SetMotionBlur(f32),
+    SelectColorLutPreset(String),
+    ImportCustomLut,
+    SetCustomLutPath(String),
+    SetLutIntensity(f32),
+    ResetColorLut,
     ToggleCamPip,
     SetCamCorner(CamCornerKind),
     SetCamSize(f32),
@@ -1195,6 +1204,8 @@ pub enum InspectorControlAction {
     SetOutputGain(f32),
     ToggleVoiceEnhance,
     ToggleEchoCancellation,
+    ToggleMixToMono,
+    SetLoudnessPreset(openscreen_core::document::LoudnessPreset),
     SelectTtsProvider(usize),
     ResetAudio,
     ToggleShowCursor,
@@ -1507,9 +1518,15 @@ pub enum InspectorControlAction {
     CopyExportFilePath,
     TimelineImportAudioFile,
     AddLayoutChange(CamLayoutPreset),
+    AddLayoutChangeTile(openscreen_core::layout_regions::LayoutTile),
+    SetCamLayoutTile(openscreen_core::layout_regions::LayoutTile),
     SetLayoutSegmentPreset {
         segment_id: String,
         preset: CamLayoutPreset,
+    },
+    SetLayoutSegmentTile {
+        segment_id: String,
+        tile: openscreen_core::layout_regions::LayoutTile,
     },
     RemoveLayoutChange(String),
     SetShaderEffectParamNumber {
@@ -1554,6 +1571,7 @@ pub struct LayoutSegmentRect {
     pub start_sec: f64,
     pub end_sec: f64,
     pub preset: CamLayoutPreset,
+    pub pip_anchor: Option<openscreen_core::document::CameraAnchor>,
     pub selected: bool,
     pub rect: RectF,
     pub boundary_handle: Option<RectF>,
@@ -1594,6 +1612,141 @@ pub fn core_to_cam_preset(p: openscreen_core::document::LayoutPreset) -> CamLayo
         openscreen_core::document::LayoutPreset::CameraOnly => CamLayoutPreset::CameraOnly,
         openscreen_core::document::LayoutPreset::NoWebcam => CamLayoutPreset::NoWebcam,
     }
+}
+
+pub fn cam_anchor_to_core(a: CamAnchorKind) -> openscreen_core::document::CameraAnchor {
+    use openscreen_core::document::CameraAnchor;
+    match a {
+        CamAnchorKind::TopLeft => CameraAnchor::TopLeft,
+        CamAnchorKind::Top => CameraAnchor::Top,
+        CamAnchorKind::TopRight => CameraAnchor::TopRight,
+        CamAnchorKind::Left => CameraAnchor::Left,
+        CamAnchorKind::Right => CameraAnchor::Right,
+        CamAnchorKind::BottomLeft => CameraAnchor::BottomLeft,
+        CamAnchorKind::Bottom => CameraAnchor::Bottom,
+        CamAnchorKind::BottomRight => CameraAnchor::BottomRight,
+    }
+}
+
+pub fn core_to_cam_anchor(a: openscreen_core::document::CameraAnchor) -> CamAnchorKind {
+    use openscreen_core::document::CameraAnchor;
+    match a {
+        CameraAnchor::TopLeft => CamAnchorKind::TopLeft,
+        CameraAnchor::Top => CamAnchorKind::Top,
+        CameraAnchor::TopRight => CamAnchorKind::TopRight,
+        CameraAnchor::Left => CamAnchorKind::Left,
+        CameraAnchor::Right => CamAnchorKind::Right,
+        CameraAnchor::BottomLeft => CamAnchorKind::BottomLeft,
+        CameraAnchor::Bottom => CamAnchorKind::Bottom,
+        CameraAnchor::BottomRight => CamAnchorKind::BottomRight,
+    }
+}
+
+pub fn layout_tile_display_name(
+    state: &EditorPilotState,
+    tile: openscreen_core::layout_regions::LayoutTile,
+) -> String {
+    use openscreen_core::layout_regions::LayoutTile;
+    match tile {
+        LayoutTile::PipBottomRight => state
+            .tr_bi(
+                "timeline.layouts.pip-bottom-right",
+                "PiP · Bottom right",
+                "Incrustation · Bas droite",
+            )
+            .to_string(),
+        LayoutTile::PipBottomLeft => state
+            .tr_bi(
+                "timeline.layouts.pip-bottom-left",
+                "PiP · Bottom left",
+                "Incrustation · Bas gauche",
+            )
+            .to_string(),
+        LayoutTile::PipTopLeft => state
+            .tr_bi(
+                "timeline.layouts.pip-top-left",
+                "PiP · Top left",
+                "Incrustation · Haut gauche",
+            )
+            .to_string(),
+        LayoutTile::PipTopRight => state
+            .tr_bi(
+                "timeline.layouts.pip-top-right",
+                "PiP · Top right",
+                "Incrustation · Haut droite",
+            )
+            .to_string(),
+        LayoutTile::DualFrame => layout_preset_display_name(state, CamLayoutPreset::DualFrame),
+        LayoutTile::VerticalStack => {
+            layout_preset_display_name(state, CamLayoutPreset::VerticalStack)
+        }
+        LayoutTile::CameraOnly => layout_preset_display_name(state, CamLayoutPreset::CameraOnly),
+        LayoutTile::NoWebcam => layout_preset_display_name(state, CamLayoutPreset::NoWebcam),
+    }
+}
+
+pub fn layout_tile_short_label(
+    state: &EditorPilotState,
+    tile: openscreen_core::layout_regions::LayoutTile,
+) -> String {
+    use openscreen_core::layout_regions::LayoutTile;
+    match tile {
+        LayoutTile::PipBottomRight => state
+            .tr_bi("settings.layout.anchors.bottomRight", "Bottom right", "Bas droite")
+            .to_string(),
+        LayoutTile::PipBottomLeft => state
+            .tr_bi("settings.layout.anchors.bottomLeft", "Bottom left", "Bas gauche")
+            .to_string(),
+        LayoutTile::PipTopLeft => state
+            .tr_bi("settings.layout.anchors.topLeft", "Top left", "Haut gauche")
+            .to_string(),
+        LayoutTile::PipTopRight => state
+            .tr_bi("settings.layout.anchors.topRight", "Top right", "Haut droite")
+            .to_string(),
+        LayoutTile::DualFrame => layout_preset_display_name(state, CamLayoutPreset::DualFrame),
+        LayoutTile::VerticalStack => {
+            layout_preset_display_name(state, CamLayoutPreset::VerticalStack)
+        }
+        LayoutTile::CameraOnly => layout_preset_display_name(state, CamLayoutPreset::CameraOnly),
+        LayoutTile::NoWebcam => layout_preset_display_name(state, CamLayoutPreset::NoWebcam),
+    }
+}
+
+pub fn layout_choice_display_name(
+    state: &EditorPilotState,
+    preset: CamLayoutPreset,
+    pip_anchor: Option<openscreen_core::document::CameraAnchor>,
+) -> String {
+    if let Some(tile) = openscreen_core::layout_regions::LayoutTile::from_preset_and_anchor(
+        cam_preset_to_core(preset),
+        pip_anchor,
+    ) {
+        return layout_tile_display_name(state, tile);
+    }
+    if preset == CamLayoutPreset::PictureInPicture {
+        if let Some(anc) = pip_anchor {
+            let pip = layout_preset_display_name(state, CamLayoutPreset::PictureInPicture);
+            let a_lbl = match anc {
+                openscreen_core::document::CameraAnchor::Top => {
+                    state.tr_bi("settings.layout.anchors.top", "Top", "Haut")
+                }
+                openscreen_core::document::CameraAnchor::Left => {
+                    state.tr_bi("settings.layout.anchors.left", "Left", "Gauche")
+                }
+                openscreen_core::document::CameraAnchor::Right => {
+                    state.tr_bi("settings.layout.anchors.right", "Right", "Droite")
+                }
+                openscreen_core::document::CameraAnchor::Bottom => {
+                    state.tr_bi("settings.layout.anchors.bottom", "Bottom", "Bas")
+                }
+                _ => "",
+            };
+            if !a_lbl.is_empty() {
+                return format!("{pip} · {a_lbl}");
+            }
+        }
+    }
+    layout_preset_display_name(state, preset)
 }
 
 pub fn layout_preset_display_name(state: &EditorPilotState, p: CamLayoutPreset) -> String {
@@ -4490,6 +4643,9 @@ pub struct EditorPilotState {
     pub shadow_level: ShadowLevelKind,
     pub motion_blur_pct: f32,
     pub depth_of_field: bool,
+    pub lut_preset: String,
+    pub lut_custom_path: Option<String>,
+    pub lut_intensity_pct: f32,
     pub aspect_ratio: String,
     pub format_follow_cursor: bool,
     pub app_menu_lang_open: bool,
@@ -4533,6 +4689,8 @@ pub struct EditorPilotState {
     pub output_gain_pct: f32,
     pub voice_enhance_enabled: bool,
     pub echo_cancellation_enabled: bool,
+    pub mix_to_mono: bool,
+    pub loudness_preset: openscreen_core::document::LoudnessPreset,
     pub aec_computing: bool,
     pub tts_provider_idx: usize,
     pub status_banner: Option<String>,
@@ -4985,6 +5143,18 @@ impl EditorPilotState {
             .and_then(|m| m.get("depthOfField"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let init_lut = openscreen_core::lut::read_color_lut_settings(legacy, doc.color_lut.as_ref());
+        let lut_preset = init_lut
+            .as_ref()
+            .map(openscreen_core::lut::ColorLutSettings::canonical_preset_id)
+            .unwrap_or_else(|| openscreen_core::lut::LUT_PRESET_NONE.to_owned());
+        let lut_custom_path = init_lut
+            .as_ref()
+            .and_then(|c| c.resolved_custom_path().map(ToOwned::to_owned));
+        let lut_intensity_pct = init_lut
+            .as_ref()
+            .map(|c| (c.effective_intensity() * 100.0).clamp(0.0, 100.0))
+            .unwrap_or(100.0);
         let aspect_ratio = match legacy.and_then(|m| m.get("aspectRatio")).and_then(|v| v.as_str()) {
             Some("auto") | Some("Auto") | None => "Auto".to_string(),
             Some(other) => other.to_string(),
@@ -5186,6 +5356,8 @@ impl EditorPilotState {
             .and_then(|m| m.get("echoCancellation"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let mix_to_mono = doc.mix_to_mono();
+        let loudness_preset = doc.loudness_preset();
         let cursor_size_pct = legacy
             .and_then(|m| m.get("cursorSize"))
             .and_then(|v| v.as_f64())
@@ -5238,6 +5410,9 @@ impl EditorPilotState {
             shadow_level,
             motion_blur_pct,
             depth_of_field,
+            lut_preset,
+            lut_custom_path,
+            lut_intensity_pct,
             aspect_ratio,
             format_follow_cursor,
             app_menu_lang_open: false,
@@ -5284,6 +5459,8 @@ impl EditorPilotState {
             output_gain_pct,
             voice_enhance_enabled,
             echo_cancellation_enabled,
+            mix_to_mono,
+            loudness_preset,
             aec_computing: false,
             tts_provider_idx: crate::settings_store::default_tts_provider_index(),
             status_banner: None,
@@ -7603,6 +7780,13 @@ impl EditorPilotState {
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned()),
                 ui_locale: Some(self.locale.clone()),
+                ui_theme: Some(
+                    match self.theme {
+                        ThemeMode::Light => "light",
+                        ThemeMode::Dark => "dark",
+                    }
+                    .to_string(),
+                ),
             },
             successful_exports: self.successful_exports,
             star_prompt_dismissed: self.star_prompt_dismissed,
@@ -7683,6 +7867,17 @@ impl EditorPilotState {
         self.cursor_3d = a.cursor_3d;
         self.cursor_click_bounce = a.click_bounce;
         self.click_impact = a.click_impact;
+        self.lut_custom_path = a.lut_custom_path.clone();
+        self.lut_preset = if self.lut_custom_path.is_some() {
+            openscreen_core::lut::LUT_PRESET_CUSTOM.to_owned()
+        } else {
+            a.lut_preset
+                .as_deref()
+                .filter(|id| openscreen_core::lut::is_builtin_lut_id(id))
+                .unwrap_or(openscreen_core::lut::LUT_PRESET_NONE)
+                .to_owned()
+        };
+        self.lut_intensity_pct = (a.lut_intensity.clamp(0.0, 1.0) * 100.0).round();
 
         remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
         set_legacy_editor_field(&mut self.doc, "wallpaper", serde_json::json!(self.wallpaper_value));
@@ -7726,6 +7921,17 @@ impl EditorPilotState {
             "motionBlurAmount",
             serde_json::json!((self.motion_blur_pct / 100.0) as f64),
         );
+        set_legacy_editor_field(&mut self.doc, "lutPreset", serde_json::json!(self.lut_preset));
+        if let Some(cp) = self.lut_custom_path.as_deref() {
+            set_legacy_editor_field(&mut self.doc, "lutCustomPath", serde_json::json!(cp));
+        } else {
+            remove_legacy_editor_field(&mut self.doc, "lutCustomPath");
+        }
+        set_legacy_editor_field(
+            &mut self.doc,
+            "lutIntensity",
+            serde_json::json!((self.lut_intensity_pct / 100.0) as f64),
+        );
         self.sync_camera_to_doc();
         set_legacy_editor_field(&mut self.doc, "cursorTheme", serde_json::json!(self.cursor_theme));
         set_legacy_editor_field(
@@ -7745,6 +7951,22 @@ impl EditorPilotState {
             serde_json::json!(if self.cursor_click_bounce { 1.0 } else { 0.0 }),
         );
         set_legacy_editor_field(&mut self.doc, "cursorClickImpact", serde_json::json!(self.click_impact));
+        if let Some(lp) = a.loudness_preset {
+            self.loudness_preset = lp;
+            set_legacy_editor_field(&mut self.doc, "loudnessPreset", serde_json::json!(lp.as_str()));
+            match lp.target_lufs() {
+                Some(lufs) => set_legacy_editor_field(
+                    &mut self.doc,
+                    "loudnessTargetLufs",
+                    serde_json::json!(lufs),
+                ),
+                None => set_legacy_editor_field(
+                    &mut self.doc,
+                    "loudnessTargetLufs",
+                    serde_json::Value::Null,
+                ),
+            }
+        }
         self.history.push_snapshot(format!("Apply preset: {}", entry.name), prev);
         self.presets_menu_open = false;
         self.preset_expanded_id = None;
@@ -8216,6 +8438,76 @@ impl EditorPilotState {
         resolve_audio_mix(&self.doc, self.timeline_sec, self.mute_recording)
     }
 
+    /// Effective PiP camera anchor at the current playhead: honors an explicit positioned PiP
+    /// layout segment (`!follows_default`) when one is active, falling back to `self.cam_anchor`.
+    pub fn effective_pip_anchor_at_playhead(&self) -> CamAnchorKind {
+        if openscreen_core::layout_regions::has_layout_lane(&self.doc) {
+            let runs = openscreen_core::layout_regions::layout_runs(&self.doc);
+            let active_seg = runs
+                .iter()
+                .find(|r| self.timeline_sec >= r.start && self.timeline_sec < r.end)
+                .or_else(|| {
+                    runs.last()
+                        .filter(|r| (self.timeline_sec - r.end).abs() <= 0.05)
+                });
+            if let Some(run) = active_seg.filter(|r| {
+                r.member.preset == openscreen_core::document::LayoutPreset::PictureInPicture
+            }) {
+                if let Some(anc) =
+                    openscreen_core::layout_regions::effective_pip_anchor(&self.doc, &run.member)
+                {
+                    return core_to_cam_anchor(anc);
+                }
+            }
+        }
+        self.cam_anchor
+    }
+
+    /// Update live PiP drag anchor against the pre-drag document snapshot (`orig_doc`) so passing
+    /// across a neighbor segment's corner never coalesces/deletes `layout_regions` mid-drag, and
+    /// does not push intermediate Undo snapshots before release.
+    pub fn preview_pip_drag_anchor(&mut self, orig_doc: &AxcutDocument, anchor: CamAnchorKind) {
+        let mut updated_explicit = false;
+        if openscreen_core::layout_regions::has_layout_lane(orig_doc) {
+            let runs = openscreen_core::layout_regions::layout_runs(orig_doc);
+            let active_seg = runs
+                .iter()
+                .find(|r| self.timeline_sec >= r.start && self.timeline_sec < r.end)
+                .or_else(|| {
+                    runs.last()
+                        .filter(|r| (self.timeline_sec - r.end).abs() <= 0.05)
+                });
+            if let Some(run) = active_seg.filter(|r| {
+                r.member.preset == openscreen_core::document::LayoutPreset::PictureInPicture
+                    && !r.member.follows_default
+            }) {
+                self.doc = openscreen_core::layout_regions::set_layout_segment(
+                    orig_doc,
+                    &run.ids[0],
+                    openscreen_core::document::LayoutPreset::PictureInPicture,
+                    Some(cam_anchor_to_core(anchor)),
+                );
+                self.sync_cached_fields_from_doc();
+                self.dirty = true;
+                self.scene_dirty = true;
+                updated_explicit = true;
+            }
+        }
+        if !updated_explicit {
+            self.doc = orig_doc.clone();
+            self.cam_anchor = anchor;
+            self.cam_corner = match anchor {
+                CamAnchorKind::TopLeft | CamAnchorKind::Top | CamAnchorKind::Left => {
+                    CamCornerKind::TopLeft
+                }
+                CamAnchorKind::TopRight | CamAnchorKind::Right => CamCornerKind::TopRight,
+                CamAnchorKind::BottomLeft | CamAnchorKind::Bottom => CamCornerKind::BottomLeft,
+                CamAnchorKind::BottomRight => CamCornerKind::BottomRight,
+            };
+            self.sync_camera_to_doc();
+        }
+    }
+
     fn compute_doc_fingerprint(doc: &AxcutDocument) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hasher = DefaultHasher::new();
@@ -8333,6 +8625,19 @@ impl EditorPilotState {
             .and_then(|m| m.get("depthOfField"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let synced_lut =
+            openscreen_core::lut::read_color_lut_settings(legacy, self.doc.color_lut.as_ref());
+        self.lut_preset = synced_lut
+            .as_ref()
+            .map(openscreen_core::lut::ColorLutSettings::canonical_preset_id)
+            .unwrap_or_else(|| openscreen_core::lut::LUT_PRESET_NONE.to_owned());
+        self.lut_custom_path = synced_lut
+            .as_ref()
+            .and_then(|c| c.resolved_custom_path().map(ToOwned::to_owned));
+        self.lut_intensity_pct = synced_lut
+            .as_ref()
+            .map(|c| (c.effective_intensity() * 100.0).clamp(0.0, 100.0))
+            .unwrap_or(100.0);
         self.aspect_ratio = match legacy.and_then(|m| m.get("aspectRatio")).and_then(|v| v.as_str())
         {
             Some("auto") | Some("Auto") | None => "Auto".to_string(),
@@ -8354,6 +8659,8 @@ impl EditorPilotState {
             .and_then(|m| m.get("echoCancellation"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        self.mix_to_mono = self.doc.mix_to_mono();
+        self.loudness_preset = self.doc.loudness_preset();
         self.recorded_cursor_types = doc_recorded_cursor_types(&self.doc);
         self.has_recorded_cursor_data =
             doc_has_recorded_cursor_data(&self.doc, &self.recorded_cursor_types);
@@ -8595,9 +8902,12 @@ impl EditorPilotState {
             self.cam_layout_preset.as_str(),
         )
         .unwrap_or(openscreen_core::document::LayoutPreset::PictureInPicture);
-        self.doc = openscreen_core::layout_regions::set_default_layout_preset(
+        let core_anchor = cam_anchor_to_core(self.cam_anchor);
+        self.doc = openscreen_core::layout_regions::set_default_layout_with_anchor(
             &self.doc,
             core_preset,
+            (core_preset == openscreen_core::document::LayoutPreset::PictureInPicture)
+                .then_some(core_anchor),
         );
         set_legacy_editor_field(&mut self.doc, "webcamMirrored", serde_json::json!(self.cam_mirror));
         set_legacy_editor_field(&mut self.doc, "webcamMirror", serde_json::json!(self.cam_mirror));
@@ -8823,11 +9133,16 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         InspectorControlAction::SetPadding(_) => Some("Adjust padding"),
         InspectorControlAction::SetRoundness(_) => Some("Adjust roundness"),
         InspectorControlAction::SetMotionBlur(_) => Some("Adjust motion blur"),
+        InspectorControlAction::SelectColorLutPreset(_)
+        | InspectorControlAction::SetCustomLutPath(_)
+        | InspectorControlAction::ResetColorLut => Some("Change color grade LUT"),
+        InspectorControlAction::SetLutIntensity(_) => Some("Adjust LUT intensity"),
         InspectorControlAction::ToggleCamPip
         | InspectorControlAction::SetCamCorner(_)
         | InspectorControlAction::SetCamSize(_)
         | InspectorControlAction::ToggleCamMirror
         | InspectorControlAction::SetCamPreset(_)
+        | InspectorControlAction::SetCamLayoutTile(_)
         | InspectorControlAction::ToggleCamReactiveZoom
         | InspectorControlAction::SetCamShadow(_)
         | InspectorControlAction::SetCamShape(_)
@@ -8847,6 +9162,8 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::SetOutputGain(_)
         | InspectorControlAction::ToggleVoiceEnhance
         | InspectorControlAction::ToggleEchoCancellation
+        | InspectorControlAction::ToggleMixToMono
+        | InspectorControlAction::SetLoudnessPreset(_)
         | InspectorControlAction::ResetAudio => Some("Update audio"),
         InspectorControlAction::ToggleShowCursor
         | InspectorControlAction::ToggleCursorAutoHide
@@ -8880,8 +9197,10 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::SelectCaptionDisplayLang(_)
         | InspectorControlAction::SetCaptionLane(_) => Some("Update captions"),
         InspectorControlAction::SetSelectedClipRotation(_) => Some("Rotate clip"),
-        InspectorControlAction::AddLayoutChange(_) => Some("Change layout"),
-        InspectorControlAction::SetLayoutSegmentPreset { .. } => Some("Change layout preset"),
+        InspectorControlAction::AddLayoutChange(_)
+        | InspectorControlAction::AddLayoutChangeTile(_) => Some("Change layout"),
+        InspectorControlAction::SetLayoutSegmentPreset { .. }
+        | InspectorControlAction::SetLayoutSegmentTile { .. } => Some("Change layout preset"),
         InspectorControlAction::RemoveLayoutChange(_) => Some("Remove layout change"),
         InspectorControlAction::SetAnnotationType(_)
         | InspectorControlAction::SetAnnotationFontSize(_)
@@ -9120,6 +9439,89 @@ impl EditorPilotState {
                 self.dirty = true;
                 self.scene_dirty = true;
             }
+            InspectorControlAction::ImportCustomLut => {}
+            InspectorControlAction::SelectColorLutPreset(id) => {
+                if id == openscreen_core::lut::LUT_PRESET_CUSTOM && self.lut_custom_path.is_some() {
+                    self.lut_preset = openscreen_core::lut::LUT_PRESET_CUSTOM.to_owned();
+                } else if openscreen_core::lut::is_builtin_lut_id(&id) {
+                    self.lut_preset = id;
+                    self.lut_custom_path = None;
+                } else {
+                    self.lut_preset = openscreen_core::lut::LUT_PRESET_NONE.to_owned();
+                    self.lut_custom_path = None;
+                }
+                self.doc.color_lut = None;
+                set_legacy_editor_field(&mut self.doc, "lutPreset", serde_json::json!(self.lut_preset));
+                if let Some(cp) = self.lut_custom_path.as_deref() {
+                    set_legacy_editor_field(&mut self.doc, "lutCustomPath", serde_json::json!(cp));
+                } else {
+                    remove_legacy_editor_field(&mut self.doc, "lutCustomPath");
+                }
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "lutIntensity",
+                    serde_json::json!((self.lut_intensity_pct / 100.0) as f64),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetCustomLutPath(path) => {
+                let trimmed = path.trim().to_owned();
+                if trimmed.is_empty() {
+                    self.lut_preset = openscreen_core::lut::LUT_PRESET_NONE.to_owned();
+                    self.lut_custom_path = None;
+                    remove_legacy_editor_field(&mut self.doc, "lutCustomPath");
+                } else {
+                    self.lut_preset = openscreen_core::lut::LUT_PRESET_CUSTOM.to_owned();
+                    self.lut_custom_path = Some(trimmed.clone());
+                    set_legacy_editor_field(&mut self.doc, "lutCustomPath", serde_json::json!(trimmed));
+                }
+                self.doc.color_lut = None;
+                set_legacy_editor_field(&mut self.doc, "lutPreset", serde_json::json!(self.lut_preset));
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "lutIntensity",
+                    serde_json::json!((self.lut_intensity_pct / 100.0) as f64),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetLutIntensity(pct) => {
+                self.lut_intensity_pct = pct.clamp(0.0, 100.0);
+                self.doc.color_lut = None;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "lutPreset",
+                    serde_json::json!(self.lut_preset),
+                );
+                if let Some(cp) = self.lut_custom_path.as_deref() {
+                    set_legacy_editor_field(&mut self.doc, "lutCustomPath", serde_json::json!(cp));
+                } else {
+                    remove_legacy_editor_field(&mut self.doc, "lutCustomPath");
+                }
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "lutIntensity",
+                    serde_json::json!((self.lut_intensity_pct / 100.0) as f64),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ResetColorLut => {
+                self.lut_preset = openscreen_core::lut::LUT_PRESET_NONE.to_owned();
+                self.lut_custom_path = None;
+                self.lut_intensity_pct = 100.0;
+                self.doc.color_lut = None;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "lutPreset",
+                    serde_json::json!(openscreen_core::lut::LUT_PRESET_NONE),
+                );
+                remove_legacy_editor_field(&mut self.doc, "lutCustomPath");
+                set_legacy_editor_field(&mut self.doc, "lutIntensity", serde_json::json!(1.0));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
             InspectorControlAction::ToggleCamPip => {
                 self.cam_pip_enabled = !self.cam_pip_enabled;
                 self.cam_layout_preset = if self.cam_pip_enabled {
@@ -9150,6 +9552,15 @@ impl EditorPilotState {
             InspectorControlAction::SetCamPreset(preset) => {
                 self.cam_layout_preset = preset;
                 self.cam_pip_enabled = preset != CamLayoutPreset::NoWebcam;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamLayoutTile(tile) => {
+                let preset = core_to_cam_preset(tile.preset());
+                self.cam_layout_preset = preset;
+                self.cam_pip_enabled = preset != CamLayoutPreset::NoWebcam;
+                if let Some(anc) = tile.pip_anchor() {
+                    self.cam_anchor = core_to_cam_anchor(anc);
+                }
                 self.sync_camera_to_doc();
             }
             InspectorControlAction::ToggleCamReactiveZoom => {
@@ -9196,7 +9607,39 @@ impl EditorPilotState {
                     CamAnchorKind::BottomLeft | CamAnchorKind::Bottom => CamCornerKind::BottomLeft,
                     CamAnchorKind::BottomRight => CamCornerKind::BottomRight,
                 };
-                self.sync_camera_to_doc();
+                let mut updated_explicit_segment = false;
+                if openscreen_core::layout_regions::has_layout_lane(&self.doc) {
+                    let runs = openscreen_core::layout_regions::layout_runs(&self.doc);
+                    let active_seg = runs
+                        .iter()
+                        .find(|r| self.timeline_sec >= r.start && self.timeline_sec < r.end)
+                        .or_else(|| {
+                            runs.last()
+                                .filter(|r| (self.timeline_sec - r.end).abs() <= 0.05)
+                        });
+                    if let Some(run) = active_seg.filter(|r| {
+                        r.member.preset
+                            == openscreen_core::document::LayoutPreset::PictureInPicture
+                            && !r.member.follows_default
+                    }) {
+                        let next = openscreen_core::layout_regions::set_layout_segment(
+                            &self.doc,
+                            &run.ids[0],
+                            openscreen_core::document::LayoutPreset::PictureInPicture,
+                            Some(cam_anchor_to_core(anchor)),
+                        );
+                        if next != self.doc {
+                            self.doc = next;
+                            self.sync_cached_fields_from_doc();
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                        }
+                        updated_explicit_segment = true;
+                    }
+                }
+                if !updated_explicit_segment {
+                    self.sync_camera_to_doc();
+                }
             }
             InspectorControlAction::SetCamBgMode(mode) => {
                 self.cam_bg_mode = mode;
@@ -9296,6 +9739,38 @@ impl EditorPilotState {
                 self.dirty = true;
                 self.scene_dirty = true;
             }
+            InspectorControlAction::ToggleMixToMono => {
+                self.mix_to_mono = !self.mix_to_mono;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "mixToMono",
+                    serde_json::json!(self.mix_to_mono),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetLoudnessPreset(preset) => {
+                self.loudness_preset = preset;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "loudnessPreset",
+                    serde_json::json!(preset.as_str()),
+                );
+                match preset.target_lufs() {
+                    Some(lufs) => set_legacy_editor_field(
+                        &mut self.doc,
+                        "loudnessTargetLufs",
+                        serde_json::json!(lufs),
+                    ),
+                    None => set_legacy_editor_field(
+                        &mut self.doc,
+                        "loudnessTargetLufs",
+                        serde_json::Value::Null,
+                    ),
+                }
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
             InspectorControlAction::SelectTtsProvider(idx) => {
                 let cand = idx % crate::settings_store::TTS_PROVIDER_SPECS.len();
                 let next = if crate::settings_store::is_tts_provider_enabled(
@@ -9330,10 +9805,19 @@ impl EditorPilotState {
                 self.mute_recording = false;
                 self.voice_enhance_enabled = false;
                 self.echo_cancellation_enabled = false;
+                self.mix_to_mono = false;
+                self.loudness_preset = openscreen_core::document::LoudnessPreset::Podcast;
                 set_legacy_editor_field(&mut self.doc, "recordingMuted", serde_json::json!(false));
                 set_legacy_editor_field(&mut self.doc, "audioGainDb", serde_json::json!(0.0));
                 set_legacy_editor_field(&mut self.doc, "voiceEnhance", serde_json::json!(false));
                 set_legacy_editor_field(&mut self.doc, "echoCancellation", serde_json::json!(false));
+                set_legacy_editor_field(&mut self.doc, "mixToMono", serde_json::json!(false));
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "loudnessPreset",
+                    serde_json::json!(openscreen_core::document::LoudnessPreset::Podcast.as_str()),
+                );
+                set_legacy_editor_field(&mut self.doc, "loudnessTargetLufs", serde_json::json!(-16.0));
                 self.dirty = true;
                 self.scene_dirty = true;
                 self.status_banner = Some("Audio reset to 0.0 dB".into());
@@ -11466,11 +11950,45 @@ impl EditorPilotState {
                 }
                 self.layout_change_popover_open = false;
             }
+            InspectorControlAction::AddLayoutChangeTile(tile) => {
+                let next = openscreen_core::layout_regions::add_layout_change_with_anchor(
+                    &self.doc,
+                    self.timeline_sec,
+                    tile.preset(),
+                    tile.pip_anchor(),
+                );
+                if next != self.doc {
+                    self.doc = next;
+                    self.sync_cached_fields_from_doc();
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+                self.layout_change_popover_open = false;
+            }
             InspectorControlAction::SetLayoutSegmentPreset { segment_id, preset } => {
                 let next = openscreen_core::layout_regions::set_layout_preset(
                     &self.doc,
                     &segment_id,
                     cam_preset_to_core(preset),
+                );
+                if next != self.doc {
+                    self.doc = next;
+                    self.sync_cached_fields_from_doc();
+                    if !openscreen_core::layout_regions::has_layout_lane(&self.doc)
+                        && self.selected_id.as_deref() == Some(segment_id.as_str())
+                    {
+                        self.selected_id = None;
+                    }
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+            }
+            InspectorControlAction::SetLayoutSegmentTile { segment_id, tile } => {
+                let next = openscreen_core::layout_regions::set_layout_segment(
+                    &self.doc,
+                    &segment_id,
+                    tile.preset(),
+                    tile.pip_anchor(),
                 );
                 if next != self.doc {
                     self.doc = next;
@@ -12139,6 +12657,35 @@ impl EditorPilotState {
                         checked: self.media_transcript_lang.eq_ignore_ascii_case(code),
                         danger: false,
                         action: DropdownOptionAction::SelectMediaTranscriptLang(code.to_string()),
+                    });
+                }
+            }
+            DropdownKind::ColorLut => {
+                min_width = 216.0;
+                for spec in openscreen_core::lut::BUILTIN_LUT_PRESETS {
+                    items.push(DropdownOption {
+                        id: format!("dd.lut.{}", spec.id),
+                        label: self.tr(spec.i18n_key, spec.label).to_string(),
+                        badge: None,
+                        checked: self.lut_preset == spec.id && self.lut_custom_path.is_none(),
+                        danger: false,
+                        action: DropdownOptionAction::SelectColorLutPreset(spec.id.to_owned()),
+                    });
+                }
+                if let Some(cp) = self.lut_custom_path.as_deref() {
+                    let fname = std::path::Path::new(cp)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(cp);
+                    items.push(DropdownOption {
+                        id: "dd.lut.custom".into(),
+                        label: fname.to_owned(),
+                        badge: Some(".CUBE".into()),
+                        checked: self.lut_preset == openscreen_core::lut::LUT_PRESET_CUSTOM,
+                        danger: false,
+                        action: DropdownOptionAction::SelectColorLutPreset(
+                            openscreen_core::lut::LUT_PRESET_CUSTOM.to_owned(),
+                        ),
                     });
                 }
             }
@@ -15493,6 +16040,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 start_sec: run.start,
                 end_sec: run.end,
                 preset: core_to_cam_preset(run.member.preset),
+                pip_anchor: openscreen_core::layout_regions::effective_pip_anchor(
+                    &state.doc,
+                    &run.member,
+                ),
                 selected,
                 rect: seg_rect,
                 boundary_handle,
@@ -16214,17 +16765,29 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             .iter()
             .find(|r| t_now >= r.start && t_now < r.end)
             .or_else(|| runs.last().filter(|r| (t_now - r.end).abs() <= 0.05));
-        let active_preset = active_run
-            .map(|r| core_to_cam_preset(r.member.preset))
-            .unwrap_or(state.cam_layout_preset);
+        let active_core_preset = active_run
+            .map(|r| r.member.preset)
+            .unwrap_or_else(|| cam_preset_to_core(state.cam_layout_preset));
+        let active_pip_anchor = active_run
+            .and_then(|r| {
+                openscreen_core::layout_regions::effective_pip_anchor(&state.doc, &r.member)
+            })
+            .or_else(|| {
+                (active_core_preset == openscreen_core::document::LayoutPreset::PictureInPicture)
+                    .then(|| cam_anchor_to_core(state.cam_anchor))
+            });
+        let active_tile = openscreen_core::layout_regions::LayoutTile::from_preset_and_anchor(
+            active_core_preset,
+            active_pip_anchor,
+        );
         let seg_end = active_run.map(|r| r.end).unwrap_or(total_dur);
         let header = format_layout_from_until(state, t_now, seg_end);
         let has_cam = openscreen_core::layout_regions::clip_has_camera_at(&state.doc, t_now);
 
-        let lpw = 290.0_f32;
+        let lpw = 348.0_f32;
         let tile_gap = 6.0_f32;
         let pad = 12.0_f32;
-        let tile_w = (lpw - pad * 2.0 - tile_gap * 2.0) / 3.0;
+        let tile_w = (lpw - pad * 2.0 - tile_gap * 3.0) / 4.0;
         let tile_h = 56.0_f32;
         let note_h = if has_cam { 0.0 } else { 22.0 };
         let lph = pad + 24.0 + tile_h * 2.0 + tile_gap + note_h + pad;
@@ -16235,19 +16798,16 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         );
         let lpy = (anchor_r.y - lph - 8.0).max(tokens.topbar_h + 8.0);
 
-        let presets = [
-            CamLayoutPreset::PictureInPicture,
-            CamLayoutPreset::DualFrame,
-            CamLayoutPreset::VerticalStack,
-            CamLayoutPreset::CameraOnly,
-            CamLayoutPreset::NoWebcam,
-        ];
-        let mut lctrls = Vec::with_capacity(5);
-        for (idx, preset) in presets.iter().enumerate() {
-            let col = (idx % 3) as f32;
-            let row = (idx / 3) as f32;
-            let unavailable = !has_cam && *preset != CamLayoutPreset::NoWebcam;
-            let name = layout_preset_display_name(state, *preset);
+        let mut lctrls = Vec::with_capacity(8);
+        for (idx, tile) in openscreen_core::layout_regions::LAYOUT_TILES
+            .iter()
+            .enumerate()
+        {
+            let col = (idx % 4) as f32;
+            let row = (idx / 4) as f32;
+            let unavailable =
+                !has_cam && tile.preset() != openscreen_core::document::LayoutPreset::NoWebcam;
+            let name = layout_tile_short_label(state, *tile);
             lctrls.push(PanelControl {
                 id: format!("layoutPopover.preset.{idx}"),
                 rect: RectF {
@@ -16259,18 +16819,18 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 kind: PanelControlKind::LayoutPresetTile,
                 label: name,
                 value_label: String::new(),
-                active: active_preset == *preset,
+                active: active_tile == Some(*tile),
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: if unavailable {
-                    ControlVisual::CamPresetDisabled(*preset)
+                    ControlVisual::LayoutTileDisabled(*tile)
                 } else {
-                    ControlVisual::CamPreset(*preset)
+                    ControlVisual::LayoutTile(*tile)
                 },
                 action: if unavailable {
                     InspectorControlAction::None
                 } else {
-                    InspectorControlAction::AddLayoutChange(*preset)
+                    InspectorControlAction::AddLayoutChangeTile(*tile)
                 },
             });
         }
@@ -16644,6 +17204,7 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
         InspectorControlAction::SetPadding(_) => Some(InspectorControlAction::SetPadding(frac * 100.0)),
         InspectorControlAction::SetRoundness(_) => Some(InspectorControlAction::SetRoundness(frac * 48.0)),
         InspectorControlAction::SetMotionBlur(_) => Some(InspectorControlAction::SetMotionBlur(frac * 100.0)),
+        InspectorControlAction::SetLutIntensity(_) => Some(InspectorControlAction::SetLutIntensity((frac * 100.0).round())),
         InspectorControlAction::SetCamSize(_) => Some(InspectorControlAction::SetCamSize(12.0 + frac * 38.0)),
         InspectorControlAction::SetCamRoundness(_) => Some(InspectorControlAction::SetCamRoundness(frac * 100.0)),
         InspectorControlAction::SetCamBlurIntensity(_) => {
@@ -18589,7 +19150,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             role: UiaRole::Button,
             name: format!(
                 "{} · {} – {}",
-                layout_preset_display_name(state, seg.preset),
+                layout_choice_display_name(state, seg.preset, seg.pip_anchor),
                 format_timecode(seg.start_sec),
                 format_timecode(seg.end_sec),
             ),
@@ -20107,7 +20668,7 @@ pub fn resolve_editor_tooltip(
                 if seg.rect.contains(px, py) {
                     let txt = format!(
                         "{} · {} – {}",
-                        layout_preset_display_name(state, seg.preset),
+                        layout_choice_display_name(state, seg.preset, seg.pip_anchor),
                         format_timecode(seg.start_sec),
                         format_timecode(seg.end_sec),
                     );
@@ -20609,7 +21170,17 @@ pub fn resolve_editor_tooltip(
                                     TooltipSide::Top,
                                 ));
                             }
-                            ControlVisual::CamPresetDisabled(_) => {
+                            ControlVisual::LayoutTile(t) => {
+                                return Some(tip(
+                                    &format!("insp.layout.{}", ctrl.id),
+                                    layout_tile_display_name(state, t),
+                                    None,
+                                    ctrl.rect,
+                                    TooltipSide::Top,
+                                ));
+                            }
+                            ControlVisual::CamPresetDisabled(_)
+                            | ControlVisual::LayoutTileDisabled(_) => {
                                 return Some(tip(
                                     &format!("insp.layout.dis.{}", ctrl.id),
                                     state
@@ -21744,6 +22315,13 @@ mod zoom_3d_parity_tests {
                 "aud.enhance",
                 "insp.audio.echo_cancellation",
                 "insp.audio.echo_cancellation.hint",
+                "aud.mix_to_mono",
+                "aud.loudness_preset",
+                "aud.loudness_preset.off",
+                "aud.loudness_preset.broadcast",
+                "aud.loudness_preset.podcast",
+                "aud.loudness_preset.youtube",
+                "aud.loudness_preset.loud",
             ]
         );
         assert_eq!(lay.inspector_controls[1].value_label, "-6.0 dB");

@@ -136,7 +136,22 @@
 		"shadowNone": "없음",
 		"shadowLight": "약하게",
 		"shadowMedium": "보통",
-		"shadowStrong": "강하게"
+		"shadowStrong": "강하게",
+		"colorGrade": "색보정 (LUT)",
+		"lutPreset": "룩",
+		"lutNone": "없음",
+		"lutCrispStudio": "크리스프 스튜디오",
+		"lutCinematicWarm": "시네마틱 웜",
+		"lutTealOrange": "틸 & 오렌지",
+		"lutMoodyFilm": "무디 필름",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "클래식 크롬",
+		"lutCleanBw": "클린 흑백",
+		"lutCustom": "사용자 지정 LUT",
+		"lutImportCube": ".cube 가져오기…",
+		"lutIntensity": "강도",
+		"lutReset": "초기화",
+		"lutInvalidFile": "유효하지 않은 .cube LUT 파일입니다"
 	},
 	"stylePresets": {
 		"button": "프리셋",
@@ -421,7 +436,16 @@
 		"echoCancellation": "스피커 에코 제거",
 		"echoCancellationHint": "시스템 오디오를 줄이지 않고 마이크의 스피커 울림을 제거합니다",
 		"echoCancellationNoRef": "이 녹화에는 시스템 오디오 기준 트랙이 없습니다",
-		"echoCancellationProcessing": "스피커 에코 제거 중…"
+		"echoCancellationProcessing": "스피커 에코 제거 중…",
+		"mixToMono": "스테레오를 모노로 믹스",
+		"mixToMonoHint": "좌우 채널을 균등하게 합칩니다 — 한쪽 채널만 입력되는 XLR 또는 오디오 인터페이스 마이크를 보정합니다",
+		"loudnessPreset": "라우드니스 정규화",
+		"loudnessPresetHint": "음성 미리보기 및 내보내기 목표 통합 라우드니스",
+		"loudnessOff": "끄기",
+		"loudnessBroadcast": "방송 (−23 LUFS)",
+		"loudnessPodcast": "팟캐스트 (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "크게 (−12 LUFS)"
 	},
 	"language": {
 		"title": "언어"

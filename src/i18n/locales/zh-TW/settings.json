@@ -136,7 +136,22 @@
 		"shadowNone": "無",
 		"shadowLight": "輕",
 		"shadowMedium": "中",
-		"shadowStrong": "強"
+		"shadowStrong": "強",
+		"colorGrade": "調色 (LUT)",
+		"lutPreset": "風格",
+		"lutNone": "無",
+		"lutCrispStudio": "清晰工作室",
+		"lutCinematicWarm": "電影暖調",
+		"lutTealOrange": "青橘電影",
+		"lutMoodyFilm": "暗調底片",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "經典正片",
+		"lutCleanBw": "純淨黑白",
+		"lutCustom": "自訂 LUT",
+		"lutImportCube": "匯入 .cube…",
+		"lutIntensity": "強度",
+		"lutReset": "重設",
+		"lutInvalidFile": "無效的 .cube LUT 檔案"
 	},
 	"stylePresets": {
 		"button": "預設",
@@ -421,7 +436,16 @@
 		"echoCancellation": "揚聲器回音消除",
 		"echoCancellationHint": "從麥克風中消除揚聲器串音，且不壓低系統音訊",
 		"echoCancellationNoRef": "此錄製沒有系統音訊參考軌道",
-		"echoCancellationProcessing": "正在消除揚聲器回音…"
+		"echoCancellationProcessing": "正在消除揚聲器回音…",
+		"mixToMono": "立體聲混合為單聲道",
+		"mixToMonoHint": "等比合併左右聲道 — 修正僅單側有聲的 XLR 麥克風或錄音介面",
+		"loudnessPreset": "響度標準化",
+		"loudnessPresetHint": "預覽與匯出時人聲的目標綜合響度",
+		"loudnessOff": "關閉",
+		"loudnessBroadcast": "廣播 (−23 LUFS)",
+		"loudnessPodcast": "Podcast (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "高響度 (−12 LUFS)"
 	},
 	"language": {
 		"title": "語言"

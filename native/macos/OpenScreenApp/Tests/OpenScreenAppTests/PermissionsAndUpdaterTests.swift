@@ -398,4 +398,199 @@ final class PermissionsAndUpdaterTests: XCTestCase {
             XCTAssertEqual(rates.mainOut, rates.hwOut, accuracy: 0.5)
         }
     }
+
+    @MainActor
+    func testManualUpdateCheckOutcomeHandlesErrorsWithoutFalseUpToDateAlert() async {
+        let updater = NativeUpdateController()
+
+        // 1. Network offline error produces `.failed`, never `.upToDate`.
+        let networkOutcome = await updater.checkAndPrepareOutcome(
+            endpointOverride: "https://example.invalid/latest-v3.json"
+        ) { _, _ in
+            throw NSError(
+                domain: NSURLErrorDomain,
+                code: NSURLErrorNotConnectedToInternet,
+                userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline."]
+            )
+        }
+        XCTAssertEqual(networkOutcome, .failed("The Internet connection appears to be offline."))
+        XCTAssertNotEqual(networkOutcome, .upToDate)
+        XCTAssertTrue(updater.lastCheckFailed)
+        XCTAssertEqual(updater.lastCheckError, "The Internet connection appears to be offline.")
+        XCTAssertEqual(
+            NativeUpdateController.alertKind(for: networkOutcome),
+            .error("The Internet connection appears to be offline.")
+        )
+
+        // 2. HTTP error also maps strictly to `.error`, never `.upToDate`.
+        let httpOutcome = await updater.checkAndPrepareOutcome(
+            endpointOverride: "https://example.invalid/latest-v3.json"
+        ) { _, _ in
+            throw NSError(
+                domain: "OpenScreenUpdate",
+                code: 503,
+                userInfo: [NSLocalizedDescriptionKey: "HTTP 503"]
+            )
+        }
+        XCTAssertEqual(httpOutcome, .failed("HTTP 503"))
+        XCTAssertTrue(updater.lastCheckFailed)
+        XCTAssertEqual(NativeUpdateController.alertKind(for: httpOutcome), .error("HTTP 503"))
+
+        // 3. Invalid endpoint URL produces `.failed`, never `.upToDate`.
+        let badURLOutcome = await updater.checkAndPrepareOutcome(
+            endpointOverride: "ht tp://bad endpoint"
+        )
+        if case .failed = badURLOutcome {
+            // expected
+        } else {
+            XCTFail("Expected .failed for invalid URL, got \(badURLOutcome)")
+        }
+        XCTAssertTrue(updater.lastCheckFailed)
+        if case .error = NativeUpdateController.alertKind(for: badURLOutcome) {
+            // expected
+        } else {
+            XCTFail("Expected .error alert kind for invalid URL")
+        }
+
+        // 4. Successful up-to-date feed clears `lastCheckFailed` and maps to `.upToDate`.
+        let upToDateJSON = """
+        {
+          "schemaVersion": 1,
+          "version": "0.0.1",
+          "releaseUrl": "https://github.com/getopenscreen/openscreen/releases/tag/v0.0.1",
+          "targets": {}
+        }
+        """.data(using: .utf8)!
+        let upToDateOutcome = await updater.checkAndPrepareOutcome(
+            endpointOverride: "https://example.invalid/latest-v3.json"
+        ) { _, _ in upToDateJSON }
+        XCTAssertEqual(upToDateOutcome, .upToDate)
+        XCTAssertFalse(updater.lastCheckFailed)
+        XCTAssertNil(updater.lastCheckError)
+        XCTAssertEqual(NativeUpdateController.alertKind(for: upToDateOutcome), .upToDate)
+
+        // 5. Successful newer feed produces `.updateAvailable` and release-page/ready alert kind.
+        let newerJSON = """
+        {
+          "schemaVersion": 1,
+          "version": "99.9.9",
+          "releaseUrl": "https://github.com/getopenscreen/openscreen/releases/tag/v99.9.9",
+          "targets": {}
+        }
+        """.data(using: .utf8)!
+        let updateOutcome = await updater.checkAndPrepareOutcome(
+            endpointOverride: "https://example.invalid/latest-v3.json"
+        ) { _, _ in newerJSON }
+        guard case .updateAvailable(let prepared) = updateOutcome else {
+            return XCTFail("Expected .updateAvailable, got \(updateOutcome)")
+        }
+        XCTAssertEqual(prepared.version, "99.9.9")
+        XCTAssertFalse(updater.lastCheckFailed)
+        XCTAssertEqual(
+            NativeUpdateController.alertKind(for: updateOutcome, isInApplicationsFolder: false),
+            .updateReleasePage(prepared)
+        )
+
+        // 6. Concurrent `.alreadyChecking` never produces a false `.upToDate` alert.
+        XCTAssertEqual(NativeUpdateController.alertKind(for: .alreadyChecking), .none)
+    }
+
+    @MainActor
+    func testManualCheckingPanelBuildsLocalizedNonBlockingDialog() {
+        let updater = NativeUpdateController()
+        let enPanel = updater.makeManualCheckingPanel(i18n: LocalizationManager(locale: "en"))
+        XCTAssertEqual(enPanel.title, "Check for Updates")
+        XCTAssertEqual(enPanel.level, .floating)
+        XCTAssertFalse(enPanel.hidesOnDeactivate)
+
+        let frPanel = updater.makeManualCheckingPanel(i18n: LocalizationManager(locale: "fr"))
+        XCTAssertEqual(frPanel.title, "Rechercher des mises à jour")
+
+        let faPanel = updater.makeManualCheckingPanel(i18n: LocalizationManager(locale: "fa"))
+        XCTAssertEqual(faPanel.title, "بررسی به‌روزرسانی‌ها")
+    }
+
+    @MainActor
+    func testCheckOrJoinInFlightOutcomeDeliversTerminalResultInsteadOfAlreadyChecking() async {
+        let updater = NativeUpdateController()
+        let upToDateJSON = """
+        {
+          "schemaVersion": 1,
+          "version": "0.0.1",
+          "releaseUrl": "https://github.com/getopenscreen/openscreen/releases/tag/v0.0.1",
+          "targets": {}
+        }
+        """.data(using: .utf8)!
+
+        var fetchStarted = false
+        var fetchStartedWaiter: CheckedContinuation<Void, Never>?
+        var releaseFetch: CheckedContinuation<Void, Never>?
+        var fetchCount = 0
+
+        let bgTask = Task { @MainActor in
+            await updater.checkAndPrepareOutcome(
+                endpointOverride: "https://example.invalid/latest-v3.json"
+            ) { _, _ in
+                fetchCount += 1
+                fetchStarted = true
+                fetchStartedWaiter?.resume()
+                fetchStartedWaiter = nil
+                await withCheckedContinuation { continuation in
+                    releaseFetch = continuation
+                }
+                return upToDateJSON
+            }
+        }
+
+        if !fetchStarted {
+            await withCheckedContinuation { continuation in
+                fetchStartedWaiter = continuation
+            }
+        }
+        XCTAssertTrue(updater.isChecking)
+
+        let joinTask = Task { @MainActor in
+            await updater.checkOrJoinInFlightOutcome(
+                endpointOverride: "https://example.invalid/latest-v3.json"
+            ) { _, _ in
+                XCTFail("Expected join path without triggering a second network fetch")
+                return upToDateJSON
+            }
+        }
+        var joinYields = 0
+        while updater.inFlightCheckWaiterCount == 0 && joinYields < 200 {
+            joinYields += 1
+            await Task.yield()
+        }
+        XCTAssertEqual(
+            updater.inFlightCheckWaiterCount,
+            1,
+            "Timed out waiting for checkOrJoinInFlightOutcome to join the in-flight check"
+        )
+
+        releaseFetch?.resume()
+        releaseFetch = nil
+
+        let joinedOutcome = await joinTask.value
+        let bgOutcome = await bgTask.value
+        XCTAssertEqual(fetchCount, 1)
+        XCTAssertEqual(bgOutcome, .upToDate)
+        XCTAssertEqual(joinedOutcome, .upToDate)
+    }
+
+    @MainActor
+    func testMenuBarAboutActionInvokesStandaloneHandlerWithoutOpeningEditor() throws {
+        let menuBar = MenuBarStatusController()
+        var aboutCalls = 0
+        menuBar.onAbout = {
+            aboutCalls += 1
+        }
+        let editorWasVisible = EditorMainWindowController.shared.isVisible
+        let menu = menuBar.buildContextMenu(isRecording: false, i18n: LocalizationManager(locale: "en"))
+        let aboutIndex = try XCTUnwrap(menu.items.firstIndex { $0.title == "About OpenScreen" })
+        menu.performActionForItem(at: aboutIndex)
+
+        XCTAssertEqual(aboutCalls, 1)
+        XCTAssertEqual(EditorMainWindowController.shared.isVisible, editorWasVisible)
+    }
 }

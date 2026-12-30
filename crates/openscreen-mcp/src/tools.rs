@@ -1647,12 +1647,20 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let layout_regions: Vec<Value> = openscreen_core::layout_regions::layout_runs(&doc)
                 .into_iter()
                 .map(|r| {
-                    json!({
-                        "id": r.ids.first().cloned().unwrap_or_else(|| r.member.id.clone()),
-                        "startSec": r.start,
-                        "endSec": r.end,
-                        "preset": r.member.preset,
-                    })
+                    let mut obj = serde_json::Map::new();
+                    obj.insert(
+                        "id".into(),
+                        json!(r.ids.first().cloned().unwrap_or_else(|| r.member.id.clone())),
+                    );
+                    obj.insert("startSec".into(), json!(r.start));
+                    obj.insert("endSec".into(), json!(r.end));
+                    obj.insert("preset".into(), json!(r.member.preset));
+                    if let Some(anc) =
+                        openscreen_core::layout_regions::effective_pip_anchor(&doc, &r.member)
+                    {
+                        obj.insert("pipAnchor".into(), json!(anc));
+                    }
+                    Value::Object(obj)
                 })
                 .collect();
             let (effects, effect_definitions) =
@@ -2302,10 +2310,45 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let gain_db = args.get("outputGainDb").and_then(Value::as_f64);
             let voice_enhance = args.get("voiceEnhance").cloned();
             let echo_cancellation = args.get("echoCancellation").and_then(Value::as_bool);
+            let mix_to_mono = args.get("mixToMono").and_then(Value::as_bool);
+            let loudness_preset = match args
+                .get("loudnessPreset")
+                .or_else(|| args.get("recordingNormalization"))
+            {
+                Some(v) => {
+                    let s = v
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("`loudnessPreset` must be a string"))?;
+                    Some(
+                        openscreen_core::document::LoudnessPreset::parse_str(s).ok_or_else(
+                            || anyhow::anyhow!("invalid `loudnessPreset` `{s}`"),
+                        )?,
+                    )
+                }
+                None => match args.get("loudnessTargetLufs") {
+                    Some(Value::Null) => Some(openscreen_core::document::LoudnessPreset::Off),
+                    Some(v) => {
+                        let n = v.as_f64().ok_or_else(|| {
+                            anyhow::anyhow!("`loudnessTargetLufs` must be a number or null")
+                        })?;
+                        Some(
+                            openscreen_core::document::LoudnessPreset::from_target_lufs(Some(n))
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!(
+                                        "`loudnessTargetLufs` must be one of -23, -16, -14, -12, or null"
+                                    )
+                                })?,
+                        )
+                    }
+                    None => None,
+                },
+            };
             if mute_rec.is_none()
                 && gain_db.is_none()
                 && voice_enhance.is_none()
                 && echo_cancellation.is_none()
+                && mix_to_mono.is_none()
+                && loudness_preset.is_none()
             {
                 bail!("at least one audio setting field must be specified");
             }
@@ -2330,6 +2373,20 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 }
                 if let Some(aec) = echo_cancellation {
                     obj.insert("echoCancellation".into(), Value::Bool(aec));
+                }
+                if let Some(mono) = mix_to_mono {
+                    obj.insert("mixToMono".into(), Value::Bool(mono));
+                }
+                if let Some(lp) = loudness_preset {
+                    obj.insert("loudnessPreset".into(), json!(lp.as_str()));
+                    match lp.target_lufs() {
+                        Some(lufs) => {
+                            obj.insert("loudnessTargetLufs".into(), json!(lufs));
+                        }
+                        None => {
+                            obj.insert("loudnessTargetLufs".into(), Value::Null);
+                        }
+                    }
                 }
                 Ok(json!({
                     "projectId": doc.project.id,

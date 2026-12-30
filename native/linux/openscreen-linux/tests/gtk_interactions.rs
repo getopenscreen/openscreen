@@ -419,6 +419,8 @@ fn gtk4_interactive_behaviors_under_xvfb() {
     check_camera_layout_webcam_crop_preview_state(&app);
     check_restart_keeps_the_take_until_the_next_one_records(&app);
     check_rc15_precut_defect_regressions(&app);
+    check_wordmark_inline_language_selector_and_theme_locale_persist(&app);
+    check_standalone_about_and_update_windows_in_hud_mode(&app);
 }
 
 fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
@@ -2520,4 +2522,327 @@ fn check_rc15_precut_defect_regressions(app: &adw::Application) {
 
     win.window.close();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn check_wordmark_inline_language_selector_and_theme_locale_persist(app: &adw::Application) {
+    use openscreen_app::settings_store::load_persisted_settings;
+    use openscreen_linux::i18n::apply_gtk_locale_direction;
+    use openscreen_linux::theme::{apply_adwaita_theme, ThemeMode};
+
+    let root = std::env::temp_dir().join(format!(
+        "openscreen_linux_ui_shell_persist_{}",
+        next_unique_id("ui")
+    ));
+    let _ = std::fs::create_dir_all(&root);
+    let doc = make_two_clip_transcribed_doc();
+
+    // 1. First launch: inline Wayland-safe language menu expands inside wordmark_popover
+    // (no nested DropDown), selects Persian ("fa"), and toggles Light theme.
+    let win1 = OpenScreenAppWindow::build(app, Some(doc.clone()), root.clone());
+    assert!(!win1.header.lang_list_revealer.reveals_child());
+    assert_eq!(win1.header.lang_buttons.len(), 18);
+
+    win1.header.lang_toggle_btn.emit_clicked();
+    pump_glib_ms(40);
+    assert!(
+        win1.header.lang_list_revealer.reveals_child(),
+        "clicking language row must reveal inline 18-locale list without nested DropDown"
+    );
+
+    let fa_btn = win1
+        .header
+        .lang_buttons
+        .iter()
+        .find(|(code, _, _)| *code == "fa")
+        .map(|(_, _, btn)| btn.clone())
+        .expect("Persian locale button present");
+    fa_btn.emit_clicked();
+    pump_glib_ms(60);
+    assert!(!win1.header.lang_list_revealer.reveals_child());
+    assert_eq!(win1.catalog.borrow().locale, "fa");
+    assert_eq!(gtk4::Widget::default_direction(), gtk4::TextDirection::Rtl);
+
+    win1.header.theme_btn.emit_clicked();
+    pump_glib_ms(60);
+    assert_eq!(win1.tokens.borrow().mode, ThemeMode::Light);
+
+    let saved = load_persisted_settings(&root.join("config"));
+    assert_eq!(saved.recording_prefs.ui_locale.as_deref(), Some("fa"));
+    assert_eq!(saved.recording_prefs.ui_theme.as_deref(), Some("light"));
+    win1.window.close();
+    pump_glib_ms(60);
+
+    // 2. Simulated relaunch on the same profile: both Persian (RTL + localized cold-boot
+    // timeline Output badge) and Light theme must be restored automatically.
+    let win2 = OpenScreenAppWindow::build(app, Some(doc), root.clone());
+    assert_eq!(win2.catalog.borrow().locale, "fa");
+    assert_eq!(win2.tokens.borrow().mode, ThemeMode::Light);
+    assert_eq!(gtk4::Widget::default_direction(), gtk4::TextDirection::Rtl);
+    assert_eq!(
+        win2.timeline.clock_output_badge.text().as_str(),
+        "خروجی",
+        "cold-boot Output clock badge must be localized to Persian"
+    );
+
+    // Restore LTR English + Dark defaults so other tests in the process stay unaffected.
+    let en = LocaleCatalog::load_default("en");
+    apply_gtk_locale_direction(&en);
+    let _ = apply_adwaita_theme(ThemeMode::Dark);
+    win2.apply_locale(&en);
+    win2.window.close();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn check_standalone_about_and_update_windows_in_hud_mode(app: &adw::Application) {
+    use std::cell::Cell;
+
+    use openscreen_app::updater::InstallChannel;
+    use openscreen_linux::desktop::HudWindowCommand;
+    use openscreen_linux::widgets::header_bar::{
+        build_standalone_about_window, build_standalone_update_check_window,
+        present_standalone_about_window, present_standalone_diagnostics_saved_window,
+        STANDALONE_ABOUT_WINDOW_NAME, STANDALONE_DIAGNOSTICS_WINDOW_NAME,
+        STANDALONE_UPDATE_CHECK_WINDOW_NAME,
+    };
+
+    let en = LocaleCatalog::load_default("en");
+    let fr = LocaleCatalog::load_default("fr");
+    let hud = HudWindowWidget::new(app, &en, Rc::new(|| {}), Rc::new(|_| {}));
+    // Keep HUD hidden (simulating hidden/minimized HUD mode with no Editor open).
+    hud.window.set_visible(false);
+    assert!(!hud.window.is_visible());
+
+    // 1. Standalone About window builder properties & content parity.
+    let diag_clicks = Rc::new(Cell::new(0usize));
+    let diag_spy = Rc::clone(&diag_clicks);
+    let about_win = build_standalone_about_window(
+        app,
+        &en,
+        Some(Rc::new(move || diag_spy.set(diag_spy.get() + 1))),
+    );
+    assert_eq!(about_win.widget_name(), STANDALONE_ABOUT_WINDOW_NAME);
+    assert!(about_win.application().is_some());
+    assert_eq!(about_win.default_width(), 400);
+    assert!(!about_win.is_resizable());
+    assert!(about_win.has_css_class("openscreen-root"));
+    assert!(
+        about_win.transient_for().is_none(),
+        "standalone About window must NOT be attached to the 54px HUD bar"
+    );
+    assert_eq!(
+        about_win.title().as_deref(),
+        Some(en.t_or("common.actions.about", "About OpenScreen").as_str())
+    );
+
+    let mut about_widgets = Vec::new();
+    collect_widgets(&about_win, &mut about_widgets);
+    let about_labels: Vec<String> = about_widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk4::Label>().map(|l| l.text().to_string()))
+        .collect();
+    let expected_ver = format!("v{}", env!("CARGO_PKG_VERSION"));
+    assert!(about_labels.iter().any(|l| l == "OpenScreen"));
+    assert!(about_labels.iter().any(|l| l == &expected_ver));
+    assert!(about_labels.iter().any(|l| l == "MIT License"));
+
+    about_win.present();
+    pump_glib_ms(40);
+    assert!(about_win.is_visible());
+    assert!(
+        !hud.window.is_visible(),
+        "presenting standalone About window must never forcibly unhide a hidden HUD"
+    );
+
+    // Save Diagnostics button fires callback and closes the standalone About window.
+    let diag_label = en.t_or("common.actions.saveDiagnostics", "Save Diagnostics");
+    let diag_btn = about_widgets
+        .iter()
+        .find_map(|w| {
+            let b = w.downcast_ref::<gtk4::Button>()?;
+            (b.label().as_deref() == Some(diag_label.as_str())).then(|| b.clone())
+        })
+        .expect("standalone About window must contain Save Diagnostics button");
+    diag_btn.emit_clicked();
+    pump_glib_ms(40);
+    assert_eq!(diag_clicks.get(), 1);
+    assert!(!about_win.is_visible());
+    assert!(!hud.window.is_visible());
+
+    // `present_standalone_about_window` presents a single window, deduplicates a second call,
+    // and closes cleanly on the Close button.
+    let presented_about = present_standalone_about_window(app, &en, None);
+    pump_glib_ms(40);
+    assert!(presented_about.is_visible());
+    let presented_again = present_standalone_about_window(app, &en, None);
+    assert_eq!(presented_about, presented_again);
+    let mut presented_widgets = Vec::new();
+    collect_widgets(&presented_about, &mut presented_widgets);
+    let close_label = en.t_or("common.actions.close", "Close");
+    let close_btn = presented_widgets
+        .iter()
+        .find_map(|w| {
+            let b = w.downcast_ref::<gtk4::Button>()?;
+            (b.label().as_deref() == Some(close_label.as_str())).then(|| b.clone())
+        })
+        .expect("standalone About window must contain Close button");
+    close_btn.emit_clicked();
+    pump_glib_ms(40);
+    assert!(!presented_about.is_visible());
+    assert!(!hud.window.is_visible());
+
+    // 2. Standalone Check-for-Updates window builder properties, localization & Close button.
+    let upd_en = build_standalone_update_check_window(app, &en, InstallChannel::AppImage);
+    assert_eq!(upd_en.widget_name(), STANDALONE_UPDATE_CHECK_WINDOW_NAME);
+    assert!(upd_en.application().is_some());
+    assert_eq!(upd_en.default_width(), 400);
+    assert!(!upd_en.is_resizable());
+    assert!(upd_en.has_css_class("openscreen-root"));
+    assert!(upd_en.transient_for().is_none());
+    assert_eq!(
+        upd_en.title().as_deref(),
+        Some(
+            en.t_or("common.actions.checkForUpdates", "Check for Updates")
+                .as_str()
+        )
+    );
+    let mut upd_widgets = Vec::new();
+    collect_widgets(&upd_en, &mut upd_widgets);
+    let upd_labels: Vec<String> = upd_widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk4::Label>().map(|l| l.text().to_string()))
+        .collect();
+    assert!(upd_labels.iter().any(|l| l == "Checking for updates…"));
+    upd_en.present();
+    pump_glib_ms(40);
+    assert!(upd_en.is_visible());
+    assert!(
+        !hud.window.is_visible(),
+        "presenting standalone Check-for-Updates window must never unhide a hidden HUD"
+    );
+    let upd_close_btn = upd_widgets
+        .iter()
+        .find_map(|w| {
+            let b = w.downcast_ref::<gtk4::Button>()?;
+            (b.label().as_deref() == Some(close_label.as_str())).then(|| b.clone())
+        })
+        .expect("standalone Check-for-Updates window must contain Close button");
+    upd_close_btn.emit_clicked();
+    pump_glib_ms(40);
+    assert!(!upd_en.is_visible());
+
+    let upd_fr = build_standalone_update_check_window(app, &fr, InstallChannel::AppImage);
+    let mut upd_fr_widgets = Vec::new();
+    collect_widgets(&upd_fr, &mut upd_fr_widgets);
+    let upd_fr_labels: Vec<String> = upd_fr_widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk4::Label>().map(|l| l.text().to_string()))
+        .collect();
+    assert!(upd_fr_labels
+        .iter()
+        .any(|l| l == "Recherche de mises à jour…"));
+    upd_fr.present();
+    pump_glib_ms(80);
+    #[cfg(target_os = "linux")]
+    if x11_send_keys_to_window(&upd_fr, &[(&[], "Escape")]) {
+        pump_glib_ms(80);
+        assert!(
+            !upd_fr.is_visible(),
+            "pressing Escape must close standalone Check-for-Updates window"
+        );
+    } else {
+        upd_fr.close();
+    }
+    #[cfg(not(target_os = "linux"))]
+    upd_fr.close();
+
+    // Verify Escape closes standalone About window as well.
+    let esc_about = build_standalone_about_window(app, &en, None);
+    esc_about.present();
+    pump_glib_ms(80);
+    #[cfg(target_os = "linux")]
+    if x11_send_keys_to_window(&esc_about, &[(&[], "Escape")]) {
+        pump_glib_ms(80);
+        assert!(
+            !esc_about.is_visible(),
+            "pressing Escape must close standalone About window"
+        );
+    } else {
+        esc_about.close();
+    }
+    #[cfg(not(target_os = "linux"))]
+    esc_about.close();
+    assert!(!hud.window.is_visible());
+
+    // 3. Standalone diagnostics-saved confirmation surfaces the ZIP path while keeping HUD hidden.
+    let diag_zip = std::path::Path::new("/tmp/openscreen-diagnostics-test.zip");
+    let diag_win = present_standalone_diagnostics_saved_window(app, &en, diag_zip);
+    pump_glib_ms(40);
+    assert_eq!(diag_win.widget_name(), STANDALONE_DIAGNOSTICS_WINDOW_NAME);
+    assert!(diag_win.is_visible());
+    assert!(
+        !hud.window.is_visible(),
+        "standalone diagnostics confirmation must keep a hidden HUD hidden"
+    );
+    let mut diag_widgets = Vec::new();
+    collect_widgets(&diag_win, &mut diag_widgets);
+    assert!(diag_widgets.iter().any(|w| {
+        w.downcast_ref::<gtk4::Label>()
+            .is_some_and(|l| l.text().contains("openscreen-diagnostics-test.zip"))
+    }));
+    diag_win.close();
+    pump_glib_ms(40);
+
+    // 4. `restore_wayland_safe` restores both hidden and minimized HUDs cleanly (`unminimize()` + present).
+    hud.window.set_visible(false);
+    hud.policy.borrow_mut().hud_visible = false;
+    pump_glib_ms(40);
+    assert!(!hud.window.is_visible());
+    hud.restore_wayland_safe();
+    pump_glib_ms(40);
+    assert!(hud.policy.borrow().hud_visible);
+    assert!(hud.window.is_visible());
+
+    // When a window manager is active and reports `gdk::ToplevelState::MINIMIZED`, verify
+    // `minimize()` actually enters the minimized state and `restore_wayland_safe()` clears it.
+    let is_hud_minimized = || {
+        hud.window
+            .surface()
+            .and_downcast::<gtk4::gdk::Toplevel>()
+            .is_some_and(|t| t.state().contains(gtk4::gdk::ToplevelState::MINIMIZED))
+    };
+    assert_eq!(
+        hud.policy.borrow_mut().hide_bar_for_user(true),
+        HudWindowCommand::Minimize
+    );
+    hud.window.minimize();
+    let mut observed_minimized = false;
+    for _ in 0..8 {
+        pump_glib_ms(25);
+        if is_hud_minimized() {
+            observed_minimized = true;
+            break;
+        }
+    }
+    assert!(!hud.policy.borrow().hud_visible);
+    hud.restore_wayland_safe();
+    if observed_minimized {
+        let mut cleared_minimized = false;
+        for _ in 0..12 {
+            pump_glib_ms(25);
+            if !is_hud_minimized() {
+                cleared_minimized = true;
+                break;
+            }
+        }
+        assert!(
+            cleared_minimized,
+            "restore_wayland_safe must clear gdk::ToplevelState::MINIMIZED after minimize()"
+        );
+    } else {
+        pump_glib_ms(40);
+    }
+    assert!(hud.policy.borrow().hud_visible);
+    assert!(hud.window.is_visible());
+
+    hud.close_without_prompt();
 }

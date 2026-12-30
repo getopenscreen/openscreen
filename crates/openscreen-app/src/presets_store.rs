@@ -40,6 +40,14 @@ pub struct StylePresetAppearance {
     pub click_bounce: bool,
     #[serde(default)]
     pub click_impact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness_preset: Option<openscreen_core::document::LoudnessPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lut_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lut_custom_path: Option<String>,
+    #[serde(default = "openscreen_core::lut::default_lut_intensity")]
+    pub lut_intensity: f32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -124,6 +132,10 @@ pub fn builtin_style_presets() -> Vec<StylePresetEntry> {
             cursor_3d: false,
             click_bounce: true,
             click_impact: false,
+            loudness_preset: None,
+            lut_preset: None,
+            lut_custom_path: None,
+            lut_intensity: openscreen_core::lut::DEFAULT_LUT_INTENSITY,
         },
     }]
 }

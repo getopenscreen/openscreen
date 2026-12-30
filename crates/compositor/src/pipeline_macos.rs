@@ -539,12 +539,22 @@ impl Decoder {
         }
         std::mem::swap(&mut self.frame, &mut self.peek_frame);
         self.has_peek = false;
+        let pts = (*self.frame).best_effort_timestamp;
+        self.cur_pts = if pts == i64::MIN { None } else { Some(pts) };
         Ok(())
     }
 
     /// Presents the frame last promoted by `adopt_peek_without_present`.
+    /// Clears `cur_pts` if presentation fails so the same-frame fast path in `seek_to`
+    /// can never return a stale software surface on retry.
     pub(crate) unsafe fn present_committed(&mut self) -> Result<*mut crate::ffi::AVFrame> {
-        self.present_current()
+        match self.present_current() {
+            Ok(frame) => Ok(frame),
+            Err(err) => {
+                self.cur_pts = None;
+                Err(err)
+            }
+        }
     }
 
     /// Promeut la frame de lookahead (décodée par un `peek_next_time_sec` précédent) au
@@ -1449,6 +1459,12 @@ fn run_multi_inner(
                         s.audio.voice_enhance
                             && s.clips.iter().any(|c| c.sounds.iter().any(|cs| cs.is_voice))
                     });
+                    let mix_to_mono = scene.as_ref().is_some_and(|s| s.audio.mix_to_mono);
+                    let normalization = scene
+                        .as_ref()
+                        .map_or(crate::scene::SceneAudioNormalization::Default, |s| {
+                            s.audio.resolved_normalization()
+                        });
                     let source_start_sec = clip.source_start_sec;
                     let segments = speed_segments.to_vec();
                     let audio_control = control.clone();
@@ -1462,6 +1478,8 @@ fn run_multi_inner(
                             &segments,
                             out_fps as f64,
                             voice_enhance_per_clip,
+                            mix_to_mono,
+                            normalization,
                             &audio_control,
                         )
                     });
@@ -1530,7 +1548,7 @@ fn run_multi_inner(
         {
             let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioFinish);
             audio_encoder.encode(
-                &assemble_export_audio(clip_pcm, &plan, scene.as_ref()),
+                &assemble_export_audio(clip_pcm, &plan, scene.as_ref(), control)?,
                 octx,
             )?;
         }

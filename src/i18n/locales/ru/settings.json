@@ -136,7 +136,22 @@
 		"shadowNone": "Нет",
 		"shadowLight": "Лёгкая",
 		"shadowMedium": "Средняя",
-		"shadowStrong": "Сильная"
+		"shadowStrong": "Сильная",
+		"colorGrade": "Цветокоррекция (LUT)",
+		"lutPreset": "Стиль",
+		"lutNone": "Нет",
+		"lutCrispStudio": "Чёткая студия",
+		"lutCinematicWarm": "Тёплое кино",
+		"lutTealOrange": "Бирюза и оранжевый",
+		"lutMoodyFilm": "Атмосферная плёнка",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "Чистый Ч/Б",
+		"lutCustom": "Свой LUT",
+		"lutImportCube": "Импорт .cube…",
+		"lutIntensity": "Интенсивность",
+		"lutReset": "Сбросить",
+		"lutInvalidFile": "Недопустимый файл LUT .cube"
 	},
 	"stylePresets": {
 		"button": "Пресеты",
@@ -421,7 +436,16 @@
 		"echoCancellation": "Подавление эха динамиков",
 		"echoCancellationHint": "Убирает звук динамиков из микрофона без приглушения системного аудио",
 		"echoCancellationNoRef": "В этой записи нет опорной дорожки системного звука",
-		"echoCancellationProcessing": "Подавление эха динамиков…"
+		"echoCancellationProcessing": "Подавление эха динамиков…",
+		"mixToMono": "Свести стерео в моно",
+		"mixToMonoHint": "Равномерно объединяет левый и правый каналы — исправляет одноканальные XLR-микрофоны и аудиоинтерфейсы",
+		"loudnessPreset": "Нормализация громкости",
+		"loudnessPresetHint": "Целевая интегрированная громкость голоса для предпросмотра и экспорта",
+		"loudnessOff": "Выкл.",
+		"loudnessBroadcast": "Вещание (−23 LUFS)",
+		"loudnessPodcast": "Подкаст (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "Громко (−12 LUFS)"
 	},
 	"language": {
 		"title": "Язык"

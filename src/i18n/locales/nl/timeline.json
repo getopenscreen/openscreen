@@ -168,7 +168,11 @@
 		"dual-frame": "Naast elkaar",
 		"vertical-stack": "Boven / onder",
 		"camera-only": "Alleen camera",
-		"no-webcam": "Alleen scherm"
+		"no-webcam": "Alleen scherm",
+		"pip-bottom-right": "Beeld-in-beeld · Rechtsonder",
+		"pip-bottom-left": "Beeld-in-beeld · Linksonder",
+		"pip-top-left": "Beeld-in-beeld · Linksboven",
+		"pip-top-right": "Beeld-in-beeld · Rechtsboven"
 	},
 	"markerTitle": "Marker op {{time}}"
 }

@@ -361,24 +361,27 @@ impl V4TimelineModel {
         }
 
         // Lane 5 (y = 235, h = 22): Layout regions (if any)
-        if let Some(layout_regions) = &doc.layout_regions {
-            for pill in timeline_pills::region_pills(layout_regions) {
+        if doc.layout_regions.as_ref().is_some_and(|v| !v.is_empty()) {
+            for pill in openscreen_core::layout_regions::layout_runs(doc) {
                 let lr = &pill.member;
                 let s = pill.start;
                 let e = pill.end;
                 let (x, w) = make_span_x(s, e);
-                let label = match lr.preset.as_str() {
-                    "picture-in-picture" => "Picture in picture",
-                    "dual-frame" => "Dual frame",
-                    "vertical-stack" => "Vertical stack",
-                    "camera-only" => "Camera only",
-                    "no-webcam" => "No webcam",
-                    other => other,
-                }
+                let eff_anchor = openscreen_core::layout_regions::effective_pip_anchor(doc, lr);
+                let label = openscreen_core::layout_regions::LayoutTile::from_preset_and_anchor(
+                    lr.preset,
+                    eff_anchor,
+                )
+                .map(|t| t.as_str())
+                .unwrap_or_else(|| lr.preset.as_str())
                 .to_string();
                 pills.push(TimelinePill {
                     inserted: false,
-                    id: lr.id.clone(),
+                    id: pill
+                        .ids
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| lr.id.clone()),
                     lane: TimelineTrackLane::Layout,
                     label,
                     start_sec: s,
@@ -646,6 +649,25 @@ pub fn apply_style_preset_to_doc(doc: &mut AxcutDocument, style: &StylePresetApp
             "motionBlurAmount".into(),
             serde_json::json!(motion_blur_norm),
         );
+        if let Some(cp) = style.lut_custom_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert(
+                "lutPreset".into(),
+                serde_json::json!(openscreen_core::lut::LUT_PRESET_CUSTOM),
+            );
+            obj.insert("lutCustomPath".into(), serde_json::json!(cp));
+        } else {
+            let preset = style
+                .lut_preset
+                .as_deref()
+                .filter(|id| openscreen_core::lut::is_builtin_lut_id(id))
+                .unwrap_or(openscreen_core::lut::LUT_PRESET_NONE);
+            obj.insert("lutPreset".into(), serde_json::json!(preset));
+            obj.remove("lutCustomPath");
+        }
+        obj.insert(
+            "lutIntensity".into(),
+            serde_json::json!(f64::from(style.lut_intensity.clamp(0.0, 1.0))),
+        );
 
         let cam_preset_val = style.cam_preset.as_str();
         obj.insert(
@@ -698,6 +720,17 @@ pub fn apply_style_preset_to_doc(doc: &mut AxcutDocument, style: &StylePresetApp
             "cursorClickImpact".into(),
             serde_json::json!(style.click_impact),
         );
+        if let Some(lp) = style.loudness_preset {
+            obj.insert("loudnessPreset".into(), serde_json::json!(lp.as_str()));
+            match lp.target_lufs() {
+                Some(lufs) => {
+                    obj.insert("loudnessTargetLufs".into(), serde_json::json!(lufs));
+                }
+                None => {
+                    obj.insert("loudnessTargetLufs".into(), serde_json::Value::Null);
+                }
+            }
+        }
     }
 }
 
@@ -730,6 +763,10 @@ pub fn extract_style_preset_from_doc(doc: &AxcutDocument) -> StylePresetAppearan
             cursor_3d: false,
             click_bounce: true,
             click_impact: false,
+            loudness_preset: None,
+            lut_preset: None,
+            lut_custom_path: None,
+            lut_intensity: openscreen_core::lut::DEFAULT_LUT_INTENSITY,
         });
     if let Some(obj) = doc.legacy_editor.as_ref().and_then(|v| v.as_object()) {
         if let Some(p) = obj.get("padding").and_then(|v| v.as_f64()) {
@@ -838,6 +875,19 @@ pub fn extract_style_preset_from_doc(doc: &AxcutDocument) -> StylePresetAppearan
             style.click_impact = ci;
         }
     }
+    if let Some(lut) = openscreen_core::lut::read_color_lut_settings(
+        doc.legacy_editor.as_ref().and_then(|v| v.as_object()),
+        doc.color_lut.as_ref(),
+    ) {
+        style.lut_preset = Some(lut.canonical_preset_id());
+        style.lut_custom_path = lut.resolved_custom_path().map(ToOwned::to_owned);
+        style.lut_intensity = lut.effective_intensity();
+    } else {
+        style.lut_preset = None;
+        style.lut_custom_path = None;
+        style.lut_intensity = openscreen_core::lut::DEFAULT_LUT_INTENSITY;
+    }
+    style.loudness_preset = Some(doc.loudness_preset());
     style
 }
 
@@ -1938,6 +1988,10 @@ mod tests {
             cursor_3d: true,
             click_bounce: true,
             click_impact: true,
+            loudness_preset: None,
+            lut_preset: Some("teal-orange".to_string()),
+            lut_custom_path: None,
+            lut_intensity: 0.85,
         };
         apply_style_preset_to_doc(&mut doc, &style);
         let le = doc.legacy_editor.as_ref().unwrap().as_object().unwrap();

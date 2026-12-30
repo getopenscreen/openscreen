@@ -22,13 +22,14 @@
 //! sur le même chemin, en lecture seule lui aussi.
 
 use crate::audio::{
-    apply_gain_db, apply_line, apply_voice_enhance_planar, conform_owned_clip_pcm,
-    decode_clip_audio_cancellable, loudness_gain_db_cancellable, PlanarPcm, AUDIO_OUTPUT_CHANNELS,
-    AUDIO_OUTPUT_SAMPLE_RATE,
+    apply_gain_db, apply_line, apply_mix_to_mono_planar, apply_voice_enhance_planar,
+    conform_owned_clip_pcm, decode_clip_audio_cancellable,
+    loudness_gain_db_for_target_with_mono_cancellable,
+    PlanarPcm, AUDIO_OUTPUT_CHANNELS, AUDIO_OUTPUT_SAMPLE_RATE,
 };
 use crate::export_control::{ExportCancelled, ExportControl};
 use crate::regions::SpeedSegment;
-use crate::scene::SceneClipSound;
+use crate::scene::{SceneAudioNormalization, SceneAudioTrackKind, SceneClipSound};
 use std::collections::VecDeque;
 use std::thread::JoinHandle;
 
@@ -58,6 +59,8 @@ pub fn decode_and_stretch_clip_audio(
     speed_segments: &[SpeedSegment],
     out_fps: f64,
     voice_enhance_per_clip: bool,
+    mix_to_mono: bool,
+    normalization: SceneAudioNormalization,
     control: &ExportControl,
 ) -> Option<PlanarPcm> {
     if control.check().is_err() {
@@ -69,6 +72,7 @@ pub fn decode_and_stretch_clip_audio(
         source_start_sec,
         source_end_sec,
         voice_enhance_per_clip,
+        mix_to_mono,
         control,
     ) {
         Ok(Some(pcm)) => {
@@ -79,7 +83,15 @@ pub fn decode_and_stretch_clip_audio(
             if control.check().is_err() {
                 return None;
             }
-            match loudness_gain_db_cancellable(screen_path, control) {
+            let Some(target) = normalization.target(SceneAudioTrackKind::Voiceover) else {
+                return Some(pcm);
+            };
+            match loudness_gain_db_for_target_with_mono_cancellable(
+                screen_path,
+                target,
+                mix_to_mono,
+                control,
+            ) {
                 Ok(gain_db) => {
                     apply_gain_db(&mut pcm, gain_db);
                     Some(pcm)
@@ -113,6 +125,7 @@ fn decode_clip_sounds(
     source_start_sec: f64,
     source_end_sec: f64,
     voice_enhance_per_clip: bool,
+    mix_to_mono: bool,
     control: &ExportControl,
 ) -> anyhow::Result<Option<PlanarPcm>> {
     if sounds.is_empty() {
@@ -120,6 +133,9 @@ fn decode_clip_sounds(
             decode_clip_audio_cancellable(screen_path, source_start_sec, source_end_sec, control)?;
         if voice_enhance_per_clip {
             if let Some(ref mut pcm) = decoded {
+                if mix_to_mono {
+                    apply_mix_to_mono_planar(pcm);
+                }
                 apply_voice_enhance_planar(pcm);
             }
         }
@@ -138,6 +154,9 @@ fn decode_clip_sounds(
             continue;
         };
         if voice_enhance_per_clip && (!has_separated_voice || sound.is_voice) {
+            if mix_to_mono {
+                apply_mix_to_mono_planar(&mut pcm);
+            }
             apply_voice_enhance_planar(&mut pcm);
         }
         apply_line(&mut pcm, &sound.line, source_start_sec);
@@ -360,6 +379,8 @@ mod tests {
             &[],
             60.0,
             false,
+            false,
+            SceneAudioNormalization::Default,
             &control,
         );
         assert!(pcm.is_none());
@@ -397,7 +418,7 @@ mod tests {
             is_voice,
         };
         let decode = |sounds: &[SceneClipSound]| {
-            decode_clip_sounds(&voice, sounds, 0.0, 1.0, false, &ExportControl::default())
+            decode_clip_sounds(&voice, sounds, 0.0, 1.0, false, false, &ExportControl::default())
                 .unwrap()
                 .unwrap()
         };

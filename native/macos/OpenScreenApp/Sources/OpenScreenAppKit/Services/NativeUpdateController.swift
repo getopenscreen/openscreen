@@ -31,6 +31,21 @@ public struct PreparedNativeUpdate: Equatable, Sendable {
     public let downloadError: String?
 }
 
+public enum ManualUpdateCheckOutcome: Equatable, Sendable {
+    case updateAvailable(PreparedNativeUpdate)
+    case upToDate
+    case failed(String)
+    case alreadyChecking
+}
+
+public enum ManualUpdateAlertKind: Equatable, Sendable {
+    case updateReady(PreparedNativeUpdate)
+    case updateReleasePage(PreparedNativeUpdate)
+    case upToDate
+    case error(String)
+    case none
+}
+
 /// Native macOS V3 self-updater matching v2.5.0 behavior (`auto-updater.ts` + `background-update.ts`):
 /// - Silent background check 60 s after launch, then every 6 h (`OPENSCREEN_UPDATE_FIRST_CHECK_MS` override).
 /// - Supports `latest-v3.json` manifest (direct via `OPENSCREEN_UPDATE_URL` or attached to GitHub Release)
@@ -55,8 +70,16 @@ public final class NativeUpdateController: ObservableObject {
     @Published public private(set) var preparedUpdate: PreparedNativeUpdate?
     @Published public private(set) var isChecking: Bool = false
     @Published public private(set) var isInstalling: Bool = false
+    @Published public private(set) var lastCheckFailed: Bool = false
+    @Published public private(set) var lastCheckError: String?
 
     private var backgroundTask: Task<Void, Never>?
+    private var checkingPanel: NSPanel?
+    private var inFlightCheckContinuations: [CheckedContinuation<ManualUpdateCheckOutcome, Never>] = []
+
+    internal var inFlightCheckWaiterCount: Int {
+        inFlightCheckContinuations.count
+    }
 
     public init() {}
 
@@ -256,25 +279,95 @@ public final class NativeUpdateController: ObservableObject {
         }
     }
 
-    public func checkAndPrepare(silent: Bool) async -> PreparedNativeUpdate? {
-        guard !isChecking else { return preparedUpdate }
+    public static func alertKind(
+        for outcome: ManualUpdateCheckOutcome,
+        isInApplicationsFolder: Bool? = nil
+    ) -> ManualUpdateAlertKind {
+        let inApplications = isInApplicationsFolder ?? Self.isInApplicationsFolder()
+        switch outcome {
+        case .updateAvailable(let prepared):
+            if prepared.state == .ready && inApplications {
+                return .updateReady(prepared)
+            }
+            return .updateReleasePage(prepared)
+        case .upToDate:
+            return .upToDate
+        case .failed(let message):
+            return .error(message)
+        case .alreadyChecking:
+            return .none
+        }
+    }
+
+    public func checkAndPrepareOutcome(
+        endpointOverride: String? = nil,
+        fetcher: ((URL, TimeInterval) async throws -> Data)? = nil
+    ) async -> ManualUpdateCheckOutcome {
+        guard !isChecking else { return .alreadyChecking }
         isChecking = true
-        defer { isChecking = false }
+        let outcome = await runCheckAndPrepareOutcome(endpointOverride: endpointOverride, fetcher: fetcher)
+        isChecking = false
+        let waiters = inFlightCheckContinuations
+        inFlightCheckContinuations.removeAll()
+        for waiter in waiters {
+            waiter.resume(returning: outcome)
+        }
+        return outcome
+    }
+
+    internal func checkOrJoinInFlightOutcome(
+        endpointOverride: String? = nil,
+        fetcher: ((URL, TimeInterval) async throws -> Data)? = nil
+    ) async -> ManualUpdateCheckOutcome {
+        if isChecking {
+            return await withCheckedContinuation { continuation in
+                inFlightCheckContinuations.append(continuation)
+            }
+        }
+        return await checkAndPrepareOutcome(endpointOverride: endpointOverride, fetcher: fetcher)
+    }
+
+    private func runCheckAndPrepareOutcome(
+        endpointOverride: String? = nil,
+        fetcher: ((URL, TimeInterval) async throws -> Data)? = nil
+    ) async -> ManualUpdateCheckOutcome {
+        lastCheckFailed = false
+        lastCheckError = nil
 
         let envEndpoint = ProcessInfo.processInfo.environment["OPENSCREEN_UPDATE_URL"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let defaultEndpoint = AppVersion.current.contains("-")
             ? Self.defaultReleasesListEndpoint
             : Self.defaultApiEndpoint
-        let endpoint = (envEndpoint?.isEmpty == false) ? envEndpoint! : defaultEndpoint
-        guard let url = URL(string: endpoint) else { return nil }
+        let rawEndpoint = endpointOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpoint: String
+        if let rawEndpoint, !rawEndpoint.isEmpty {
+            endpoint = rawEndpoint
+        } else if let envEndpoint, !envEndpoint.isEmpty {
+            endpoint = envEndpoint
+        } else {
+            endpoint = defaultEndpoint
+        }
+        guard let url = URL(string: endpoint) else {
+            let message = "Invalid update endpoint URL"
+            lastCheckFailed = true
+            lastCheckError = message
+            return .failed(message)
+        }
+
+        let loadData: (URL, TimeInterval) async throws -> Data = { targetURL, timeout in
+            if let fetcher {
+                return try await fetcher(targetURL, timeout)
+            }
+            return try await self.fetchData(url: targetURL, timeout: timeout)
+        }
 
         do {
-            let data = try await fetchData(url: url, timeout: 12)
+            let data = try await loadData(url, 12)
             var parsed = try Self.parseFeed(currentVersion: AppVersion.current, data: data)
             // Always fetch an attached `latest-v3.json` even on low-SemVer `0.0.0-native.*` tags.
             if parsed.target == nil, let mURLStr = parsed.manifestAssetURL, let mURL = URL(string: mURLStr) {
-                if let mData = try? await fetchData(url: mURL, timeout: 12),
+                if let mData = try? await loadData(mURL, 12),
                    let mParsed = try? Self.parseFeed(currentVersion: AppVersion.current, data: mData) {
                     parsed = (
                         NativeUpdateCheckResult(
@@ -293,7 +386,7 @@ public final class NativeUpdateController: ObservableObject {
 
             guard parsed.result.updateAvailable else {
                 preparedUpdate = nil
-                return nil
+                return .upToDate
             }
 
             if Self.isPackagedApp, let target = parsed.target {
@@ -309,7 +402,7 @@ public final class NativeUpdateController: ObservableObject {
                         downloadError: nil
                     )
                     preparedUpdate = ready
-                    return ready
+                    return .updateAvailable(ready)
                 } catch {
                     let fallback = PreparedNativeUpdate(
                         state: .available,
@@ -321,7 +414,7 @@ public final class NativeUpdateController: ObservableObject {
                         downloadError: error.localizedDescription
                     )
                     preparedUpdate = fallback
-                    return fallback
+                    return .updateAvailable(fallback)
                 }
             }
 
@@ -335,71 +428,185 @@ public final class NativeUpdateController: ObservableObject {
                 downloadError: nil
             )
             preparedUpdate = available
-            return available
+            return .updateAvailable(available)
         } catch {
+            let message = error.localizedDescription
+            lastCheckFailed = true
+            lastCheckError = message
+            return .failed(message)
+        }
+    }
+
+    public func checkAndPrepare(silent: Bool) async -> PreparedNativeUpdate? {
+        let outcome = await checkAndPrepareOutcome()
+        switch outcome {
+        case .updateAvailable(let prepared):
+            return prepared
+        case .upToDate:
+            return nil
+        case .alreadyChecking:
+            return preparedUpdate
+        case .failed(let message):
             if !silent {
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                let i18n = LocalizationManager.shared
-                alert.messageText = i18n.pick(
-                    en: "Could not check for updates",
-                    fr: "Impossible de vérifier les mises à jour",
-                    fa: "بررسی به‌روزرسانی‌ها ممکن نشد"
-                )
-                alert.informativeText = error.localizedDescription
-                alert.addButton(withTitle: "OK")
-                alert.runModal()
+                presentCheckErrorAlert(message: message, i18n: .shared)
             }
             return nil
         }
     }
 
+    private func presentCheckErrorAlert(message: String, i18n: LocalizationManager) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = i18n.pick(
+            en: "Could not check for updates",
+            fr: "Impossible de vérifier les mises à jour",
+            fa: "بررسی به‌روزرسانی‌ها ممکن نشد"
+        )
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    internal func makeManualCheckingPanel(i18n: LocalizationManager = .shared) -> NSPanel {
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 340, height: 108),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = i18n.pick(
+            en: "Check for Updates",
+            fr: "Rechercher des mises à jour",
+            fa: "بررسی به‌روزرسانی‌ها"
+        )
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.allowsToolTipsWhenApplicationIsInactive = true
+
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.startAnimation(nil)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+
+        let headline = NSTextField(labelWithString: i18n.pick(
+            en: "Checking for updates…",
+            fr: "Recherche de mises à jour…",
+            fa: "در حال بررسی به‌روزرسانی…"
+        ))
+        headline.font = .systemFont(ofSize: 13, weight: .semibold)
+        headline.lineBreakMode = .byWordWrapping
+
+        let detail = NSTextField(labelWithString: i18n.pick(
+            en: "Current version: v\(AppVersion.current)",
+            fr: "Version actuelle : v\(AppVersion.current)",
+            fa: "نسخهٔ فعلی: v\(AppVersion.current)"
+        ))
+        detail.font = .systemFont(ofSize: 11)
+        detail.textColor = .secondaryLabelColor
+
+        let textStack = NSStackView(views: [headline, detail])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 4
+
+        let row = NSStackView(views: [spinner, textStack])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 12
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let contentView = NSView(frame: panel.contentLayoutRect)
+        contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -20),
+            row.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+        ])
+        panel.contentView = contentView
+        panel.center()
+        return panel
+    }
+
     public func checkManuallyAndPresent(i18n: LocalizationManager = .shared) {
+        if let existing = checkingPanel {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        let panel = makeManualCheckingPanel(i18n: i18n)
+        checkingPanel = panel
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+
         Task { @MainActor in
-            let prepared = await checkAndPrepare(silent: false)
-            if let prepared {
-                let alert = NSAlert()
-                alert.alertStyle = .informational
-                alert.messageText = i18n.pick(
-                    en: "Update available: v\(prepared.version)",
-                    fr: "Mise à jour disponible : v\(prepared.version)",
-                    fa: "به‌روزرسانی جدید موجود است: v\(prepared.version)"
-                )
-                if prepared.state == .ready && Self.isInApplicationsFolder() {
-                    alert.informativeText = i18n.pick(
-                        en: "v\(prepared.version) is downloaded and verified (current: v\(prepared.currentVersion)). Restart to install now?",
-                        fr: "v\(prepared.version) est téléchargée et vérifiée (actuelle : v\(prepared.currentVersion)). Redémarrer pour l'installer ?",
-                        fa: "نسخهٔ v\(prepared.version) دانلود و تأیید شده است (نسخهٔ فعلی: v\(prepared.currentVersion)). برای نصب اکنون راه‌اندازی دوباره شود؟"
-                    )
-                    alert.addButton(withTitle: i18n.pick(en: "Install & Restart", fr: "Installer et redémarrer", fa: "نصب و راه‌اندازی دوباره"))
-                    alert.addButton(withTitle: i18n.pick(en: "Later", fr: "Plus tard", fa: "بعداً"))
-                    if alert.runModal() == .alertFirstButtonReturn {
-                        await installPreparedUpdate(skipConfirmation: true, i18n: i18n)
-                    }
-                } else {
-                    alert.informativeText = i18n.pick(
-                        en: "You are currently running v\(prepared.currentVersion).",
-                        fr: "Vous utilisez actuellement la version v\(prepared.currentVersion).",
-                        fa: "هم‌اکنون از نسخهٔ v\(prepared.currentVersion) استفاده می‌کنید."
-                    )
-                    alert.addButton(withTitle: i18n.pick(en: "Open Release Page", fr: "Télécharger", fa: "باز کردن صفحهٔ انتشار"))
-                    alert.addButton(withTitle: i18n.pick(en: "Later", fr: "Plus tard", fa: "بعداً"))
-                    if alert.runModal() == .alertFirstButtonReturn, let dl = URL(string: prepared.releaseURL) {
-                        NSWorkspace.shared.open(dl)
-                    }
-                }
-            } else if !isChecking {
-                let alert = NSAlert()
-                alert.alertStyle = .informational
-                alert.messageText = i18n.pick(en: "You are up to date", fr: "OpenScreen est à jour", fa: "OpenScreen به‌روز است")
-                alert.informativeText = i18n.pick(
-                    en: "Current version: v\(AppVersion.current).",
-                    fr: "Version actuelle : v\(AppVersion.current).",
-                    fa: "نسخهٔ فعلی: v\(AppVersion.current)."
-                )
-                alert.addButton(withTitle: "OK")
-                alert.runModal()
+            let outcome = await checkOrJoinInFlightOutcome()
+            if self.checkingPanel === panel {
+                panel.orderOut(nil)
+                self.checkingPanel = nil
             }
+            await presentManualCheckOutcome(outcome, i18n: i18n)
+        }
+    }
+
+    private func presentManualCheckOutcome(_ outcome: ManualUpdateCheckOutcome, i18n: LocalizationManager) async {
+        switch Self.alertKind(for: outcome) {
+        case .updateReady(let prepared):
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = i18n.pick(
+                en: "Update available: v\(prepared.version)",
+                fr: "Mise à jour disponible : v\(prepared.version)",
+                fa: "به‌روزرسانی جدید موجود است: v\(prepared.version)"
+            )
+            alert.informativeText = i18n.pick(
+                en: "v\(prepared.version) is downloaded and verified (current: v\(prepared.currentVersion)). Restart to install now?",
+                fr: "v\(prepared.version) est téléchargée et vérifiée (actuelle : v\(prepared.currentVersion)). Redémarrer pour l'installer ?",
+                fa: "نسخهٔ v\(prepared.version) دانلود و تأیید شده است (نسخهٔ فعلی: v\(prepared.currentVersion)). برای نصب اکنون راه‌اندازی دوباره شود؟"
+            )
+            alert.addButton(withTitle: i18n.pick(en: "Install & Restart", fr: "Installer et redémarrer", fa: "نصب و راه‌اندازی دوباره"))
+            alert.addButton(withTitle: i18n.pick(en: "Later", fr: "Plus tard", fa: "بعداً"))
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn {
+                await installPreparedUpdate(skipConfirmation: true, i18n: i18n)
+            }
+        case .updateReleasePage(let prepared):
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = i18n.pick(
+                en: "Update available: v\(prepared.version)",
+                fr: "Mise à jour disponible : v\(prepared.version)",
+                fa: "به‌روزرسانی جدید موجود است: v\(prepared.version)"
+            )
+            alert.informativeText = i18n.pick(
+                en: "You are currently running v\(prepared.currentVersion).",
+                fr: "Vous utilisez actuellement la version v\(prepared.currentVersion).",
+                fa: "هم‌اکنون از نسخهٔ v\(prepared.currentVersion) استفاده می‌کنید."
+            )
+            alert.addButton(withTitle: i18n.pick(en: "Open Release Page", fr: "Télécharger", fa: "باز کردن صفحهٔ انتشار"))
+            alert.addButton(withTitle: i18n.pick(en: "Later", fr: "Plus tard", fa: "بعداً"))
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn, let dl = URL(string: prepared.releaseURL) {
+                NSWorkspace.shared.open(dl)
+            }
+        case .upToDate:
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = i18n.pick(en: "You are up to date", fr: "OpenScreen est à jour", fa: "OpenScreen به‌روز است")
+            alert.informativeText = i18n.pick(
+                en: "Current version: v\(AppVersion.current).",
+                fr: "Version actuelle : v\(AppVersion.current).",
+                fa: "نسخهٔ فعلی: v\(AppVersion.current)."
+            )
+            alert.addButton(withTitle: "OK")
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        case .error(let message):
+            presentCheckErrorAlert(message: message, i18n: i18n)
+        case .none:
+            break
         }
     }
 
@@ -436,6 +643,7 @@ public final class NativeUpdateController: ObservableObject {
                 : "OpenScreen will restart to apply the update. Your projects and recordings are preserved."
             confirm.addButton(withTitle: i18n.pick(en: "Restart & Install", fr: "Redémarrer et installer", fa: "راه‌اندازی دوباره و نصب"))
             confirm.addButton(withTitle: i18n.pick(en: "Later", fr: "Plus tard", fa: "بعداً"))
+            NSApp.activate(ignoringOtherApps: true)
             guard confirm.runModal() == .alertFirstButtonReturn else { return }
         }
 
@@ -460,6 +668,7 @@ public final class NativeUpdateController: ObservableObject {
                 ? "Ouverture de la page de téléchargement…"
                 : "Opening the GitHub release page instead.")
             alert.addButton(withTitle: "OK")
+            NSApp.activate(ignoringOtherApps: true)
             alert.runModal()
             if let url = URL(string: prepared.releaseURL) {
                 NSWorkspace.shared.open(url)

@@ -136,7 +136,22 @@
 		"shadowNone": "なし",
 		"shadowLight": "弱",
 		"shadowMedium": "中",
-		"shadowStrong": "強"
+		"shadowStrong": "強",
+		"colorGrade": "カラーグレーディング (LUT)",
+		"lutPreset": "ルック",
+		"lutNone": "なし",
+		"lutCrispStudio": "クリスプスタジオ",
+		"lutCinematicWarm": "シネマティックウォーム",
+		"lutTealOrange": "ティール＆オレンジ",
+		"lutMoodyFilm": "ムーディーフィルム",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "クラシッククローム",
+		"lutCleanBw": "クリーン白黒",
+		"lutCustom": "カスタム LUT",
+		"lutImportCube": ".cube を読み込む…",
+		"lutIntensity": "強さ",
+		"lutReset": "リセット",
+		"lutInvalidFile": "無効な .cube LUT ファイルです"
 	},
 	"stylePresets": {
 		"button": "プリセット",
@@ -421,7 +436,16 @@
 		"echoCancellation": "スピーカーエコー除去",
 		"echoCancellationHint": "システム音声を下げずにマイクへのスピーカー音漏れを除去します",
 		"echoCancellationNoRef": "この録画にはシステム音声リファレンスがありません",
-		"echoCancellationProcessing": "スピーカーエコーを除去中…"
+		"echoCancellationProcessing": "スピーカーエコーを除去中…",
+		"mixToMono": "ステレオをモノラルにミックス",
+		"mixToMonoHint": "左右チャンネルを均等に合成 — 片チャンネルのみのXLRマイクやオーディオインターフェースを補正します",
+		"loudnessPreset": "ラウドネス正規化",
+		"loudnessPresetHint": "音声のプレビューと書き出しの目標ラウドネス",
+		"loudnessOff": "オフ",
+		"loudnessBroadcast": "放送 (−23 LUFS)",
+		"loudnessPodcast": "ポッドキャスト (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "ラウド (−12 LUFS)"
 	},
 	"language": {
 		"title": "言語"

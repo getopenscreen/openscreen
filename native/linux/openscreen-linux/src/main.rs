@@ -23,7 +23,7 @@ use openscreen_app::hud_bounds::HotkeyNoticeKind;
 use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
 use openscreen_app::settings_store::{
     default_app_config_dir, load_persisted_settings, onnx_segmentation_ready,
-    resolve_ffmpeg_executable,
+    resolve_ffmpeg_executable, save_persisted_settings,
 };
 use openscreen_app::shortcuts_store::{ShortcutActionId, ShortcutMap};
 use openscreen_core::document::{
@@ -46,8 +46,10 @@ use openscreen_linux::i18n::LocaleCatalog;
 use openscreen_linux::theme::{apply_adwaita_theme, ThemeMode, ThemeTokensGtkExt};
 use openscreen_linux::widgets::app::OpenScreenAppWindow;
 use openscreen_linux::widgets::header_bar::{
-    present_about_dialog, present_update_check_dialog, take_updated_app,
-    trigger_linux_update_install,
+    present_about_dialog, present_standalone_about_window,
+    present_standalone_diagnostics_saved_window, present_standalone_update_check_window,
+    present_update_check_dialog, take_updated_app, trigger_linux_update_install,
+    trigger_standalone_linux_update_install, UpdateQuitGuard,
 };
 use openscreen_linux::widgets::hud::{HudOptions, HudWindowWidget};
 
@@ -203,6 +205,54 @@ fn open_launch_file(path: &Path) -> Option<(AxcutDocument, Option<PathBuf>)> {
     Some((parse_document_file(&raw).ok()?, Some(path.to_path_buf())))
 }
 
+fn save_hud_diagnostics_zip(cfg_dir: &Path) -> PathBuf {
+    let s = load_persisted_settings(cfg_dir);
+    let acp_cfg = openscreen_app::acp_runtime::load_acp_config(cfg_dir);
+    let snap = DiagnosticsSnapshot {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        onnx_ready: onnx_segmentation_ready(),
+        capture_helper_found: discover_pipewire_helper().map(|p| p.display().to_string()),
+        ffmpeg_found: resolve_ffmpeg_executable().map(|p| p.display().to_string()),
+        mcp_running: false,
+        mcp_port: s.mcp_settings.port,
+        mcp_token_present: false,
+        recordings_dir: resolve_effective_recordings_dir(
+            cfg_dir,
+            s.recordings_dir
+                .as_deref()
+                .or(s.recording_prefs.recordings_dir.as_deref()),
+        )
+        .display()
+        .to_string(),
+        settings_dir: cfg_dir.display().to_string(),
+        llm_provider: acp_cfg
+            .harness_id
+            .unwrap_or_else(|| "acp:unconfigured".to_string()),
+        model_id: acp_cfg.model_id.unwrap_or_default(),
+        allow_agent_edits: acp_cfg.allow_openscreen_edits,
+        tts_provider_idx: 5,
+        tts_voice: s.tts_audio_config.tts_voice.clone(),
+        stt_language: s.tts_audio_config.stt_language.clone(),
+        rec_countdown_sec: s.rec_countdown_sec,
+        project_title: "HUD".to_string(),
+        project_path: None,
+        clips: 0,
+        assets: 0,
+        zoom_ranges: 0,
+        annotations: 0,
+        audio_tracks: 0,
+        wallpaper: String::new(),
+        captions_enabled: false,
+        commit_sha: None,
+        gpu_backend: Some("GTK4 / VAAPI".to_string()),
+    };
+    let bytes = build_diagnostics_zip_from_snapshot(&snap);
+    let _ = std::fs::create_dir_all(cfg_dir);
+    let out_zip = cfg_dir.join("openscreen-linux-diagnostics.zip");
+    let _ = std::fs::write(&out_zip, bytes);
+    out_zip
+}
+
 fn create_opt_in_demo_document() -> AxcutDocument {
     let mut doc = create_empty_document("demo_linux", "Linux Demo (Opt-In)", now_iso8601());
     doc.assets.push(AxcutAsset {
@@ -302,8 +352,36 @@ fn main() -> glib::ExitCode {
             relaunch(None);
             return;
         }
-        // Apply v4.css Dark theme CSS immediately so HUD & Editor share identical styling
-        let tokens = apply_adwaita_theme(ThemeMode::Dark);
+        let projects_root = default_projects_dir();
+        let config_dir = default_app_config_dir();
+        let editor_config_dir = projects_root.join("config");
+        let init_settings = load_persisted_settings(&config_dir);
+        let editor_settings = load_persisted_settings(&editor_config_dir);
+        let initial_theme = match editor_settings
+            .recording_prefs
+            .ui_theme
+            .as_deref()
+            .or(init_settings.recording_prefs.ui_theme.as_deref())
+            .map(str::trim)
+        {
+            Some(t) if t.eq_ignore_ascii_case("light") => ThemeMode::Light,
+            _ => ThemeMode::Dark,
+        };
+        let initial_catalog = match editor_settings
+            .recording_prefs
+            .ui_locale
+            .as_deref()
+            .or(init_settings.recording_prefs.ui_locale.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(saved) => LocaleCatalog::load_default(saved),
+            None => LocaleCatalog::from_system_language(),
+        };
+        openscreen_linux::i18n::apply_gtk_locale_direction(&initial_catalog);
+
+        // Apply persisted v4.css theme CSS immediately so HUD & Editor share identical styling
+        let tokens = apply_adwaita_theme(initial_theme);
         let css = gtk4::CssProvider::new();
         css.load_from_string(&tokens.to_gtk_css());
         if let Some(display) = gdk::Display::default() {
@@ -314,8 +392,6 @@ fn main() -> glib::ExitCode {
             );
         }
 
-        let projects_root = default_projects_dir();
-        let config_dir = default_app_config_dir();
         let (initial_doc, initial_path) = if let Some(path) = launch.project_path.as_deref() {
             let Some((doc, project_path)) = open_launch_file(path) else {
                 eprintln!("Could not open {}", path.display());
@@ -334,7 +410,6 @@ fn main() -> glib::ExitCode {
         let editor_slot: Rc<RefCell<Option<Rc<OpenScreenAppWindow>>>> = Rc::new(RefCell::new(None));
         let hud_slot: Rc<RefCell<Option<Rc<HudWindowWidget>>>> = Rc::new(RefCell::new(None));
         let install_channel = openscreen_app::updater::probe_install_channel();
-        let init_settings = load_persisted_settings(&config_dir);
         let init_rec_dir = resolve_effective_recordings_dir(
             &config_dir,
             init_settings
@@ -472,7 +547,7 @@ fn main() -> glib::ExitCode {
         let hud_config_dir = config_dir.clone();
         let hud = Rc::new(HudWindowWidget::build(
             app,
-            &LocaleCatalog::from_system_language(),
+            &initial_catalog,
             HudOptions {
                 config_dir: hud_config_dir,
                 add_to_current_project: false,
@@ -567,10 +642,19 @@ fn main() -> glib::ExitCode {
                 },
                 on_locale_changed: {
                     let ed_slot = Rc::clone(&editor_slot);
+                    let hud_cfg = config_dir.clone();
+                    let ed_cfg = editor_config_dir.clone();
                     Rc::new(move |code| {
                         let next = LocaleCatalog::load_default(&code);
+                        for dir in [&hud_cfg, &ed_cfg] {
+                            let mut s = load_persisted_settings(dir);
+                            s.recording_prefs.ui_locale = Some(next.locale.clone());
+                            let _ = save_persisted_settings(dir, &s);
+                        }
                         openscreen_linux::i18n::apply_gtk_locale_direction(&next);
                         if let Some(ed) = ed_slot.borrow().as_ref() {
+                            ed.settings.borrow_mut().recording_prefs.ui_locale =
+                                Some(next.locale.clone());
                             ed.apply_locale(&next);
                         }
                     })
@@ -717,18 +801,36 @@ fn main() -> glib::ExitCode {
                                 } else if !install_channel.platform_owns_updates() {
                                     present_update_check_dialog(&ed.window, &cat, install_channel);
                                 }
-                            } else if let Some(h) = hud_opt {
-                                h.restore_wayland_safe();
-                                let cat = LocaleCatalog::load_default(&h.current_locale());
+                            } else {
+                                let locale = hud_opt
+                                    .as_ref()
+                                    .map(|h| h.current_locale())
+                                    .unwrap_or_else(|| "en".to_string());
+                                let cat = LocaleCatalog::load_default(&locale);
+                                let quit_guard: Option<UpdateQuitGuard> = hud_opt.clone().map(|h| {
+                                    Rc::new(move |proceed: Rc<dyn Fn()>| {
+                                        let parent = h
+                                            .window
+                                            .is_visible()
+                                            .then(|| h.window.clone().upcast::<gtk4::Widget>());
+                                        h.guard_recording_quit(parent.as_ref(), proceed);
+                                    }) as UpdateQuitGuard
+                                });
                                 if let Some(prep) = prepared {
-                                    trigger_linux_update_install(
-                                        &h.window,
+                                    trigger_standalone_linux_update_install(
+                                        &app_ref,
                                         &cat,
                                         install_channel,
                                         &prep,
+                                        quit_guard,
                                     );
                                 } else if !install_channel.platform_owns_updates() {
-                                    present_update_check_dialog(&h.window, &cat, install_channel);
+                                    present_standalone_update_check_window(
+                                        &app_ref,
+                                        &cat,
+                                        install_channel,
+                                        quit_guard,
+                                    );
                                 }
                             }
                         }
@@ -740,10 +842,27 @@ fn main() -> glib::ExitCode {
                                 ed.window.present();
                                 let cat = ed.catalog.borrow().clone();
                                 present_update_check_dialog(&ed.window, &cat, install_channel);
-                            } else if let Some(h) = hud_opt {
-                                h.restore_wayland_safe();
-                                let cat = LocaleCatalog::load_default(&h.current_locale());
-                                present_update_check_dialog(&h.window, &cat, install_channel);
+                            } else {
+                                let locale = hud_opt
+                                    .as_ref()
+                                    .map(|h| h.current_locale())
+                                    .unwrap_or_else(|| "en".to_string());
+                                let cat = LocaleCatalog::load_default(&locale);
+                                let quit_guard: Option<UpdateQuitGuard> = hud_opt.clone().map(|h| {
+                                    Rc::new(move |proceed: Rc<dyn Fn()>| {
+                                        let parent = h
+                                            .window
+                                            .is_visible()
+                                            .then(|| h.window.clone().upcast::<gtk4::Widget>());
+                                        h.guard_recording_quit(parent.as_ref(), proceed);
+                                    }) as UpdateQuitGuard
+                                });
+                                present_standalone_update_check_window(
+                                    &app_ref,
+                                    &cat,
+                                    install_channel,
+                                    quit_guard,
+                                );
                             }
                         }
                         TrayAction::About => {
@@ -756,65 +875,52 @@ fn main() -> glib::ExitCode {
                                     &cat,
                                     Some(Rc::new(move || ed_diag.save_diagnostics())),
                                 );
-                            } else if let Some(h) = hud_opt {
-                                h.restore_wayland_safe();
-                                let cat = LocaleCatalog::load_default(&h.current_locale());
+                            } else {
+                                let locale = hud_opt
+                                    .as_ref()
+                                    .map(|h| h.current_locale())
+                                    .unwrap_or_else(|| "en".to_string());
+                                let cat = LocaleCatalog::load_default(&locale);
                                 let cfg_diag = cfg_dir.clone();
-                                let hud_notice = h.status_notice.clone();
-                                present_about_dialog(
-                                    &h.window,
+                                let app_diag = app_ref.clone();
+                                let cat_diag = cat.clone();
+                                let hud_for_diag = hud_opt.clone();
+                                present_standalone_about_window(
+                                    &app_ref,
                                     &cat,
                                     Some(Rc::new(move || {
-                                        let s = load_persisted_settings(&cfg_diag);
-                                        let acp_cfg = openscreen_app::acp_runtime::load_acp_config(&cfg_diag);
-                                        let snap = DiagnosticsSnapshot {
-                                            app_version: env!("CARGO_PKG_VERSION").to_string(),
-                                            onnx_ready: onnx_segmentation_ready(),
-                                            capture_helper_found: discover_pipewire_helper()
-                                                .map(|p| p.display().to_string()),
-                                            ffmpeg_found: resolve_ffmpeg_executable()
-                                                .map(|p| p.display().to_string()),
-                                            mcp_running: false,
-                                            mcp_port: s.mcp_settings.port,
-                                            mcp_token_present: false,
-                                            recordings_dir: resolve_effective_recordings_dir(
-                                                &cfg_diag,
-                                                s.recordings_dir
-                                                    .as_deref()
-                                                    .or(s.recording_prefs.recordings_dir.as_deref()),
-                                            )
-                                            .display()
-                                            .to_string(),
-                                            settings_dir: cfg_diag.display().to_string(),
-                                            llm_provider: acp_cfg
-                                                .harness_id
-                                                .unwrap_or_else(|| "acp:unconfigured".to_string()),
-                                            model_id: acp_cfg.model_id.unwrap_or_default(),
-                                            allow_agent_edits: acp_cfg.allow_openscreen_edits,
-                                            tts_provider_idx: 5,
-                                            tts_voice: s.tts_audio_config.tts_voice.clone(),
-                                            stt_language: s.tts_audio_config.stt_language.clone(),
-                                            rec_countdown_sec: s.rec_countdown_sec,
-                                            project_title: "HUD".to_string(),
-                                            project_path: None,
-                                            clips: 0,
-                                            assets: 0,
-                                            zoom_ranges: 0,
-                                            annotations: 0,
-                                            audio_tracks: 0,
-                                            wallpaper: String::new(),
-                                            captions_enabled: false,
-                                            commit_sha: None,
-                                            gpu_backend: Some("GTK4 / VAAPI".to_string()),
-                                        };
-                                        let bytes = build_diagnostics_zip_from_snapshot(&snap);
-                                        let _ = std::fs::create_dir_all(&cfg_diag);
-                                        let out_zip = cfg_diag.join("openscreen-linux-diagnostics.zip");
-                                        let _ = std::fs::write(&out_zip, bytes);
-                                        hud_notice.set_text(&format!(
-                                            "Diagnostics saved: {}",
-                                            out_zip.display()
-                                        ));
+                                        let out_zip = save_hud_diagnostics_zip(&cfg_diag);
+                                        let hud_visible_on_screen =
+                                            hud_for_diag.as_ref().is_some_and(|h| {
+                                                h.policy.borrow().hud_visible
+                                                    && h.window.is_visible()
+                                                    && !h
+                                                        .window
+                                                        .surface()
+                                                        .and_downcast::<gdk::Toplevel>()
+                                                        .is_some_and(|t| {
+                                                            t.state().contains(
+                                                                gdk::ToplevelState::MINIMIZED,
+                                                            )
+                                                        })
+                                            });
+                                        if hud_visible_on_screen {
+                                            if let Some(ref h) = hud_for_diag {
+                                                h.status_notice.set_text(&format!(
+                                                    "Diagnostics saved: {}",
+                                                    out_zip.display()
+                                                ));
+                                                h.status_notice.set_visible(true);
+                                            }
+                                        } else {
+                                            // Keep the HUD hidden, but surface the saved archive
+                                            // path and Show-in-Folder button in a standalone card.
+                                            present_standalone_diagnostics_saved_window(
+                                                &app_diag,
+                                                &cat_diag,
+                                                &out_zip,
+                                            );
+                                        }
                                     })),
                                 );
                             }
@@ -823,52 +929,7 @@ fn main() -> glib::ExitCode {
                             if let Some(ed) = ed_opt {
                                 ed.save_diagnostics();
                             } else {
-                                let s = load_persisted_settings(&cfg_dir);
-                                let acp_cfg = openscreen_app::acp_runtime::load_acp_config(&cfg_dir);
-                                let snap = DiagnosticsSnapshot {
-                                    app_version: env!("CARGO_PKG_VERSION").to_string(),
-                                    onnx_ready: onnx_segmentation_ready(),
-                                    capture_helper_found: discover_pipewire_helper()
-                                        .map(|p| p.display().to_string()),
-                                    ffmpeg_found: resolve_ffmpeg_executable()
-                                        .map(|p| p.display().to_string()),
-                                    mcp_running: false,
-                                    mcp_port: s.mcp_settings.port,
-                                    mcp_token_present: false,
-                                    recordings_dir: resolve_effective_recordings_dir(
-                                        &cfg_dir,
-                                        s.recordings_dir
-                                            .as_deref()
-                                            .or(s.recording_prefs.recordings_dir.as_deref()),
-                                    )
-                                    .display()
-                                    .to_string(),
-                                    settings_dir: cfg_dir.display().to_string(),
-                                    llm_provider: acp_cfg
-                                        .harness_id
-                                        .unwrap_or_else(|| "acp:unconfigured".to_string()),
-                                    model_id: acp_cfg.model_id.unwrap_or_default(),
-                                    allow_agent_edits: acp_cfg.allow_openscreen_edits,
-                                    tts_provider_idx: 5,
-                                    tts_voice: s.tts_audio_config.tts_voice.clone(),
-                                    stt_language: s.tts_audio_config.stt_language.clone(),
-                                    rec_countdown_sec: s.rec_countdown_sec,
-                                    project_title: "HUD".to_string(),
-                                    project_path: None,
-                                    clips: 0,
-                                    assets: 0,
-                                    zoom_ranges: 0,
-                                    annotations: 0,
-                                    audio_tracks: 0,
-                                    wallpaper: String::new(),
-                                    captions_enabled: false,
-                                    commit_sha: None,
-                                    gpu_backend: Some("GTK4 / VAAPI".to_string()),
-                                };
-                                let bytes = build_diagnostics_zip_from_snapshot(&snap);
-                                let _ = std::fs::create_dir_all(&cfg_dir);
-                                let out_zip = cfg_dir.join("openscreen-linux-diagnostics.zip");
-                                let _ = std::fs::write(&out_zip, bytes);
+                                let out_zip = save_hud_diagnostics_zip(&cfg_dir);
                                 if let Some(h) = hud_opt {
                                     h.status_notice.set_text(&format!(
                                         "Diagnostics saved: {}",

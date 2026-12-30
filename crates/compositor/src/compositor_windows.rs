@@ -145,6 +145,16 @@ struct RgbaTarget {
     height: u32,
 }
 
+/// Cache GPU de la LUT 3D de colorimétrie (bande 2D RGBA8 en `t6` + cbuffer `Source` en `b1`).
+/// Mis à jour uniquement quand la scène change de LUT ou d'intensité — zéro upload par frame.
+struct ColorLutGpu {
+    key: Option<openscreen_core::lut::LutCacheKey>,
+    srv: ID3D11ShaderResourceView,
+    size: f32,
+    intensity: f32,
+    source_cb: [ID3D11Buffer; 2],
+}
+
 pub struct Compositor {
     dev: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -232,8 +242,11 @@ pub struct Compositor {
     /// range first (#1531). Software frames never land here: `CpuFrames` normalises them.
     full_range_srvs: RefCell<std::collections::HashSet<usize>>,
     /// The shader's `Source` cbuffer (b1), one immutable buffer per range: `[0]` limited,
-    /// `[1]` full.
+    /// `[1]` full (LUT désactivée, pour les passes internes comme la segmentation et la DoF).
     range_cb: [ID3D11Buffer; 2],
+    /// Texture 1x1 factice et état GPU courant de la LUT 3D (`t6` + `b1` avec lut_size/intensity).
+    lut_dummy_srv: ID3D11ShaderResourceView,
+    color_lut: RefCell<ColorLutGpu>,
     live_params: RefCell<LiveParams>,
     /// Scène pilotée par l'app (contrat) : quand présente, remplace le layout fixture de
     /// `timeline()`. Voir `scene.rs` / `SceneDescription` (TS).
@@ -763,20 +776,18 @@ impl Compositor {
         };
         let mut shader_fx_params_cb: Option<ID3D11Buffer> = None;
         dev.CreateBuffer(&fx_params_bd, None, Some(&mut shader_fx_params_cb))?;
-        let range_buffer = |full: f32| -> Result<ID3D11Buffer> {
-            let data = [full, 0.0, 0.0, 0.0];
-            let desc = D3D11_BUFFER_DESC {
-                ByteWidth: std::mem::size_of_val(&data) as u32,
-                Usage: D3D11_USAGE_IMMUTABLE,
-                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-                ..Default::default()
-            };
-            let init = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr().cast(), ..Default::default() };
-            let mut buf: Option<ID3D11Buffer> = None;
-            dev.CreateBuffer(&desc, Some(&init), Some(&mut buf))?;
-            Ok(buf.unwrap())
-        };
-        let range_cb = [range_buffer(0.0)?, range_buffer(1.0)?];
+        let range_cb = [
+            Self::make_source_cb(&dev, 0.0, 0.0, 0.0)?,
+            Self::make_source_cb(&dev, 1.0, 0.0, 0.0)?,
+        ];
+        let lut_dummy_srv = Self::make_rgba8_srv(&dev, 1, 1, &[0, 0, 0, 255])?;
+        let color_lut = RefCell::new(ColorLutGpu {
+            key: None,
+            srv: lut_dummy_srv.clone(),
+            size: 0.0,
+            intensity: 0.0,
+            source_cb: range_cb.clone(),
+        });
 
         // --- blend alpha prémultiplié ---
         let mut bl = D3D11_BLEND_DESC::default();
@@ -929,6 +940,8 @@ impl Compositor {
             shader_fx_cb: shader_fx_cb.unwrap(),
             full_range_srvs: RefCell::new(std::collections::HashSet::new()),
             range_cb,
+            lut_dummy_srv,
+            color_lut,
             shader_fx_params_cb: shader_fx_params_cb.unwrap(),
             shader_fx_blocking: Cell::new(true),
             text_layer: RefCell::new(None),
@@ -998,6 +1011,137 @@ impl Compositor {
         if let Some(scene) = self.scene.borrow().as_ref() {
             for effect in &scene.shader_effects {
                 self.shader_fx_entry(effect);
+            }
+            self.sync_color_lut(scene.effects.color_lut.as_ref());
+        } else {
+            self.sync_color_lut(None);
+        }
+    }
+
+    unsafe fn make_source_cb(
+        dev: &ID3D11Device,
+        full_range: f32,
+        lut_size: f32,
+        lut_intensity: f32,
+    ) -> Result<ID3D11Buffer> {
+        let data = [full_range, lut_size, lut_intensity, 0.0f32];
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: std::mem::size_of_val(&data) as u32,
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: data.as_ptr().cast(),
+            ..Default::default()
+        };
+        let mut buf: Option<ID3D11Buffer> = None;
+        dev.CreateBuffer(&desc, Some(&init), Some(&mut buf))?;
+        Ok(buf.unwrap())
+    }
+
+    unsafe fn make_rgba8_srv(
+        dev: &ID3D11Device,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+    ) -> Result<ID3D11ShaderResourceView> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width.max(1),
+            Height: height.max(1),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: rgba8.as_ptr().cast(),
+            SysMemPitch: width.max(1) * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut tex: Option<ID3D11Texture2D> = None;
+        dev.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
+        let tex = tex.unwrap();
+        let mut srv: Option<ID3D11ShaderResourceView> = None;
+        dev.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+        Ok(srv.unwrap())
+    }
+
+    fn sync_color_lut(&self, settings: Option<&openscreen_core::lut::ColorLutSettings>) {
+        let mut slot = self.color_lut.borrow_mut();
+        let Some(cfg) = settings.filter(|c| c.is_active()) else {
+            if slot.size > 0.0 || slot.intensity > 0.0 || slot.key.is_some() {
+                slot.key = None;
+                slot.srv = self.lut_dummy_srv.clone();
+                slot.size = 0.0;
+                slot.intensity = 0.0;
+                slot.source_cb = self.range_cb.clone();
+            }
+            return;
+        };
+        let intensity = cfg.effective_intensity();
+        let next_key = openscreen_core::lut::resolve_lut_cache_key(cfg);
+        if next_key.is_some() && next_key == slot.key && slot.size >= 2.0 {
+            if (slot.intensity - intensity).abs() > 1e-6 {
+                if let (Ok(cb0), Ok(cb1)) = unsafe {
+                    (
+                        Self::make_source_cb(&self.dev, 0.0, slot.size, intensity),
+                        Self::make_source_cb(&self.dev, 1.0, slot.size, intensity),
+                    )
+                } {
+                    slot.intensity = intensity;
+                    slot.source_cb = [cb0, cb1];
+                }
+            }
+            return;
+        }
+        match openscreen_core::lut::resolve_packed_lut(cfg) {
+            Ok(Some((key, packed, eff_intensity))) => {
+                let sz = packed.size as f32;
+                let uploaded = unsafe {
+                    Self::make_rgba8_srv(&self.dev, packed.width, packed.height, &packed.rgba8)
+                        .and_then(|srv| {
+                            let cb0 = Self::make_source_cb(&self.dev, 0.0, sz, eff_intensity)?;
+                            let cb1 = Self::make_source_cb(&self.dev, 1.0, sz, eff_intensity)?;
+                            Ok((srv, [cb0, cb1]))
+                        })
+                };
+                match uploaded {
+                    Ok((srv, source_cb)) => {
+                        slot.key = Some(key);
+                        slot.srv = srv;
+                        slot.size = sz;
+                        slot.intensity = eff_intensity;
+                        slot.source_cb = source_cb;
+                    }
+                    Err(err) => {
+                        eprintln!("[lut] D3D11 texture upload failed: {err:#}");
+                        slot.key = None;
+                        slot.srv = self.lut_dummy_srv.clone();
+                        slot.size = 0.0;
+                        slot.intensity = 0.0;
+                        slot.source_cb = self.range_cb.clone();
+                    }
+                }
+            }
+            Ok(None) => {
+                slot.key = None;
+                slot.srv = self.lut_dummy_srv.clone();
+                slot.size = 0.0;
+                slot.intensity = 0.0;
+                slot.source_cb = self.range_cb.clone();
+            }
+            Err(err) => {
+                eprintln!("[lut] failed to load color LUT: {err:#}");
+                slot.key = None;
+                slot.srv = self.lut_dummy_srv.clone();
+                slot.size = 0.0;
+                slot.intensity = 0.0;
+                slot.source_cb = self.range_cb.clone();
             }
         }
     }
@@ -1654,7 +1798,7 @@ impl Compositor {
             MaxDepth: 1.0,
         }]));
         let full = [0.0, 0.0, 1.0, 1.0];
-        self.draw_video(
+        self.draw_video_ungraded(
             &LayerCB {
                 dst: full,
                 src: full,
@@ -1767,7 +1911,7 @@ impl Compositor {
         self.ctx.Draw(4, 0);
     }
 
-    /// Calque vidéo NV12.
+    /// Calque vidéo NV12 avec la LUT de colorimétrie active (écran + webcam).
     pub unsafe fn draw_video(
         &self,
         cb: &LayerCB,
@@ -1777,7 +1921,29 @@ impl Compositor {
         self.ctx
             .PSSetShaderResources(0, Some(&[Some(srv_y.clone()), Some(srv_uv.clone())]));
         let full = self.full_range_srvs.borrow().contains(&(srv_y.as_raw() as usize));
-        self.ctx.PSSetConstantBuffers(1, Some(&[Some(self.range_cb[full as usize].clone())]));
+        let (lut_srv, src_cb) = {
+            let lut = self.color_lut.borrow();
+            (lut.srv.clone(), lut.source_cb[full as usize].clone())
+        };
+        self.ctx.PSSetShaderResources(6, Some(&[Some(lut_srv)]));
+        self.ctx.PSSetConstantBuffers(1, Some(&[Some(src_cb)]));
+        self.draw_layer(cb);
+    }
+
+    /// Calque vidéo NV12 brut sans LUT (passes internes : capture segmentation ONNX, pyramide DoF).
+    unsafe fn draw_video_ungraded(
+        &self,
+        cb: &LayerCB,
+        srv_y: &ID3D11ShaderResourceView,
+        srv_uv: &ID3D11ShaderResourceView,
+    ) {
+        self.ctx
+            .PSSetShaderResources(0, Some(&[Some(srv_y.clone()), Some(srv_uv.clone())]));
+        self.ctx
+            .PSSetShaderResources(6, Some(&[Some(self.lut_dummy_srv.clone())]));
+        let full = self.full_range_srvs.borrow().contains(&(srv_y.as_raw() as usize));
+        self.ctx
+            .PSSetConstantBuffers(1, Some(&[Some(self.range_cb[full as usize].clone())]));
         self.draw_layer(cb);
     }
 
@@ -2162,9 +2328,8 @@ impl Compositor {
             Width: width as f32, Height: height as f32, MinDepth: 0.0, MaxDepth: 1.0,
         };
         self.ctx.RSSetViewports(Some(&[vp]));
-        // Plein cadre de la cible, sans coins ni motion blur : le modèle veut l'image, pas
-        // la mise en forme.
-        self.draw_video(
+        // Plein cadre de la cible, sans coins ni motion blur ni LUT : le modèle veut l'image brute.
+        self.draw_video_ungraded(
             &LayerCB {
                 dst: [0.0, 0.0, 1.0, 1.0],
                 src,
@@ -2271,7 +2436,7 @@ impl Compositor {
                 Width: width as f32, Height: height as f32, MinDepth: 0.0, MaxDepth: 1.0,
             };
             self.ctx.RSSetViewports(Some(&[vp]));
-            self.draw_video(
+            self.draw_video_ungraded(
                 &LayerCB {
                     dst: [0.0, 0.0, 1.0, 1.0],
                     src,
@@ -5571,5 +5736,120 @@ mod tests {
         unsafe { comp.compose_frame(&*cam_b, &*cam_b, 2.0 / 60.0, &fx_cfg()) }.expect("frame 3b");
         let (_, _, run_b) = unsafe { comp.readback_direct() }.expect("rbb");
         assert_eq!(run_a, run_b, "reset_segmentation_temporal must yield bit-identical exports");
+    }
+
+    #[test]
+    fn d3d11_color_lut_grades_footage_only_and_zero_intensity_is_exact_noop() {
+        let Ok(gpu) = crate::d3d::Gpu::create_auto(false) else {
+            eprintln!("pas de device D3D11 — test sauté");
+            return;
+        };
+        let (w, h) = (128u32, 128u32);
+        // Vivid coral-orange screen footage + neutral grey right half so we can test both clean-bw
+        // desaturation and cinematic-warm R>B shift in one pass, framed over a pure green wallpaper.
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 3;
+                if x < (w as usize / 2) {
+                    rgb[i] = 225;
+                    rgb[i + 1] = 85;
+                    rgb[i + 2] = 45;
+                } else {
+                    rgb[i] = 128;
+                    rgb[i + 1] = 128;
+                    rgb[i + 2] = 128;
+                }
+            }
+        }
+        let (scr, _scr_tex) = nv12_frame_from_rgb(&gpu, &rgb, w, h, w, h);
+        let render_with_lut = |color_lut: Option<serde_json::Value>| -> Vec<u8> {
+            let mut effects = serde_json::json!({
+                "padding": 0.25,
+                "blur": false,
+                "shadow": 0.0,
+                "roundnessFrac": 0.0,
+                "motionBlur": 0.0
+            });
+            if let Some(lut_val) = color_lut {
+                effects.as_object_mut().unwrap().insert("colorLut".into(), lut_val);
+            }
+            let scene_json = serde_json::json!({
+                "clips": [],
+                "layout": {
+                    "preset": "no-webcam",
+                    "webcamSize": 1.0,
+                    "webcamShape": "rectangle",
+                    "webcamMirror": false,
+                    "webcamPosition": null,
+                    "webcamReactiveZoom": false,
+                    "screenRect": { "x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5 }
+                },
+                "effects": effects,
+                "background": { "kind": "color", "color": "#10d040" },
+                "zoomRegions": [],
+                "cursor": {
+                    "show": false,
+                    "size": 1.0,
+                    "smoothing": 0.0,
+                    "motionBlur": 0.0,
+                    "clickBounce": 0.0,
+                    "clipToBounds": false,
+                    "theme": "default"
+                },
+                "cropByClip": [],
+                "output": { "width": w, "height": h, "fps": null }
+            });
+            let scene = Scene::from_json(&scene_json.to_string()).expect("scene");
+            let comp = Compositor::new_sized(&gpu, w, h).expect("comp");
+            comp.set_live_params(live_params_from_scene(&scene));
+            comp.set_scene(Some(scene));
+            unsafe { comp.compose_frame(&*scr, &*scr, 0.0, &fx_cfg()) }.expect("compose");
+            let (_, _, rgba) = unsafe { comp.readback_direct() }.expect("readback");
+            rgba
+        };
+        let px = |buf: &[u8], x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * w + x) * 4) as usize;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+
+        let base = render_with_lut(None);
+        let zero = render_with_lut(Some(serde_json::json!({
+            "preset": "clean-bw",
+            "intensity": 0.0
+        })));
+        assert_eq!(base, zero, "intensity == 0.0 must be an exact pixel no-op");
+
+        let bw = render_with_lut(Some(serde_json::json!({
+            "preset": "clean-bw",
+            "intensity": 1.0
+        })));
+        // Footage left half (vivid coral) becomes neutral monochrome (R ~= G ~= B).
+        let bw_coral = px(&bw, 48, 64);
+        assert!(
+            bw_coral[0].abs_diff(bw_coral[1]) <= 2 && bw_coral[1].abs_diff(bw_coral[2]) <= 2,
+            "clean-bw must desaturate footage pixel: got {bw_coral:?}"
+        );
+        // Wallpaper outside screenRect stays exact pure green (uncorrupted by LUT!).
+        assert_eq!(
+            px(&bw, 8, 8),
+            px(&base, 8, 8),
+            "wallpaper background must never be altered by color LUT"
+        );
+
+        let warm = render_with_lut(Some(serde_json::json!({
+            "preset": "cinematic-warm",
+            "intensity": 1.0
+        })));
+        let warm_grey = px(&warm, 80, 64);
+        assert!(
+            warm_grey[0] > warm_grey[2] + 8,
+            "cinematic-warm must shift neutral grey footage toward R > B: got {warm_grey:?}"
+        );
+        assert_eq!(
+            px(&warm, 8, 8),
+            px(&base, 8, 8),
+            "wallpaper background must stay untouched under cinematic-warm"
+        );
     }
 }

@@ -47,6 +47,10 @@ fn main() {
             test_mid_stream_cancel_stops_turn_cleanly,
         ),
         (
+            "cancel_answers_pending_permission_requests",
+            test_cancel_answers_pending_permission_requests,
+        ),
+        (
             "auth_required_and_quota_429_remediation",
             test_auth_required_and_quota_429_remediation,
         ),
@@ -685,6 +689,57 @@ fn handle_mock_prompt_turn(
                 }),
             );
         }
+        "cancel_during_permission" => {
+            let ask_permission = |req_id: &str| -> Option<Value> {
+                let (tx, rx) = mpsc::channel();
+                if let Ok(mut slot) = client_reply_slot.lock() {
+                    *slot = Some(tx);
+                }
+                mock_send(
+                    stdout,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "method": "session/request_permission",
+                        "params": {
+                            "sessionId": "sess_mock_001",
+                            "toolCall": { "toolCallId": req_id, "name": "bash", "title": "Run shell command" },
+                            "options": [
+                                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                            ]
+                        }
+                    }),
+                );
+                rx.recv_timeout(Duration::from_secs(2)).ok()
+            };
+            let outcome = |reply: Option<Value>| {
+                reply.map_or("no reply".to_string(), |v| {
+                    v["result"]["outcome"]["outcome"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string()
+                })
+            };
+
+            let stop_reason = if turn_idx == 1 {
+                // The second request stands for one already on its way when the user pressed Stop.
+                let pending = outcome(ask_permission("perm-pending"));
+                let late = outcome(ask_permission("perm-late"));
+                if pending == "cancelled" && late == "cancelled" && cancelled.load(Ordering::SeqCst)
+                {
+                    "cancelled".to_string()
+                } else {
+                    format!("pending: {pending}, late: {late}")
+                }
+            } else {
+                outcome(ask_permission("perm-next-turn"))
+            };
+            mock_send(
+                stdout,
+                &json!({ "jsonrpc": "2.0", "id": rpc_id, "result": { "stopReason": stop_reason } }),
+            );
+        }
         "slow_cancel" => {
             if turn_idx == 1 {
                 for i in 0..50 {
@@ -1186,6 +1241,49 @@ fn test_mid_stream_cancel_stops_turn_cleanly() {
     assert_eq!(text, "post-cancel-ok");
 }
 
+fn test_cancel_answers_pending_permission_requests() {
+    let (client, rx) = spawn_mock(HarnessId::OpenCode, "cancel_during_permission", None);
+    let _ = client.initialize().expect("initialize");
+    let _ = recv_event(&rx, Duration::from_secs(3));
+    let session_id = client
+        .new_session(std::env::temp_dir(), vec![], None)
+        .expect("new_session");
+    let _ = recv_event(&rx, Duration::from_secs(3));
+
+    client
+        .send_prompt(&session_id, "Run a command", None)
+        .expect("turn 1");
+    let AcpEvent::PermissionRequest { request_id, .. } = recv_event(&rx, Duration::from_secs(5))
+    else {
+        panic!("expected a permission request");
+    };
+    client.cancel(&session_id).expect("cancel");
+    match recv_event(&rx, Duration::from_secs(5)) {
+        AcpEvent::TurnComplete { stop_reason } => assert_eq!(stop_reason, "cancelled"),
+        other => panic!("unexpected event after cancel: {other:?}"),
+    }
+    assert!(
+        client.respond_permission(&request_id, None, true).is_err(),
+        "a cancelled request must not be answered twice"
+    );
+
+    // The next turn asks for permission as usual.
+    client
+        .send_prompt(&session_id, "Try again", None)
+        .expect("turn 2");
+    let AcpEvent::PermissionRequest { request_id, .. } = recv_event(&rx, Duration::from_secs(5))
+    else {
+        panic!("expected a permission request");
+    };
+    client
+        .respond_permission(&request_id, None, true)
+        .expect("allow");
+    match recv_event(&rx, Duration::from_secs(5)) {
+        AcpEvent::TurnComplete { stop_reason } => assert_eq!(stop_reason, "selected"),
+        other => panic!("unexpected event in turn 2: {other:?}"),
+    }
+}
+
 fn test_auth_required_and_quota_429_remediation() {
     // Subtest A: auth_required (-32000) on ClaudeCode -> AuthRequired with `claude login` + fal fallback.
     {
@@ -1374,14 +1472,21 @@ fn test_cross_platform_detection_degraded_wizard_and_registry() {
         }
     };
 
-    // Setup Linux-style fake bin dir: `claude` without node/npx, `agy` ready, `opencode` managed.
-    touch(bin_dir.join("claude"));
-    touch(bin_dir.join("agy"));
+    // Setup Linux-style fake home/.local/bin (`agy` ready, `opencode` managed — placed in
+    // `home/.local/bin` rather than `current_path` so Windows drive letters `C:\...` are never
+    // split by Linux's `:` PATH separator), plus a hermetic Windows-style `isolated_env` for
+    // `MissingAdapter` / `NotInstalled` so host `/usr/bin/npx` or `/usr/local/bin/npx` on
+    // Linux/macOS machines with system Node installed never leaks into the test.
+    let linux_home = root.join("home");
+    touch(linux_home.join(".local").join("bin").join("agy"));
     touch(cfg_dir.join("tools").join("opencode").join("opencode"));
+    let isolated_bin = root.join("isolated_bin");
+    fs::create_dir_all(&isolated_bin).unwrap();
+    touch(isolated_bin.join("claude.exe"));
 
     let env = SearchEnv {
         os: TargetOs::Linux,
-        home_dir: Some(root.join("home")),
+        home_dir: Some(linux_home),
         config_dir: Some(cfg_dir.clone()),
         local_app_data: None,
         app_data: None,
@@ -1389,7 +1494,19 @@ fn test_cross_platform_detection_degraded_wizard_and_registry() {
         nvm_home: None,
         nvm_symlink: None,
         xdg_data_home: Some(root.join("xdg")),
-        current_path: Some(bin_dir.to_string_lossy().to_string()),
+        current_path: None,
+    };
+    let isolated_env = SearchEnv {
+        os: TargetOs::Windows,
+        home_dir: Some(root.join("home")),
+        config_dir: Some(cfg_dir.clone()),
+        local_app_data: None,
+        app_data: None,
+        program_files: None,
+        nvm_home: None,
+        nvm_symlink: None,
+        xdg_data_home: None,
+        current_path: Some(isolated_bin.to_string_lossy().to_string()),
     };
 
     // Ready managed OpenCode
@@ -1408,14 +1525,14 @@ fn test_cross_platform_detection_degraded_wizard_and_registry() {
             ..
         }
     ));
-    // MissingAdapter for ClaudeCode (claude exists, no claude-agent-acp, no node/npx)
+    // MissingAdapter for ClaudeCode (claude exists, no claude-agent-acp, no node/npx — hermetic)
     assert!(matches!(
-        detect_harness_with_env(HarnessId::ClaudeCode, &env, SandboxKind::None),
+        detect_harness_with_env(HarnessId::ClaudeCode, &isolated_env, SandboxKind::None),
         HarnessDetectionStatus::MissingAdapter { .. }
     ));
-    // NotInstalled for DeepSeekHarness
+    // NotInstalled for DeepSeekHarness (hermetic)
     assert!(matches!(
-        detect_harness_with_env(HarnessId::DeepSeekHarness, &env, SandboxKind::None),
+        detect_harness_with_env(HarnessId::DeepSeekHarness, &isolated_env, SandboxKind::None),
         HarnessDetectionStatus::NotInstalled {
             supports_managed_download: false,
             ..

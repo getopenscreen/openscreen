@@ -145,10 +145,14 @@ final class UiSpecParityTests: XCTestCase {
             comp.webcamChromaKeySimilarity = 0.45
             comp.cursorTheme = "touch"
             comp.cursorTouchTrail = true
+            comp.lutPreset = "teal-orange"
+            comp.lutIntensity = 0.75
         }
         let chromaScene = try XCTUnwrap(controller.buildSceneJSON())
         XCTAssertTrue(chromaScene.contains("\"touch\""))
         XCTAssertTrue(chromaScene.contains("\"touchTrail\":true"))
+        XCTAssertTrue(chromaScene.contains("\"colorLut\""))
+        XCTAssertTrue(chromaScene.contains("\"teal-orange\""))
 
         // 4. Unified ACP Chat timeline state, wizard badge classification, permission scopes & auth remediation
         let openCodeReady = AcpHarnessEntryDTO(
@@ -354,12 +358,16 @@ final class UiSpecParityTests: XCTestCase {
             "fx.background",
             "fx.format_and_fill",
             "fx.frame_and_polish",
+            "fx.color_lut",
             "lay.presets_and_transform",
+            "lay.pip_positioned_presets",
             "lay.onnx_bg_mode",
             "lay.bg_keying_method",
             "lay.framing_crop_interactive",
             "aud.controls",
             "insp.audio.echo_cancellation",
+            "aud.mix_to_mono",
+            "aud.loudness_preset",
             "cur.controls",
             "cur.touch_trail",
             "cur.click_sound",

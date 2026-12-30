@@ -168,7 +168,11 @@
 		"dual-frame": "並排",
 		"vertical-stack": "上下排列",
 		"camera-only": "僅攝影機",
-		"no-webcam": "僅螢幕"
+		"no-webcam": "僅螢幕",
+		"pip-bottom-right": "子母畫面 · 右下",
+		"pip-bottom-left": "子母畫面 · 左下",
+		"pip-top-left": "子母畫面 · 左上",
+		"pip-top-right": "子母畫面 · 右上"
 	},
 	"markerTitle": "標記於 {{time}}"
 }

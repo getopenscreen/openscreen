@@ -550,6 +550,8 @@ pub struct RecordingPrefs {
     pub recordings_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_locale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_theme: Option<String>,
 }
 
 pub const EDITOR_WINDOW_FILE: &str = "editor-window.json";
@@ -643,6 +645,7 @@ impl Default for RecordingPrefs {
             countdown_sec: 0,
             recordings_dir: None,
             ui_locale: None,
+            ui_theme: None,
         }
     }
 }
@@ -719,6 +722,8 @@ struct PersistedRecordingSettings {
     star_prompt_dismissed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ui_locale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_theme: Option<String>,
     #[serde(default)]
     transport_clock: openscreen_core::audio_live::TransportClockMode,
     #[serde(default)]
@@ -926,6 +931,7 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
                 countdown_sec: parsed.rec_countdown_sec,
                 recordings_dir: parsed.recordings_dir,
                 ui_locale: parsed.ui_locale,
+                ui_theme: parsed.ui_theme,
             };
             out.successful_exports = parsed.successful_exports;
             out.star_prompt_dismissed = parsed.star_prompt_dismissed;
@@ -1004,6 +1010,7 @@ pub fn save_persisted_settings(
             successful_exports: settings.successful_exports,
             star_prompt_dismissed: settings.star_prompt_dismissed,
             ui_locale: settings.recording_prefs.ui_locale.clone(),
+            ui_theme: settings.recording_prefs.ui_theme.clone(),
             transport_clock: settings.transport_clock,
             export_credit: settings.export_credit,
         })?,
@@ -4035,11 +4042,10 @@ pub(crate) fn select_h264_encoder_args(ffmpeg: &Path) -> &'static [&'static str]
     }
 }
 
-/// Scrub-friendly H.264 encoder flags (`-g 12`, zero B-frames where supported) so AI avatar and
-/// lip-sync clips downloaded from cloud models (often encoded with a single keyframe at `0.0s`
-/// and B-frames) seek and scrub smoothly at 60 fps in the native compositor.
-pub(crate) fn select_scrub_h264_encoder_args(ffmpeg: &Path) -> Vec<&'static str> {
-    let base = select_h264_encoder_args(ffmpeg);
+/// Scrub-friendly H.264 encoder flags (`-g 12`, zero B-frames where supported) so AI avatar,
+/// lip-sync, and static freeze-hold clips seek and scrub smoothly at 60 fps in the native
+/// compositor instead of defaulting to infinite GOP (`libopenh264` `g=-1` / `keyframes=1`).
+fn select_scrub_h264_encoder_args_from_base(base: &[&'static str]) -> Vec<&'static str> {
     let enc = base.get(1).copied().unwrap_or("");
     match enc {
         "libx264" => vec![
@@ -4076,6 +4082,19 @@ pub(crate) fn select_scrub_h264_encoder_args(ffmpeg: &Path) -> Vec<&'static str>
             v
         }
     }
+}
+
+#[cfg(test)]
+fn select_scrub_h264_encoder_args_from_list(
+    encoders_output: &str,
+    is_macos: bool,
+) -> Vec<&'static str> {
+    let base = select_h264_encoder_args_from_list(encoders_output, is_macos);
+    select_scrub_h264_encoder_args_from_base(base)
+}
+
+pub(crate) fn select_scrub_h264_encoder_args(ffmpeg: &Path) -> Vec<&'static str> {
+    select_scrub_h264_encoder_args_from_base(select_h264_encoder_args(ffmpeg))
 }
 
 /// Build an LGPL-compliant freeze-frame `.mp4` clip (`ext:synth_N.mp4`) holding the cut frame of
@@ -4163,7 +4182,7 @@ pub(crate) fn build_freeze_frame_from_window(
         cmd.args(["-map", "1:a"]);
     }
 
-    cmd.args(select_h264_encoder_args(&ffmpeg));
+    cmd.args(select_scrub_h264_encoder_args(&ffmpeg));
     cmd.args(["-pix_fmt", "yuv420p"]);
     if audio_wav_path.is_some_and(Path::is_file) {
         cmd.args(["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"]);
@@ -5954,6 +5973,7 @@ mod tests {
                 countdown_sec: 3,
                 recordings_dir: Some("D:\\Captures".into()),
                 ui_locale: Some("fr".into()),
+                ui_theme: Some("light".into()),
             },
             ..Default::default()
         };
@@ -6351,6 +6371,79 @@ mod tests {
             select_h264_encoder_args_from_list(minimal, false),
             &["-c:v", "mpeg4", "-q:v", "3"]
         );
+    }
+
+    #[test]
+    fn build_freeze_frame_uses_scrub_h264_encoder_args_with_short_gop() {
+        let win_lgpl = " V..... libopenh264          OpenH264 H.264\n V.S... mpeg4                MPEG-4\n";
+        let win_args = select_scrub_h264_encoder_args_from_list(win_lgpl, false);
+        assert_eq!(win_args, vec!["-c:v", "libopenh264", "-g", "12", "-b:v", "6M"]);
+
+        let linux_sys = " V....D libx264              libx264 H.264 / AVC\n";
+        let linux_args = select_scrub_h264_encoder_args_from_list(linux_sys, false);
+        assert!(linux_args.windows(2).any(|w| w == ["-g", "12"]));
+        assert!(linux_args.windows(2).any(|w| w == ["-bf", "0"]));
+
+        let mac_vt = " V....D h264_videotoolbox    VideoToolbox H.264\n";
+        let mac_args = select_scrub_h264_encoder_args_from_list(mac_vt, true);
+        assert!(mac_args.windows(2).any(|w| w == ["-g", "12"]));
+        assert!(mac_args.windows(2).any(|w| w == ["-bf", "0"]));
+
+        let minimal = " A....D aac                  AAC\n";
+        let fallback_args = select_scrub_h264_encoder_args_from_list(minimal, false);
+        assert!(fallback_args.windows(2).any(|w| w == ["-g", "12"]));
+
+        // When bundled ffmpeg is available, verify `build_freeze_frame_from_window` produces a
+        // multi-keyframe clip (short GOP `-g 12`) rather than a 1-keyframe infinite-GOP file.
+        if let Some(ffmpeg) = find_ffmpeg_binary() {
+            let dir = std::env::temp_dir().join(format!(
+                "os_freeze_gop_{}",
+                openscreen_core::store::next_unique_id("g")
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let out_mp4 = dir.join("freeze_gop12.mp4");
+            build_freeze_frame_from_window(
+                None,
+                0.0..=0.0,
+                None,
+                2.0,
+                320,
+                180,
+                30.0,
+                &out_mp4,
+            )
+            .unwrap();
+            assert!(out_mp4.is_file());
+
+            // Count decoded I-frames using ffmpeg's `select=eq(pict_type,I),showinfo` filter.
+            let mut probe = std::process::Command::new(&ffmpeg);
+            configure_hidden_command(&mut probe);
+            let out = probe
+                .args(["-hide_banner", "-i"])
+                .arg(&out_mp4)
+                .args([
+                    "-vf",
+                    "select=eq(pict_type\\,I),showinfo",
+                    "-vsync",
+                    "vfr",
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "ffmpeg I-frame probe failed");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let iframes = stderr
+                .lines()
+                .filter(|line| line.contains("Parsed_showinfo_") && line.contains(" n:"))
+                .count();
+            assert!(
+                iframes >= 4,
+                "2.0s @ 30fps freeze hold with `-g 12` must emit >= 4 keyframes (got {iframes})"
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

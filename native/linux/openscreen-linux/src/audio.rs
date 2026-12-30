@@ -58,6 +58,11 @@ pub fn doc_echo_cancellation_enabled(doc: &AxcutDocument) -> bool {
     take_sounds::echo_cancellation_enabled(doc)
 }
 
+/// Read `legacyEditor["mixToMono"]` (defaults to `false`, `Issue #1868`).
+pub fn doc_mix_to_mono_enabled(doc: &AxcutDocument) -> bool {
+    doc.mix_to_mono()
+}
+
 /// Real-time Studio Neural Voice Enhance DSP delegating to the canonical SSOT implementation in
 /// `openscreen_core::audio_dsp::VoiceEnhanceDsp` (DeepFilterNet3 48 kHz + Vocal Clarity Chain).
 #[derive(Debug, Clone)]
@@ -401,6 +406,9 @@ impl LiveAudioEngine {
             }
         }
         let mut mixed = mix_pcm_buffers(&mix_inputs, out_len);
+        if doc_mix_to_mono_enabled(doc) {
+            openscreen_core::audio_dsp::mix_interleaved_stereo_to_mono(&mut mixed);
+        }
         if doc_voice_enhance_enabled(doc) {
             self.voice_dsp
                 .process_interleaved(&mut mixed, CHANNELS as usize);
@@ -424,6 +432,7 @@ pub struct LiveAudioWorker {
     pub atomic_clock: Arc<AtomicPlaybackClock>,
     doc_slot: Arc<Mutex<Arc<AxcutDocument>>>,
     voice_enhance_flag: Arc<AtomicBool>,
+    mix_to_mono_flag: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     _worker: Option<JoinHandle<()>>,
 }
@@ -432,12 +441,14 @@ impl LiveAudioWorker {
     pub fn spawn(initial_doc: AxcutDocument, use_real_sink: bool) -> Self {
         let atomic_clock = Arc::new(AtomicPlaybackClock::new());
         let voice_enhance_flag = Arc::new(AtomicBool::new(doc_voice_enhance_enabled(&initial_doc)));
+        let mix_to_mono_flag = Arc::new(AtomicBool::new(doc_mix_to_mono_enabled(&initial_doc)));
         let doc_slot = Arc::new(Mutex::new(Arc::new(initial_doc)));
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         let clock_w = Arc::clone(&atomic_clock);
         let doc_w = Arc::clone(&doc_slot);
         let ve_w = Arc::clone(&voice_enhance_flag);
+        let mono_w = Arc::clone(&mix_to_mono_flag);
         let stop_w = Arc::clone(&stop_flag);
 
         let worker = std::thread::Builder::new()
@@ -504,6 +515,7 @@ impl LiveAudioWorker {
                         let end_t = master.timeline_sec;
 
                         let voice_enhance_on = ve_w.load(Ordering::Acquire);
+                        let mix_to_mono_on = mono_w.load(Ordering::Acquire);
                         if voice_enhance_on != prev_ve {
                             voice_dsp.reset();
                             prev_ve = voice_enhance_on;
@@ -513,6 +525,7 @@ impl LiveAudioWorker {
                             &start_plan,
                             QUANTUM_SAMPLES,
                             voice_enhance_on,
+                            mix_to_mono_on,
                             &mut voice_dsp,
                         );
                         // Non-fatal audio write (headless/device disconnect degrades gracefully)
@@ -551,6 +564,7 @@ impl LiveAudioWorker {
             atomic_clock,
             doc_slot,
             voice_enhance_flag,
+            mix_to_mono_flag,
             stop_flag,
             _worker: worker,
         }
@@ -559,6 +573,8 @@ impl LiveAudioWorker {
     pub fn update_document(&self, doc: &AxcutDocument) {
         self.voice_enhance_flag
             .store(doc_voice_enhance_enabled(doc), Ordering::Release);
+        self.mix_to_mono_flag
+            .store(doc_mix_to_mono_enabled(doc), Ordering::Release);
         if doc_echo_cancellation_enabled(doc) {
             let _ = openscreen_app::aec_cache::poll_aec_for_doc(doc);
         }
@@ -572,6 +588,15 @@ impl LiveAudioWorker {
 
     pub fn is_voice_enhance_enabled(&self) -> bool {
         self.voice_enhance_flag.load(Ordering::Acquire)
+    }
+
+    /// Toggle live Mix Stereo -> Mono instantaneously via lock-free atomic flag (`Issue #1868`).
+    pub fn set_mix_to_mono(&self, enabled: bool) {
+        self.mix_to_mono_flag.store(enabled, Ordering::Release);
+    }
+
+    pub fn is_mix_to_mono_enabled(&self) -> bool {
+        self.mix_to_mono_flag.load(Ordering::Acquire)
     }
 
     pub fn request_seek(&self, sec: f64) {
@@ -1136,6 +1161,7 @@ impl PcmCache {
         plan: &AudioMixerPlan,
         len: usize,
         voice_enhance: bool,
+        mix_to_mono: bool,
         voice_dsp: &mut VoiceEnhanceDsp,
     ) -> Vec<f32> {
         let split_voice_enhance = voice_enhance
@@ -1147,12 +1173,19 @@ impl PcmCache {
         let (mut mixed, mut other) = self.mix_raw_split(doc, plan, len, split_voice_enhance);
         if split_voice_enhance {
             self.mix_clicks(doc, plan.timeline_sec, &mut other);
+            if mix_to_mono {
+                openscreen_core::audio_dsp::mix_interleaved_stereo_to_mono(&mut mixed);
+                openscreen_core::audio_dsp::mix_interleaved_stereo_to_mono(&mut other);
+            }
             voice_dsp.process_interleaved(&mut mixed, CHANNELS as usize);
             for (dst, src) in mixed.iter_mut().zip(&other) {
                 *dst += *src;
             }
         } else {
             self.mix_clicks(doc, plan.timeline_sec, &mut mixed);
+            if mix_to_mono {
+                openscreen_core::audio_dsp::mix_interleaved_stereo_to_mono(&mut mixed);
+            }
             if voice_enhance {
                 voice_dsp.process_interleaved(&mut mixed, CHANNELS as usize);
             }
@@ -1166,7 +1199,7 @@ impl PcmCache {
     #[cfg(test)]
     fn mix(&mut self, doc: &AxcutDocument, plan: &AudioMixerPlan, len: usize) -> Vec<f32> {
         let mut dummy = VoiceEnhanceDsp::new(SAMPLE_RATE_HZ);
-        self.mix_with_voice_enhance(doc, plan, len, false, &mut dummy)
+        self.mix_with_voice_enhance(doc, plan, len, false, doc_mix_to_mono_enabled(doc), &mut dummy)
     }
 }
 
@@ -1395,9 +1428,12 @@ mod tests {
         doc.legacy_editor = Some(serde_json::json!({ "voiceEnhance": false }));
         worker.update_document(&doc);
         assert!(!worker.is_voice_enhance_enabled());
-        doc.legacy_editor = Some(serde_json::json!({ "voiceEnhance": true }));
+        doc.legacy_editor = Some(serde_json::json!({ "voiceEnhance": true, "mixToMono": true }));
         worker.update_document(&doc);
         assert!(worker.is_voice_enhance_enabled());
+        assert!(worker.is_mix_to_mono_enabled());
+        worker.set_mix_to_mono(false);
+        assert!(!worker.is_mix_to_mono_enabled());
     }
 
     fn estimate_freq_hz_zero_crossings(stereo: &[f32], sample_rate: u32) -> f64 {
@@ -1485,6 +1521,10 @@ mod tests {
                     playback_rate: rate,
                     primary_muted: false,
                     primary_gain: 1.0,
+                    mix_to_mono: false,
+                    loudness_preset: openscreen_core::document::LoudnessPreset::default(),
+                    loudness_target_lufs: openscreen_core::document::LoudnessPreset::default()
+                        .target_lufs(),
                     tracks: Vec::new(),
                 };
                 output.extend_from_slice(&cache.mix(&doc, &plan, quantum_samples));

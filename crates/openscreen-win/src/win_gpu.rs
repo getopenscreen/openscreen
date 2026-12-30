@@ -3038,11 +3038,12 @@ impl ZeroCopyGpuPipeline {
     }
 
     /// Draw the mini layout schematic (`Layouts.module.css:.mini`) for both `LayoutPresetTile`
-    /// and `LayoutLane` segment pills.
+    /// and `LayoutLane` segment pills, placing the PiP bubble in its exact corner/edge (`#1627`).
     pub(crate) unsafe fn draw_layout_preset_mini(
         &self,
         scheme_r: RectF,
         preset: CamLayoutPreset,
+        pip_anchor: Option<openscreen_core::document::CameraAnchor>,
         alpha: f32,
     ) -> Result<()> {
         let a = alpha.clamp(0.0, 1.0);
@@ -3054,12 +3055,16 @@ impl ZeroCopyGpuPipeline {
         match preset {
             CamLayoutPreset::PictureInPicture => {
                 let rad = (scheme_r.height * 0.19).clamp(2.2, 4.0);
+                let (fx, fy) = pip_anchor
+                    .unwrap_or(openscreen_core::document::CameraAnchor::BottomRight)
+                    .fractions();
+                let pad_x = rad + 2.5;
+                let pad_y = rad + 2.2;
+                let cx = scheme_r.x + pad_x + fx * (scheme_r.width - 2.0 * pad_x).max(0.0);
+                let cy = scheme_r.y + pad_y + fy * (scheme_r.height - 2.0 * pad_y).max(0.0);
                 self.d2d_context.FillEllipse(
                     &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: scheme_r.x + scheme_r.width - rad - 2.5,
-                            y: scheme_r.y + scheme_r.height - rad - 2.2,
-                        },
+                        point: D2D_POINT_2F { x: cx, y: cy },
                         radiusX: rad,
                         radiusY: rad,
                     },
@@ -4427,19 +4432,35 @@ impl ZeroCopyGpuPipeline {
 
         // Status toast pill (if any action banner triggered)
         if let Some(msg) = &state.status_banner {
-            let toast_r = RectF {
-                x: vp.x + (vp.width - 280.0) * 0.5,
-                y: vp.y + 8.0,
-                width: 280.0,
-                height: 26.0,
-            };
+            let measured_w = self.measure_text_width(
+                msg,
+                11.5,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                &state.locale,
+            );
+            let toast_r = compute_status_banner_rect(
+                RectF {
+                    x: vp.x,
+                    y: vp.y,
+                    width: vp.width,
+                    height: vp.height,
+                },
+                measured_w,
+            );
             let tbg = self.make_brush(tokens.surface_1.with_alpha(0.95))?;
             let tbrd = self.make_brush(tokens.accent_border)?;
             self.fill_round(toast_r, 8.0, &tbg);
             self.stroke_round(toast_r, 8.0, &tbrd, 1.0);
-            self.draw_text(
+            let text_r = RectF {
+                x: toast_r.x + 10.0,
+                y: toast_r.y,
+                width: (toast_r.width - 20.0).max(40.0),
+                height: toast_r.height,
+            };
+            self.draw_text_ellipsized(
                 msg,
-                toast_r,
+                text_r,
                 11.5,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 FontFamilyKind::Ui,
@@ -9183,10 +9204,20 @@ impl ZeroCopyGpuPipeline {
                     )?;
                 }
                 PanelControlKind::LayoutPresetTile => {
-                    let (preset, disabled) = match ctrl.visual {
-                        ControlVisual::CamPreset(p) => (Some(p), false),
-                        ControlVisual::CamPresetDisabled(p) => (Some(p), true),
-                        _ => (None, false),
+                    let (preset, pip_anchor, disabled) = match ctrl.visual {
+                        ControlVisual::CamPreset(p) => (Some(p), None, false),
+                        ControlVisual::CamPresetDisabled(p) => (Some(p), None, true),
+                        ControlVisual::LayoutTile(t) => (
+                            Some(crate::ui_model::core_to_cam_preset(t.preset())),
+                            t.pip_anchor(),
+                            false,
+                        ),
+                        ControlVisual::LayoutTileDisabled(t) => (
+                            Some(crate::ui_model::core_to_cam_preset(t.preset())),
+                            t.pip_anchor(),
+                            true,
+                        ),
+                        _ => (None, None, false),
                     };
                     let hov = !disabled && is_hov(ctrl.rect);
                     let alpha = if disabled { 0.45 } else { 1.0 };
@@ -9228,7 +9259,7 @@ impl ZeroCopyGpuPipeline {
                         height: sh,
                     };
                     if let Some(p) = preset {
-                        self.draw_layout_preset_mini(scheme_r, p, alpha)?;
+                        self.draw_layout_preset_mini(scheme_r, p, pip_anchor, alpha)?;
                     }
                     if show_label {
                         self.draw_text(
@@ -11341,12 +11372,14 @@ impl ZeroCopyGpuPipeline {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn draw_text_wrapped_center(
+    pub(crate) unsafe fn draw_text_wrapped_aligned(
         &self,
         text: &str,
         rect: RectF,
         font_size: f32,
         weight: DWRITE_FONT_WEIGHT,
+        family: FontFamilyKind,
+        align: TextAlignKind,
         color: RgbaColor,
         locale: &str,
     ) -> Result<()> {
@@ -11358,8 +11391,8 @@ impl ZeroCopyGpuPipeline {
             locale,
             font_size,
             weight,
-            FontFamilyKind::Ui,
-            TextAlignKind::Natural,
+            family,
+            align,
             TextWrapMode::WrapCenter,
             rect.width,
             rect.height,
@@ -11375,6 +11408,28 @@ impl ZeroCopyGpuPipeline {
             D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
         );
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn draw_text_wrapped_center(
+        &self,
+        text: &str,
+        rect: RectF,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        color: RgbaColor,
+        locale: &str,
+    ) -> Result<()> {
+        self.draw_text_wrapped_aligned(
+            text,
+            rect,
+            font_size,
+            weight,
+            FontFamilyKind::Ui,
+            TextAlignKind::Natural,
+            color,
+            locale,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -11937,6 +11992,45 @@ impl ZeroCopyGpuPipeline {
             Ok((_, w)) => w,
             Err(_) => (text.chars().count() as f32) * font_size * 0.56,
         }
+    }
+
+    /// Measure multi-line wrapped text `(width, height)` inside `(max_w, max_h)` using DirectWrite
+    /// `IDWriteTextLayout` (`WrapCenter`) and `DWRITE_TEXT_METRICS`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn measure_wrapped_text_box(
+        &self,
+        text: &str,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        family: FontFamilyKind,
+        align: TextAlignKind,
+        locale: &str,
+        max_w: f32,
+        max_h: f32,
+    ) -> (f32, f32) {
+        let clamp_w = max_w.max(1.0);
+        let clamp_h = max_h.max(1.0);
+        if let Ok(layout) = self.create_styled_text_layout(
+            text,
+            locale,
+            font_size,
+            weight,
+            family,
+            align,
+            TextWrapMode::WrapCenter,
+            clamp_w,
+            clamp_h,
+        ) {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
+                let mw = metrics.widthIncludingTrailingWhitespace.max(metrics.width);
+                let mh = metrics.height;
+                return (mw, mh);
+            }
+        }
+        let approx_w = (text.chars().count() as f32) * font_size * 0.56;
+        let lines = (approx_w / clamp_w).ceil().max(1.0);
+        (approx_w.min(clamp_w), (lines * font_size * 1.35).min(clamp_h))
     }
 
     pub fn create_text_layout(
@@ -12725,6 +12819,20 @@ fn preview_wallpaper_anim_override(_state: &EditorPilotState) -> Option<f64> {
     None
 }
 
+/// Compute centered dynamic-width Editor status banner toast rect inside viewport `vp`.
+pub(crate) fn compute_status_banner_rect(vp: RectF, measured_w: f32) -> RectF {
+    let pad_x = 14.0_f32;
+    let max_toast_w = (vp.width - 24.0).max(200.0);
+    let min_toast_w = 160.0_f32.min(max_toast_w);
+    let toast_w = (measured_w.ceil() + pad_x * 2.0).clamp(min_toast_w, max_toast_w);
+    RectF {
+        x: (vp.x + (vp.width - toast_w) * 0.5).round(),
+        y: (vp.y + 8.0).round(),
+        width: toast_w.round(),
+        height: 26.0,
+    }
+}
+
 #[cfg(test)]
 mod perf_regression_tests {
     use super::*;
@@ -13129,5 +13237,46 @@ mod perf_regression_tests {
         st.wallpaper_value = "linear-gradient(135deg, #0f172a, #1e293b)".into();
         st.wallpaper_motion = crate::ui_model::WallpaperMotionKind::None;
         assert_eq!(preview_wallpaper_anim_override(&st), None);
+    }
+
+    #[test]
+    fn status_banner_toast_sizes_dynamically_without_280px_clipping() {
+        let gpu = ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
+        let vp = RectF {
+            x: 100.0,
+            y: 40.0,
+            width: 960.0,
+            height: 540.0,
+        };
+        let short_w = gpu.measure_text_width(
+            "Saved",
+            11.5,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            FontFamilyKind::Ui,
+            "en",
+        );
+        let short_r = compute_status_banner_rect(vp, short_w);
+        assert!(short_r.width >= 160.0 && short_r.width < 280.0);
+
+        let long_msg = "Mise à jour v3.0.0-rc.18 prête (version actuelle v3.0.0-rc.17). Cliquez sur Mettre à jour pour redémarrer.";
+        let long_w = gpu.measure_text_width(
+            long_msg,
+            11.5,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            FontFamilyKind::Ui,
+            "fr",
+        );
+        let long_r = compute_status_banner_rect(vp, long_w);
+        assert!(
+            long_r.width > 280.0,
+            "long French status banner must grow beyond legacy fixed 280px (got {})",
+            long_r.width
+        );
+        assert!(
+            long_r.width <= (vp.width - 24.0).max(200.0) + 1.0,
+            "status banner must clamp within viewport minus 24px margin"
+        );
+        assert!(long_r.x >= vp.x + 11.0);
+        assert!(long_r.x + long_r.width <= vp.x + vp.width - 11.0);
     }
 }

@@ -1302,6 +1302,82 @@ pub unsafe extern "C" fn os_voice_enhance_destroy(handle: *mut OsVoiceEnhanceHan
     }
 }
 
+/// Downmix `frame_count` planar stereo frames `(left, right)` in place to balanced mono
+/// (`m = 0.5 * (L + R)` into both channels, `Issue #1868`).
+///
+/// # Safety
+/// `left` and `right` must each be valid for `frame_count` writable `f32`s.
+#[no_mangle]
+pub unsafe extern "C" fn os_audio_mix_planar_stereo_to_mono(
+    left: *mut f32,
+    right: *mut f32,
+    frame_count: usize,
+) {
+    if !left.is_null() && !right.is_null() && frame_count > 0 {
+        let l = unsafe { std::slice::from_raw_parts_mut(left, frame_count) };
+        let r = unsafe { std::slice::from_raw_parts_mut(right, frame_count) };
+        crate::audio_dsp::mix_planar_stereo_slices_to_mono(l, r);
+    }
+}
+
+/// Downmix `sample_count` interleaved stereo `f32` samples `[L0, R0, ...]` in place to
+/// balanced mono (`m = 0.5 * (L + R)`, `Issue #1868`).
+///
+/// # Safety
+/// `samples` must be valid for `sample_count` writable `f32`s.
+#[no_mangle]
+pub unsafe extern "C" fn os_audio_mix_interleaved_stereo_to_mono(
+    samples: *mut f32,
+    sample_count: usize,
+) {
+    if !samples.is_null() && sample_count >= 2 {
+        let slice = unsafe { std::slice::from_raw_parts_mut(samples, sample_count) };
+        crate::audio_dsp::mix_interleaved_stereo_to_mono(slice);
+    }
+}
+
+/// Returns `true` when `doc` has Mix Stereo → Mono (`legacyEditor.mixToMono`) enabled.
+///
+/// # Safety
+/// `doc` must be null or a valid `OsDocument` pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_document_mix_to_mono(doc: *const OsDocument) -> bool {
+    let Some(doc) = (unsafe { doc.as_ref() }) else {
+        return false;
+    };
+    doc.doc.mix_to_mono()
+}
+
+/// Export the resolved loudness preset and LUFS target of `doc` as JSON
+/// (`{"loudnessPreset":"podcast","loudnessTargetLufs":-16.0}`).
+///
+/// # Safety
+/// `doc` must be a valid `OsDocument` pointer and `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_document_loudness_preset_json(
+    doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(doc) = (unsafe { doc.as_ref() }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null doc");
+    };
+    let preset = doc.doc.loudness_preset();
+    let payload = serde_json::json!({
+        "loudnessPreset": preset.as_str(),
+        "loudnessTargetLufs": preset.target_lufs(),
+    });
+    match serde_json::to_string(&payload) {
+        Ok(s) => {
+            unsafe { *out_json = OsOwnedStr::from_string(s) };
+            OsStatus::ok()
+        }
+        Err(e) => OsStatus::err(OsStatusCode::Internal, e.to_string()),
+    }
+}
+
 /// Compute the canonical v2.5 single-color gradient CSS string (`oneColorGradient`).
 ///
 /// # Safety
@@ -1531,6 +1607,17 @@ pub unsafe extern "C" fn os_document_timeline_pills_json(
     }
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
+    struct LayoutPillDto {
+        start: f64,
+        end: f64,
+        ids: Vec<String>,
+        identity: String,
+        preset: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pip_anchor: Option<String>,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
     struct TrimPillDto {
         start: f64,
         end: f64,
@@ -1549,7 +1636,7 @@ pub unsafe extern "C" fn os_document_timeline_pills_json(
     struct TimelinePillsDto {
         zooms: Vec<RegionPillDto>,
         annotations: Vec<RegionPillDto>,
-        layouts: Vec<RegionPillDto>,
+        layouts: Vec<LayoutPillDto>,
         trims: Vec<TrimPillDto>,
         speeds: Vec<SpeedPillDto>,
         coalesce_epsilon_sec: f64,
@@ -1562,6 +1649,21 @@ pub unsafe extern "C" fn os_document_timeline_pills_json(
         );
     }
     let d = &unsafe { &*doc }.doc;
+    let layouts = if d.layout_regions.as_ref().is_none_or(Vec::is_empty) {
+        Vec::new()
+    } else {
+        crate::layout_regions::layout_runs(d)
+            .into_iter()
+            .map(|p| LayoutPillDto {
+                start: p.start,
+                end: p.end,
+                ids: p.ids,
+                identity: p.identity,
+                preset: p.member.preset.as_str().to_owned(),
+                pip_anchor: p.member.pip_anchor.map(|a| a.as_str().to_owned()),
+            })
+            .collect()
+    };
     let payload = TimelinePillsDto {
         zooms: crate::timeline::pills::region_pills(&d.zoom_ranges)
             .into_iter()
@@ -1581,15 +1683,7 @@ pub unsafe extern "C" fn os_document_timeline_pills_json(
                 identity: p.identity,
             })
             .collect(),
-        layouts: crate::timeline::pills::region_pills(d.layout_regions.as_deref().unwrap_or(&[]))
-            .into_iter()
-            .map(|p| RegionPillDto {
-                start: p.start,
-                end: p.end,
-                ids: p.ids,
-                identity: p.identity,
-            })
-            .collect(),
+        layouts,
         trims: crate::timeline::pills::trim_pills(d)
             .into_iter()
             .map(|p| TrimPillDto {
@@ -1757,6 +1851,58 @@ pub unsafe extern "C" fn os_export_made_with_share_url(out_url: *mut OsOwnedStr)
     OsStatus::ok()
 }
 
+/// Serialize the canonical built-in LUT presets catalog as JSON (`#1869`).
+///
+/// # Safety
+/// `out_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_lut_list_builtins_json(out_json: *mut OsOwnedStr) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_json in os_lut_list_builtins_json",
+        );
+    }
+    match serde_json::to_string(crate::lut::BUILTIN_LUT_PRESETS) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Validate an Adobe `.cube` LUT file on disk and return its summary JSON (`#1869`).
+///
+/// # Safety
+/// `path_ptr` must be valid for `path_len` UTF-8 bytes and `out_summary_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_lut_validate_cube_file(
+    path_ptr: *const c_char,
+    path_len: usize,
+    out_summary_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_summary_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_summary_json in os_lut_validate_cube_file",
+        );
+    }
+    let Some(path_str) = (unsafe { slice_to_utf8(path_ptr, path_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 LUT file path");
+    };
+    match crate::lut::validate_cube_file(std::path::Path::new(path_str)) {
+        Ok(summary) => match serde_json::to_string(&summary) {
+            Ok(json) => {
+                unsafe { *out_summary_json = OsOwnedStr::from_string(json) };
+                OsStatus::ok()
+            }
+            Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+        },
+        Err(err) => OsStatus::err(OsStatusCode::ValidationError, format!("{err:#}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1907,7 +2053,98 @@ mod tests {
                     .to_string();
             assert!(pills_s.contains("\"coalesceEpsilonSec\":0.001"));
             os_str_free(pills_out);
+
+            // Mix-to-Mono & Loudness Preset C-ABI verification (#1868, #1853)
+            assert!(!os_document_mix_to_mono(doc_ptr));
+            let mut lufs_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_document_loudness_preset_json(doc_ptr, &mut lufs_out).code,
+                OsStatusCode::Ok
+            );
+            let lufs_s =
+                std::str::from_utf8(slice::from_raw_parts(lufs_out.ptr as *const u8, lufs_out.len))
+                    .unwrap()
+                    .to_string();
+            assert!(lufs_s.contains("\"loudnessPreset\":\"podcast\""));
+            assert!(lufs_s.contains("-16.0"));
+            os_str_free(lufs_out);
+
+            let mut left = [0.0_f32, 0.0, 0.0];
+            let mut right = [0.8_f32, -0.4, 0.2];
+            os_audio_mix_planar_stereo_to_mono(left.as_mut_ptr(), right.as_mut_ptr(), 3);
+            assert_eq!(left, [0.4, -0.2, 0.1]);
+            assert_eq!(right, [0.4, -0.2, 0.1]);
+
+            let mut inter = [0.0_f32, 0.6, -0.8, 0.0];
+            os_audio_mix_interleaved_stereo_to_mono(inter.as_mut_ptr(), 4);
+            assert_eq!(inter, [0.3, 0.3, -0.4, -0.4]);
+
             os_document_destroy(doc_ptr);
         }
+    }
+
+    #[test]
+    fn lut_ffi_exports_list_builtins_and_validate_cube_files() {
+        let valid_path = std::env::temp_dir().join(format!(
+            "openscreen-core-ffi-lut-valid-{}.cube",
+            std::process::id()
+        ));
+        let invalid_path = std::env::temp_dir().join(format!(
+            "openscreen-core-ffi-lut-invalid-{}.cube",
+            std::process::id()
+        ));
+        let valid_cube = "\
+            TITLE \"FFI Valid Cube\"\n\
+            LUT_3D_SIZE 2\n\
+            0 0 0\n1 0 0\n0 1 0\n1 1 0\n\
+            0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        std::fs::write(&valid_path, valid_cube).unwrap();
+        std::fs::write(&invalid_path, "LUT_3D_SIZE 2\n0 0 0\n").unwrap();
+
+        unsafe {
+            let mut builtins = OsOwnedStr::empty();
+            assert_eq!(os_lut_list_builtins_json(&mut builtins).code, OsStatusCode::Ok);
+            let builtins_s = std::str::from_utf8(slice::from_raw_parts(
+                builtins.ptr as *const u8,
+                builtins.len,
+            ))
+            .unwrap()
+            .to_string();
+            assert!(builtins_s.contains("\"crisp-studio\""));
+            assert!(builtins_s.contains("\"clean-bw\""));
+            os_str_free(builtins);
+
+            let valid_s = valid_path.to_string_lossy().to_string();
+            let mut summary = OsOwnedStr::empty();
+            let st_ok = os_lut_validate_cube_file(
+                valid_s.as_ptr() as *const c_char,
+                valid_s.len(),
+                &mut summary,
+            );
+            assert_eq!(st_ok.code, OsStatusCode::Ok);
+            let sum_s = std::str::from_utf8(slice::from_raw_parts(
+                summary.ptr as *const u8,
+                summary.len,
+            ))
+            .unwrap()
+            .to_string();
+            assert!(sum_s.contains("\"title\":\"FFI Valid Cube\""));
+            assert!(sum_s.contains("\"sourceSize\":2"));
+            assert!(sum_s.contains("\"packedSize\":2"));
+            os_str_free(summary);
+
+            let invalid_s = invalid_path.to_string_lossy().to_string();
+            let mut err_summary = OsOwnedStr::empty();
+            let st_err = os_lut_validate_cube_file(
+                invalid_s.as_ptr() as *const c_char,
+                invalid_s.len(),
+                &mut err_summary,
+            );
+            assert_eq!(st_err.code, OsStatusCode::ValidationError);
+            os_str_free(st_err.message);
+        }
+
+        let _ = std::fs::remove_file(&valid_path);
+        let _ = std::fs::remove_file(&invalid_path);
     }
 }

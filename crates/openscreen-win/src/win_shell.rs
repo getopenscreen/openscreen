@@ -2,7 +2,8 @@
 //! - Editor window (`WS_OVERLAPPEDWINDOW`) with `DirectComposition` zero-copy presenter,
 //!   HiDPI (`GetDpiForWindow`), dynamic `WM_SIZE` resize, Windows 11 dark titlebar (`DWM`),
 //!   live mouse hover/drag, UI Automation (`uia.rs`), and `WM_IME_*` composition
-//! - Click-through HUD (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`)
+//! - Click-through HUD (`WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP`,
+//!   `WS_POPUP | WS_MINIMIZEBOX`, dynamic `WS_EX_LAYERED | WS_EX_TRANSPARENT`)
 //!   with `SetWindowDisplayAffinity` (`WDA_EXCLUDEFROMCAPTURE` / `OPENSCREEN_DISABLE_CONTENT_PROTECTION=1`)
 //! - System Tray (`Shell_NotifyIconW`) & Global Hotkey (`Ctrl+Shift+O` via `RegisterHotKey`)
 
@@ -68,7 +69,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
     IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
     MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
-    NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSCREEN,
+    NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SHOW_WINDOW_CMD, SIZE_MINIMIZED, SIZE_RESTORED,
+    SM_CXICON, SM_CXPADDEDBORDER, SM_CXSCREEN,
     SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSCREEN, SM_CYSIZEFRAME, SM_CYSMICON,
     SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
@@ -80,8 +82,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
     WM_NCHITTEST, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
     WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_THEMECHANGED, WM_VSCROLL, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
 use openscreen_core::audio_live::{
@@ -149,6 +151,7 @@ const WM_APP_DEVICES_READY: u32 = WM_APP + 103;
 const WM_APP_THUMBS_READY: u32 = WM_APP + 104;
 const WM_APP_SOURCES_READY: u32 = WM_APP + 105;
 const WM_APP_LIVE_KEYSTROKE: u32 = WM_APP + 106;
+const WM_APP_UPDATE_CHECK_DONE: u32 = WM_APP + 107;
 const TRAY_UID: u32 = 1;
 const COUNTDOWN_W_DIP: f32 = 420.0;
 const COUNTDOWN_H_DIP: f32 = 260.0;
@@ -1088,6 +1091,8 @@ fn sync_hud_locale_and_persist(ctx: &mut EditorWindowCtx, code: &str) {
     ctx.hud.set_locale(&ctx.state.locale);
     ctx.hud_needs_paint = true;
     ctx.needs_render = true;
+    about_window::sync_about_window_locale(ctx);
+    update_dialog::sync_update_dialog_locale(ctx);
     persist_editor_settings(&ctx.state);
 }
 
@@ -1764,6 +1769,7 @@ struct AsyncAiJobState {
     pending_update_version: Option<String>,
     pending_update_staged_path: Option<PathBuf>,
     pending_update_sha256: Option<String>,
+    pending_update_dialog_state: Option<update_dialog::UpdateDialogState>,
     pending_inserted_speech: Option<InsertedSpeechJobResult>,
     pending_inserted_speech_error: Option<String>,
     pending_elevenlabs_voices: Option<Result<Vec<crate::settings_store::TtsVoiceOption>, String>>,
@@ -1833,11 +1839,13 @@ struct CompletedCaptureStop {
 
 type DeviceRefreshPayload = (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>);
 
+mod about_window;
 mod avatar_video;
 mod narration_generate;
 mod narration_input;
 mod narration_mic;
 mod notes_window;
+mod update_dialog;
 
 /// Minimum interval between export progress modal repaints (~10 Hz, `EXP-P0-1`).
 pub(crate) const EXPORT_PROGRESS_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
@@ -2048,9 +2056,16 @@ struct EditorWindowCtx {
     rec_marquee_pending: Option<(RecTargetMode, bool, Instant)>,
     notes_hwnd: Option<HWND>,
     notes_edit_hwnd: Option<HWND>,
+    about_hwnd: Option<HWND>,
+    about_shared: Arc<Mutex<about_window::AboutSharedState>>,
+    update_dialog_hwnd: Option<HWND>,
+    update_dialog_shared: Arc<Mutex<update_dialog::UpdateDialogShared>>,
     mic_ctrl: MicMeterController,
     cam_ctrl: CameraPreviewController,
     last_desired_cam: Option<CameraTarget>,
+    /// True while `start_native_recording` is handing the camera off to `wgc-capture.exe`
+    /// so `WM_SIZE` / `show_or_restore_hud` never re-open the preview camera mid-startup.
+    capture_starting: bool,
     cam_shm: Option<WebcamShmSession>,
     last_cam_frame_seq: u64,
     device_refresh_running: Arc<AtomicBool>,
@@ -2236,9 +2251,58 @@ fn reposition_floating_camera_preview(ctx: &mut EditorWindowCtx, resize_presente
     ctx.cam_preview_needs_paint = true;
 }
 
+/// True iff a Win32 window is actually on-screen: visible (`IsWindowVisible`) and not minimized
+/// (`!IsIconic`). Minimized taskbar windows still report `IsWindowVisible == true` on Windows.
+pub(crate) fn is_window_on_screen_state(visible: bool, iconic: bool) -> bool {
+    visible && !iconic
+}
+
+/// Choose `SW_RESTORE` when a window is minimized (`IsIconic`), otherwise `SW_SHOW`.
+pub(crate) fn show_cmd_for_window(iconic: bool) -> SHOW_WINDOW_CMD {
+    if iconic {
+        SW_RESTORE
+    } else {
+        SW_SHOW
+    }
+}
+
+fn is_hud_on_screen(hud_hwnd: HWND) -> bool {
+    unsafe {
+        is_window_on_screen_state(
+            IsWindowVisible(hud_hwnd).as_bool(),
+            IsIconic(hud_hwnd).as_bool(),
+        )
+    }
+}
+
+fn show_or_restore_hud(ctx: &mut EditorWindowCtx, move_to_cursor: bool, foreground: bool) {
+    unsafe {
+        let was_iconic = IsIconic(ctx.hud_hwnd).as_bool();
+        if was_iconic {
+            let _ = ShowWindow(ctx.hud_hwnd, show_cmd_for_window(true));
+            if move_to_cursor {
+                move_hud_to_cursor_display(ctx);
+            }
+        } else {
+            if move_to_cursor {
+                move_hud_to_cursor_display(ctx);
+            }
+            let _ = ShowWindow(ctx.hud_hwnd, show_cmd_for_window(false));
+        }
+        ctx.hud.visible = true;
+        ctx.hud_needs_paint = true;
+        if foreground {
+            let _ = SetForegroundWindow(ctx.hud_hwnd);
+        }
+    }
+    sync_floating_camera_preview(ctx);
+    sync_live_camera_stream(ctx);
+}
+
 fn sync_floating_camera_preview(ctx: &mut EditorWindowCtx) {
-    let hud_vis = unsafe { IsWindowVisible(ctx.hud_hwnd) }.as_bool();
-    let is_recording = ctx.capture.is_some() || ctx.hud.recording || ctx.hud.saving;
+    let hud_vis = is_hud_on_screen(ctx.hud_hwnd);
+    let is_recording =
+        ctx.capture.is_some() || ctx.capture_starting || ctx.hud.recording || ctx.hud.saving;
     let cam_on = ctx.hud.camera_enabled || (is_recording && ctx.state.rec_camera);
     let want_visible = cam_on && ctx.hud.camera_preview_visible && (hud_vis || is_recording);
     let currently_vis = unsafe { IsWindowVisible(ctx.cam_preview_hwnd) }.as_bool();
@@ -2289,13 +2353,14 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
     // Non-blocking (< 0.01 ms) desired-state dispatch to the serialized background MF actor (`#231`).
     // During active capture, saving, or countdown, release the preview camera immediately.
     let editor_vis = unsafe { IsWindowVisible(ctx.editor_hwnd) }.as_bool();
-    let hud_vis = unsafe { IsWindowVisible(ctx.hud_hwnd) }.as_bool();
+    let hud_vis = is_hud_on_screen(ctx.hud_hwnd);
     let hud_dev_open = hud_vis && matches!(ctx.hud.open_popover, HudPopoverKind::DeviceSettings);
     let voice_ref_live = editor_vis
         && ctx.state.dialog == ActiveDialog::Settings
         && ctx.state.settings_tab == SettingsTab::VoiceLipSync
         && ctx.state.avatar_capture_recording;
     let want_stream = ctx.capture.is_none()
+        && !ctx.capture_starting
         && !ctx.hud.saving
         && ctx.rec_countdown_pending.is_none()
         && ctx.rec_marquee_pending.is_none()
@@ -2452,17 +2517,12 @@ fn show_main_window(ctx: &mut EditorWindowCtx) {
     unsafe {
         let editor_vis = IsWindowVisible(ctx.editor_hwnd).as_bool();
         if ctx.capture.is_some() || !editor_vis {
-            move_hud_to_cursor_display(ctx);
-            ctx.hud.visible = true;
-            ctx.hud_needs_paint = true;
-            let _ = ShowWindow(ctx.hud_hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(ctx.hud_hwnd);
+            show_or_restore_hud(ctx, true, true);
         } else {
-            if IsIconic(ctx.editor_hwnd).as_bool() {
-                let _ = ShowWindow(ctx.editor_hwnd, SW_RESTORE);
-            } else {
-                let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
-            }
+            let _ = ShowWindow(
+                ctx.editor_hwnd,
+                show_cmd_for_window(IsIconic(ctx.editor_hwnd).as_bool()),
+            );
             let _ = SetForegroundWindow(ctx.editor_hwnd);
             ctx.needs_render = true;
         }
@@ -2552,8 +2612,21 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
             201 => show_main_window(ctx),
             202 => execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::OpenStudio),
             203 => {
-                ctx.state.dialog = ActiveDialog::About;
-                execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::OpenStudio);
+                match about_window::choose_about_window_target(
+                    IsWindowVisible(ctx.editor_hwnd).as_bool(),
+                    IsIconic(ctx.editor_hwnd).as_bool(),
+                ) {
+                    about_window::AboutWindowTarget::EditorModal => {
+                        ctx.state.dialog = ActiveDialog::About;
+                        let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+                        let _ = SetForegroundWindow(ctx.editor_hwnd);
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                    }
+                    about_window::AboutWindowTarget::StandaloneWindow => {
+                        about_window::show_about_window(ctx);
+                    }
+                }
             }
             204 => {
                 let msg = write_diagnostics_bundle(&ctx.state);
@@ -2566,10 +2639,10 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
                 request_app_quit(ctx);
             }
             206 => {
-                trigger_windows_update_install(ctx.editor_hwnd, ctx);
+                trigger_windows_update_install(quit_dialog_owner(ctx), ctx);
             }
             207 => {
-                spawn_update_check(ctx);
+                spawn_update_check(ctx, true);
             }
             208 => {
                 let rec_dir = ctx
@@ -3049,9 +3122,12 @@ fn confirm_open_microphone_privacy_settings(owner: HWND, locale: &str) -> bool {
 
 fn quit_dialog_owner(ctx: &EditorWindowCtx) -> HWND {
     unsafe {
-        if IsWindowVisible(ctx.editor_hwnd).as_bool() {
+        if is_window_on_screen_state(
+            IsWindowVisible(ctx.editor_hwnd).as_bool(),
+            IsIconic(ctx.editor_hwnd).as_bool(),
+        ) {
             ctx.editor_hwnd
-        } else if IsWindowVisible(ctx.hud_hwnd).as_bool() {
+        } else if is_hud_on_screen(ctx.hud_hwnd) {
             ctx.hud_hwnd
         } else {
             HWND::default()
@@ -3126,16 +3202,32 @@ fn ask_before_quitting(ctx: &mut EditorWindowCtx) -> bool {
         return false;
     }
     unsafe {
-        let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+        if ctx.capture.is_none() && !ctx.hud.saving {
+            ctx.hud.visible = false;
+            let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
+        }
+        let _ = ShowWindow(
+            ctx.editor_hwnd,
+            show_cmd_for_window(IsIconic(ctx.editor_hwnd).as_bool()),
+        );
         let _ = SetForegroundWindow(ctx.editor_hwnd);
     }
     guard_or_run_destructive_action(ctx.editor_hwnd, ctx, PendingUnsavedAction::Close);
     true
 }
 
-fn spawn_update_check(ctx: &mut EditorWindowCtx) {
+fn spawn_update_check(ctx: &mut EditorWindowCtx, user_initiated: bool) {
     if !ctx.state.install_channel.offers_update_check(ctx.capture.is_some()) {
         return;
+    }
+    let current_ver = crate::settings_store::APP_VERSION.to_string();
+    if user_initiated {
+        update_dialog::show_update_dialog(
+            ctx,
+            update_dialog::UpdateDialogState::Checking {
+                current_version: current_ver.clone(),
+            },
+        );
     }
     static CHECKING: AtomicBool = AtomicBool::new(false);
     if CHECKING.swap(true, Ordering::SeqCst) {
@@ -3144,6 +3236,7 @@ fn spawn_update_check(ctx: &mut EditorWindowCtx) {
     let ai_arc = Arc::clone(&ctx.ai_job);
     let channel = ctx.state.install_channel;
     let fr = ctx.state.locale.starts_with("fr");
+    let notify_hwnd = ctx.editor_hwnd.0 as isize;
     ctx.state.status_banner =
         Some(if fr { "Recherche de mises à jour…" } else { "Checking for updates…" }.into());
     std::thread::spawn(move || {
@@ -3154,12 +3247,26 @@ fn spawn_update_check(ctx: &mut EditorWindowCtx) {
         if let Ok(mut j) = ai_arc.lock() {
             match res {
                 Ok(Some(prepared)) => {
+                    let release_url = prepared.release_url.clone();
                     j.pending_update_url = Some(prepared.release_url);
                     j.pending_update_version = Some(prepared.version.clone());
                     j.pending_update_staged_path = prepared.staged_path.clone();
                     j.pending_update_sha256 = prepared.expected_sha256.clone();
                     use openscreen_app::updater::UpdateBadgeState::{Available, Ready};
                     let (new, old) = (prepared.version, prepared.current_version);
+                    if user_initiated {
+                        j.pending_update_dialog_state = Some(match prepared.state {
+                            Ready => update_dialog::UpdateDialogState::ReadyToInstall {
+                                current_version: old.clone(),
+                                new_version: new.clone(),
+                            },
+                            Available => update_dialog::UpdateDialogState::UpdateAvailable {
+                                current_version: old.clone(),
+                                new_version: new.clone(),
+                                release_url,
+                            },
+                        });
+                    }
                     j.pending_status = Some(match (prepared.state, fr) {
                         (Ready, true) => format!("Mise à jour v{new} prête (version actuelle v{old}). Cliquez sur Mettre à jour pour redémarrer."),
                         (Ready, false) => format!("Update ready: v{new} (current v{old}). Click Update to restart."),
@@ -3168,6 +3275,12 @@ fn spawn_update_check(ctx: &mut EditorWindowCtx) {
                     });
                 }
                 Ok(None) => {
+                    if user_initiated {
+                        j.pending_update_dialog_state =
+                            Some(update_dialog::UpdateDialogState::UpToDate {
+                                current_version: current.to_string(),
+                            });
+                    }
                     j.pending_status = Some(if fr {
                         format!("OpenScreen est à jour (v{current})")
                     } else {
@@ -3175,13 +3288,28 @@ fn spawn_update_check(ctx: &mut EditorWindowCtx) {
                     });
                 }
                 Err(err) => {
+                    let err_msg = format!("{err:#}");
+                    if user_initiated {
+                        j.pending_update_dialog_state =
+                            Some(update_dialog::UpdateDialogState::Failed {
+                                error: err_msg.clone(),
+                            });
+                    }
                     j.pending_status = Some(if fr {
-                        format!("Recherche de mises à jour impossible : {err:#}")
+                        format!("Recherche de mises à jour impossible : {err_msg}")
                     } else {
-                        format!("Update check failed: {err:#}")
+                        format!("Update check failed: {err_msg}")
                     });
                 }
             }
+        }
+        unsafe {
+            let _ = PostMessageW(
+                HWND(notify_hwnd as *mut c_void),
+                WM_APP_UPDATE_CHECK_DONE,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     });
 }
@@ -3224,10 +3352,11 @@ fn start_background_update_thread(
         });
 }
 
-/// Click-only installer handoff matching v2.5.0: NEVER called on app quit.
-fn trigger_windows_update_install(hwnd: HWND, ctx: &mut EditorWindowCtx) {
+/// Check whether update installation is currently blocked (active recording or unsaved changes).
+fn windows_update_install_block_reason(ctx: &EditorWindowCtx) -> Option<&'static str> {
     let readiness = openscreen_app::updater::InstallReadiness {
         recording: ctx.capture.is_some()
+            || ctx.capture_starting
             || ctx.rec_countdown_pending.is_some()
             || ctx.rec_marquee_pending.is_some(),
         editor_has_unsaved_changes: ctx.state.dirty,
@@ -3235,12 +3364,17 @@ fn trigger_windows_update_install(hwnd: HWND, ctx: &mut EditorWindowCtx) {
         is_windows: true,
         is_macos: false,
     };
-    if let Some(reason) = openscreen_app::updater::blocked_from_installing(readiness) {
-        ctx.state.status_banner = Some(match reason {
-            "recording" => "Stop recording before installing the update.".into(),
-            "unsaved-changes" => "Save your project before installing the update.".into(),
-            _ => "Cannot install update right now.".into(),
-        });
+    openscreen_app::updater::blocked_from_installing(readiness).map(|reason| match reason {
+        "recording" => "Stop recording before installing the update.",
+        "unsaved-changes" => "Save your project before installing the update.",
+        _ => "Cannot install update right now.",
+    })
+}
+
+/// Click-only installer handoff matching v2.5.0: NEVER called on app quit.
+fn trigger_windows_update_install(hwnd: HWND, ctx: &mut EditorWindowCtx) {
+    if let Some(reason) = windows_update_install_block_reason(ctx) {
+        ctx.state.status_banner = Some(reason.into());
         ctx.needs_render = true;
         return;
     }
@@ -3521,10 +3655,10 @@ impl Win32PilotSession {
         let hud_px_h = (hud.bounds.height * init_scale).round().max(2.0) as i32;
         let hud_hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
                 hud_cls,
                 w!("OpenScreen HUD"),
-                WS_POPUP,
+                WS_POPUP | WS_MINIMIZEBOX,
                 hud_px_x,
                 hud_px_y,
                 hud_px_w,
@@ -3723,6 +3857,9 @@ impl Win32PilotSession {
         let settings_dir_hash = settings_dir_instance_hash(&state.settings_dir);
         let restore_instance_msg = single_instance_restore_msg();
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        let init_theme = state.theme;
+        let init_locale = state.locale.clone();
+        let init_gpu_backend = state.gpu_backend_label.clone();
         let mut ctx = Box::new(EditorWindowCtx {
             narration_generation: None,
             narration_input: Default::default(),
@@ -3807,9 +3944,25 @@ impl Win32PilotSession {
             rec_marquee_pending: None,
             notes_hwnd: None,
             notes_edit_hwnd: None,
+            about_hwnd: None,
+            about_shared: Arc::new(Mutex::new(about_window::AboutSharedState {
+                theme: init_theme,
+                locale: init_locale.clone(),
+                gpu_backend: init_gpu_backend,
+                status_line: None,
+            })),
+            update_dialog_hwnd: None,
+            update_dialog_shared: Arc::new(Mutex::new(update_dialog::UpdateDialogShared {
+                theme: init_theme,
+                locale: init_locale,
+                state: update_dialog::UpdateDialogState::Checking {
+                    current_version: crate::settings_store::APP_VERSION.to_string(),
+                },
+            })),
             mic_ctrl: MicMeterController::new()?,
             cam_ctrl: CameraPreviewController::new()?,
             last_desired_cam: None,
+            capture_starting: false,
             cam_shm: None,
             last_cam_frame_seq: 0,
             device_refresh_running: Arc::new(AtomicBool::new(false)),
@@ -3944,6 +4097,18 @@ impl Win32PilotSession {
                 if msg.message == WM_QUIT {
                     return Ok(false);
                 }
+                if msg.message == WM_KEYDOWN
+                    && msg.wParam.0 as u16 == VK_ESCAPE.0
+                    && (about_window::handle_escape_if_targeted(&self.ctx, msg.hwnd)
+                        || update_dialog::handle_escape_if_targeted(&self.ctx, msg.hwnd))
+                {
+                    continue;
+                }
+                if about_window::handle_dialog_message_if_targeted(&self.ctx, &msg)
+                    || update_dialog::handle_dialog_message_if_targeted(&self.ctx, &msg)
+                {
+                    continue;
+                }
                 let playback_key = msg.message == WM_KEYDOWN
                     && msg.hwnd == self.editor_hwnd
                     && narration_input::consumes_playback_key(&self.ctx, msg.wParam.0 as u16);
@@ -3959,7 +4124,7 @@ impl Win32PilotSession {
         // Real click-through & live OS hover polling on the transparent `906×694` HUD window:
         // empty reserve pixels stay `WS_EX_LAYERED | WS_EX_TRANSPARENT` so desktop clicks pass
         // right through; hovering the painted bar or open popover lifts click-through immediately!
-        if unsafe { IsWindowVisible(self.hud_hwnd) }.as_bool() {
+        if is_hud_on_screen(self.hud_hwnd) {
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt) }.is_ok() {
                 let mut cli = pt;
@@ -4383,6 +4548,9 @@ impl Win32PilotSession {
                 self.ctx.hud_needs_paint = true;
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
+            }
+            if let Some(dialog_state) = ai.pending_update_dialog_state.take() {
+                update_dialog::update_dialog_set_state(&self.ctx, dialog_state);
             }
             let mut tr_batches: Vec<(String, String, BTreeMap<String, String>)> =
                 std::mem::take(&mut ai.pending_caption_translations);
@@ -5018,7 +5186,7 @@ impl Win32PilotSession {
                 }
             }
         }
-        let hud_vis = unsafe { IsWindowVisible(self.hud_hwnd) }.as_bool();
+        let hud_vis = is_hud_on_screen(self.hud_hwnd);
         let hud_dev_open = hud_vis
             && matches!(self.ctx.hud.open_popover, HudPopoverKind::DeviceSettings);
         let editor_vis = unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool();
@@ -5154,7 +5322,14 @@ impl Win32PilotSession {
                     "Ready to record a 10s video and voice sample."
                         .into();
                 unsafe {
-                    let _ = ShowWindow(self.editor_hwnd, SW_SHOW);
+                    if self.ctx.capture.is_none() && !self.ctx.hud.saving {
+                        self.ctx.hud.visible = false;
+                        let _ = ShowWindow(self.hud_hwnd, SW_HIDE);
+                    }
+                    let _ = ShowWindow(
+                        self.editor_hwnd,
+                        show_cmd_for_window(IsIconic(self.editor_hwnd).as_bool()),
+                    );
                     let _ = SetForegroundWindow(self.editor_hwnd);
                 }
             }
@@ -5506,34 +5681,34 @@ impl Win32PilotSession {
         // Animated wallpapers follow `programme_t` strictly during playback/scrub so Preview ==
         // Export and paused/idle windows block cleanly in `MsgWaitForMultipleObjectsEx`.
         let dpi = window_dpi(self.editor_hwnd);
+        let mut unexpected_err: Option<String> = None;
+        if let Some(cap) = &mut self.ctx.capture {
+            if let Some(err_msg) = cap.process.has_exited_unexpectedly() {
+                unexpected_err = Some(err_msg);
+            } else {
+                self.ctx.hud.elapsed_sec = cap.process.active_elapsed_sec();
+                if hud_vis && self.ctx.hud_last_timer_paint.elapsed().as_millis() >= 250 {
+                    self.ctx.hud_needs_paint = true;
+                    self.ctx.hud_last_timer_paint = Instant::now();
+                }
+            }
+        }
+        if let Some(err_msg) = unexpected_err {
+            if let Some(cap) = self.ctx.capture.take() {
+                if let Some(cs) = cap.cursor_sampler {
+                    cs.cancel();
+                }
+            }
+            self.ctx.hud.recording = false;
+            self.ctx.hud.saving = false;
+            self.ctx.hud.paused = false;
+            self.ctx.hud.elapsed_sec = 0.0;
+            self.ctx.hud.status_notice = Some(err_msg);
+            self.ctx.hud.recompute_layout();
+            update_tray_icon(self.editor_hwnd, self.ctx.tray_icon_idle, "OpenScreen");
+            self.ctx.hud_needs_paint = true;
+        }
         if hud_vis {
-            let mut unexpected_err: Option<String> = None;
-            if let Some(cap) = &mut self.ctx.capture {
-                if let Some(err_msg) = cap.process.has_exited_unexpectedly() {
-                    unexpected_err = Some(err_msg);
-                } else {
-                    self.ctx.hud.elapsed_sec = cap.process.active_elapsed_sec();
-                    if self.ctx.hud_last_timer_paint.elapsed().as_millis() >= 250 {
-                        self.ctx.hud_needs_paint = true;
-                        self.ctx.hud_last_timer_paint = Instant::now();
-                    }
-                }
-            }
-            if let Some(err_msg) = unexpected_err {
-                if let Some(cap) = self.ctx.capture.take() {
-                    if let Some(cs) = cap.cursor_sampler {
-                        cs.cancel();
-                    }
-                }
-                self.ctx.hud.recording = false;
-                self.ctx.hud.saving = false;
-                self.ctx.hud.paused = false;
-                self.ctx.hud.elapsed_sec = 0.0;
-                self.ctx.hud.status_notice = Some(err_msg);
-                self.ctx.hud.recompute_layout();
-                update_tray_icon(self.editor_hwnd, self.ctx.tray_icon_idle, "OpenScreen");
-                self.ctx.hud_needs_paint = true;
-            }
             if let Some(since) = self.ctx.hud_hover_since {
                 if !self.ctx.hud.tooltip_visible && since.elapsed().as_millis() >= 250 {
                     self.ctx.hud.tooltip_visible = true;
@@ -5677,7 +5852,7 @@ impl Win32PilotSession {
     pub fn run_event_loop(&mut self) -> Result<()> {
         while self.pump_once()? {
             let editor_vis = unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool();
-            let hud_vis = unsafe { IsWindowVisible(self.hud_hwnd) }.as_bool();
+            let hud_vis = is_hud_on_screen(self.hud_hwnd);
             let clip_reorder_animating = matches!(
                 &self.ctx.state.active_drag,
                 Some(ActiveDrag::ClipReorder(drag)) if drag.animating()
@@ -5776,6 +5951,16 @@ impl Drop for Win32PilotSession {
         if let Some(nh) = self.ctx.notes_hwnd.take() {
             unsafe {
                 let _ = DestroyWindow(nh);
+            }
+        }
+        if let Some(ah) = self.ctx.about_hwnd.take() {
+            unsafe {
+                let _ = DestroyWindow(ah);
+            }
+        }
+        if let Some(uh) = self.ctx.update_dialog_hwnd.take() {
+            unsafe {
+                let _ = DestroyWindow(uh);
             }
         }
         self.ctx.acp_connect_gen.fetch_add(1, Ordering::SeqCst);
@@ -6097,9 +6282,9 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
                 ctx.state.dirty = true;
                 ctx.state.scene_dirty = true;
             }
-        } else if let ActiveDrag::PreviewWebcamPip { orig_anchor, .. } = drag {
+        } else if let ActiveDrag::PreviewWebcamPip { .. } = drag {
             if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
-                if ctx.state.cam_anchor != orig_anchor && ctx.state.doc != orig_doc {
+                if ctx.state.doc != orig_doc {
                     ctx.state.history.push_snapshot(label, orig_doc);
                     ctx.state.dirty = true;
                     ctx.state.scene_dirty = true;
@@ -6176,22 +6361,11 @@ unsafe extern "system" fn editor_wnd_proc(
         if msg != 0 && msg == ctx.restore_instance_msg && wparam.0 == ctx.settings_dir_hash {
             unsafe {
                 if IsWindowVisible(hwnd).as_bool() {
-                    let _ = ShowWindow(
-                        hwnd,
-                        if IsIconic(hwnd).as_bool() {
-                            SW_RESTORE
-                        } else {
-                            SW_SHOW
-                        },
-                    );
+                    let _ = ShowWindow(hwnd, show_cmd_for_window(IsIconic(hwnd).as_bool()));
                     let _ = SetForegroundWindow(hwnd);
                 } else {
-                    move_hud_to_cursor_display(ctx);
-                    ctx.hud.visible = true;
                     ctx.hud.recompute_layout();
-                    let _ = ShowWindow(ctx.hud_hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(ctx.hud_hwnd);
-                    ctx.hud_needs_paint = true;
+                    show_or_restore_hud(ctx, true, true);
                 }
             }
             return LRESULT(0);
@@ -6552,6 +6726,39 @@ unsafe extern "system" fn editor_wnd_proc(
                 ctx.needs_render = true;
                 return LRESULT(0);
             }
+            about_window::WM_ABOUT_SAVE_DIAGNOSTICS => {
+                let msg = write_diagnostics_bundle(&ctx.state);
+                about_window::set_about_window_status(ctx, msg.clone());
+                ctx.state.status_banner = Some(msg);
+                ctx.needs_render = true;
+                return LRESULT(0);
+            }
+            update_dialog::WM_UPDATE_DIALOG_TRIGGER_INSTALL => {
+                if let Some(reason) = windows_update_install_block_reason(ctx) {
+                    ctx.state.status_banner = Some(reason.into());
+                    ctx.needs_render = true;
+                    update_dialog::update_dialog_set_state(
+                        ctx,
+                        update_dialog::UpdateDialogState::InstallBlocked {
+                            current_version: crate::settings_store::APP_VERSION.to_string(),
+                            new_version: ctx
+                                .state
+                                .available_update_version
+                                .clone()
+                                .unwrap_or_default(),
+                            reason: reason.to_string(),
+                        },
+                    );
+                } else {
+                    update_dialog::hide_update_dialog(ctx);
+                    trigger_windows_update_install(quit_dialog_owner(ctx), ctx);
+                }
+                return LRESULT(0);
+            }
+            update_dialog::WM_UPDATE_DIALOG_TRIGGER_RETRY => {
+                spawn_update_check(ctx, true);
+                return LRESULT(0);
+            }
             WM_APP_MCP_LIVE => {
                 drain_mcp_live_requests(ctx);
                 return LRESULT(0);
@@ -6559,7 +6766,8 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_APP_CAPTURE_STOPPED
             | WM_APP_DEVICES_READY
             | WM_APP_THUMBS_READY
-            | WM_APP_SOURCES_READY => {
+            | WM_APP_SOURCES_READY
+            | WM_APP_UPDATE_CHECK_DONE => {
                 ctx.hud_needs_paint = true;
                 ctx.needs_render = true;
                 return LRESULT(0);
@@ -8251,49 +8459,37 @@ unsafe extern "system" fn editor_wnd_proc(
                         return LRESULT(0);
                     }
                     let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
-                    if let Some(ActiveDrag::LayoutBoundary { orig_doc, .. }) =
-                        ctx.state.active_drag.take()
-                    {
-                        ctx.state.doc = *orig_doc;
-                        ctx.state.sync_cached_fields_from_doc();
-                        ctx.state.scene_dirty = true;
-                        unsafe {
-                            let _ = ReleaseCapture();
+                    let cancelable_drag = matches!(
+                        ctx.state.active_drag,
+                        Some(
+                            ActiveDrag::LayoutBoundary { .. }
+                                | ActiveDrag::PreviewAnnotation { .. }
+                                | ActiveDrag::PreviewWebcamPip { .. }
+                        )
+                    );
+                    if cancelable_drag {
+                        match ctx.state.active_drag.take() {
+                            Some(
+                                ActiveDrag::LayoutBoundary { orig_doc, .. }
+                                | ActiveDrag::PreviewAnnotation { orig_doc, .. },
+                            ) => {
+                                ctx.state.doc = *orig_doc;
+                                ctx.state.sync_cached_fields_from_doc();
+                                ctx.state.scene_dirty = true;
+                            }
+                            Some(ActiveDrag::PreviewWebcamPip { orig_anchor, .. }) => {
+                                if let Some((_, orig_doc)) = ctx.drag_undo_snapshot.take() {
+                                    ctx.state.doc = orig_doc;
+                                    ctx.state.sync_cached_fields_from_doc();
+                                    ctx.state.scene_dirty = true;
+                                } else {
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::SetCamAnchor(orig_anchor),
+                                    );
+                                }
+                            }
+                            _ => {}
                         }
-                        ctx.layout_dirty = true;
-                        ctx.needs_render = true;
-                        if let Some((hx, hy)) = ctx.state.hover_point {
-                            let layout = ensure_cached_layout(ctx, hwnd).clone();
-                            let next_cur = resolve_editor_cursor(&ctx.state, &layout, hx, hy);
-                            ctx.current_cursor = next_cur;
-                            apply_native_cursor(next_cur);
-                        }
-                        return LRESULT(0);
-                    }
-                    if let Some(ActiveDrag::PreviewAnnotation { orig_doc, .. }) =
-                        ctx.state.active_drag.take()
-                    {
-                        ctx.state.doc = *orig_doc;
-                        ctx.state.sync_cached_fields_from_doc();
-                        ctx.state.scene_dirty = true;
-                        unsafe {
-                            let _ = ReleaseCapture();
-                        }
-                        ctx.layout_dirty = true;
-                        ctx.needs_render = true;
-                        if let Some((hx, hy)) = ctx.state.hover_point {
-                            let layout = ensure_cached_layout(ctx, hwnd).clone();
-                            let next_cur = resolve_editor_cursor(&ctx.state, &layout, hx, hy);
-                            ctx.current_cursor = next_cur;
-                            apply_native_cursor(next_cur);
-                        }
-                        return LRESULT(0);
-                    }
-                    if let Some(ActiveDrag::PreviewWebcamPip { orig_anchor, .. }) =
-                        ctx.state.active_drag.take()
-                    {
-                        ctx.drag_undo_snapshot = None;
-                        ctx.state.apply_panel_action(InspectorControlAction::SetCamAnchor(orig_anchor));
                         unsafe {
                             let _ = ReleaseCapture();
                         }
@@ -8872,10 +9068,15 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         ActiveDrag::PreviewWebcamPip { viewport_rect, .. } => {
                             let next = crate::ui_model::nearest_cam_anchor(viewport_rect, x, y);
-                            if next != ctx.state.cam_anchor {
-                                ctx.state.apply_panel_action(
-                                    InspectorControlAction::SetCamAnchor(next),
-                                );
+                            if next != ctx.state.effective_pip_anchor_at_playhead() {
+                                if let Some((_, ref orig_doc)) = ctx.drag_undo_snapshot {
+                                    let orig = orig_doc.clone();
+                                    ctx.state.preview_pip_drag_anchor(&orig, next);
+                                } else {
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::SetCamAnchor(next),
+                                    );
+                                }
                                 ctx.layout_dirty = true;
                             }
                         }
@@ -9523,6 +9724,16 @@ unsafe extern "system" fn editor_wnd_proc(
                 if let Some(nh) = ctx.notes_hwnd.take() {
                     unsafe {
                         let _ = DestroyWindow(nh);
+                    }
+                }
+                if let Some(ah) = ctx.about_hwnd.take() {
+                    unsafe {
+                        let _ = DestroyWindow(ah);
+                    }
+                }
+                if let Some(uh) = ctx.update_dialog_hwnd.take() {
+                    unsafe {
+                        let _ = DestroyWindow(uh);
                     }
                 }
                 ctx.acp_connect_gen.fetch_add(1, Ordering::SeqCst);
@@ -10212,7 +10423,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 ctx.drag_undo_snapshot = Some(("Move camera", ctx.state.doc.clone()));
                 ctx.state.active_drag = Some(ActiveDrag::PreviewWebcamPip {
                     viewport_rect: vp_rect,
-                    orig_anchor: ctx.state.cam_anchor,
+                    orig_anchor: ctx.state.effective_pip_anchor_at_playhead(),
                 });
                 unsafe { SetCapture(hwnd) };
                 started_direct_drag = true;
@@ -10695,6 +10906,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     };
                     apply_dwm_editor_chrome(hwnd, ctx.state.theme, ctx.state.accessibility);
                     notes_window::sync_notes_window_theme(ctx);
+                    about_window::sync_about_window_theme(ctx);
+                    update_dialog::sync_update_dialog_theme(ctx);
                 }
                 AppMenuAction::ToggleLanguageSubmenu => {
                     ctx.state.app_menu_lang_open = !ctx.state.app_menu_lang_open;
@@ -10709,7 +10922,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     trigger_windows_update_install(hwnd, ctx);
                 }
                 AppMenuAction::CheckForUpdates => {
-                    spawn_update_check(ctx);
+                    spawn_update_check(ctx, true);
                 }
                 AppMenuAction::ShowAbout => {
                     ctx.state.dialog = ActiveDialog::About;
@@ -10921,6 +11134,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ThemeMode::Light => ThemeMode::Dark,
             };
             apply_dwm_editor_chrome(hwnd, ctx.state.theme, ctx.state.accessibility);
+            notes_window::sync_notes_window_theme(ctx);
+            about_window::sync_about_window_theme(ctx);
+            update_dialog::sync_update_dialog_theme(ctx);
         }
         UiControlHit::OpenLocaleDropdown => {
             ctx.state.app_menu_open = false;
@@ -11064,6 +11280,31 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         let s = path.to_string_lossy().into_owned();
                         ctx.state
                             .apply_panel_action(InspectorControlAction::SelectCustomWallpaper(s));
+                    }
+                }
+                InspectorControlAction::ImportCustomLut => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("3D LUT (.cube)", &["cube"])
+                        .pick_file()
+                    {
+                        match openscreen_core::lut::validate_cube_file(&path) {
+                            Ok(_) => {
+                                let s = path.to_string_lossy().into_owned();
+                                ctx.state
+                                    .apply_panel_action(InspectorControlAction::SetCustomLutPath(s));
+                                ctx.layout_dirty = true;
+                                ctx.needs_render = true;
+                            }
+                            Err(err) => {
+                                ctx.state.status_banner = Some(format!(
+                                    "{}: {err}",
+                                    ctx.state
+                                        .tr("settings.effects.lutInvalidFile", "Invalid .cube LUT file")
+                                ));
+                                ctx.layout_dirty = true;
+                                ctx.needs_render = true;
+                            }
+                        }
                     }
                 }
                 InspectorControlAction::PickAnnotationImage => {
@@ -13050,6 +13291,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::SelectMediaTranscriptLang(_)
                             | InspectorControlAction::ToggleVoiceEnhance
                             | InspectorControlAction::ToggleEchoCancellation
+                            | InspectorControlAction::ToggleMixToMono
+                            | InspectorControlAction::SetLoudnessPreset(_)
                             | InspectorControlAction::SelectTtsProvider(_)
                             | InspectorControlAction::ToggleMuteRecording
                             | InspectorControlAction::ToggleMcpServer
@@ -13641,6 +13884,13 @@ fn execute_dropdown_action(
                 hwnd,
                 ctx,
                 UiControlHit::PanelControl(InspectorControlAction::SelectMediaTranscriptLang(lang)),
+            );
+        }
+        DropdownOptionAction::SelectColorLutPreset(preset_id) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectColorLutPreset(preset_id)),
             );
         }
         DropdownOptionAction::ContextDeleteItem(id) => {
@@ -15417,6 +15667,9 @@ fn start_wgc_recording_inner(
     }
     // Single-owner handoff: cleanly release the preview camera and WASAPI mic meter
     // BEFORE spawning `wgc-capture.exe` so there is zero device-busy contention!
+    // Hold `capture_starting` until `WgcCaptureProcess::spawn` finishes so intermediate
+    // `WM_SIZE` / `show_or_restore_hud` calls cannot re-acquire the preview camera.
+    ctx.capture_starting = true;
     ctx.last_desired_cam = None;
     let _ = ctx
         .cam_ctrl
@@ -15653,8 +15906,8 @@ fn start_wgc_recording_inner(
     sync_hud_popover(ctx);
     unsafe {
         let _ = ShowWindow(editor_hwnd, SW_HIDE);
-        let _ = ShowWindow(ctx.hud_hwnd, SW_SHOW);
     }
+    show_or_restore_hud(ctx, false, false);
 
     match WgcCaptureProcess::spawn(&exe, cfg, &rec_dir) {
         Ok(proc) => {
@@ -15667,6 +15920,7 @@ fn start_wgc_recording_inner(
                 aec_reference_only: want_aec_ref,
                 echo_cancellation_pre_enabled: pre_enabled_aec,
             });
+            ctx.capture_starting = false;
             ctx.hud.recording = true;
             ctx.hud.saving = false;
             ctx.hud.paused = false;
@@ -15682,6 +15936,7 @@ fn start_wgc_recording_inner(
             ctx.hud_needs_paint = true;
         }
         Err(err) => {
+            ctx.capture_starting = false;
             ctx.cam_shm = None;
             if let Some(cs) = cursor_sampler {
                 cs.cancel();
@@ -15704,11 +15959,16 @@ fn start_wgc_recording_inner(
                 ctx.hud.saving = false;
                 ctx.hud.recompute_layout();
                 sync_floating_camera_preview(ctx);
+                sync_live_camera_stream(ctx);
                 ctx.hud_needs_paint = true;
                 if launched_from_editor {
+                    ctx.hud.visible = false;
                     unsafe {
                         let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
-                        let _ = ShowWindow(editor_hwnd, SW_SHOW);
+                        let _ = ShowWindow(
+                            editor_hwnd,
+                            show_cmd_for_window(IsIconic(editor_hwnd).as_bool()),
+                        );
                         let _ = SetForegroundWindow(editor_hwnd);
                     }
                     ctx.needs_render = true;
@@ -15744,11 +16004,16 @@ fn start_wgc_recording_inner(
                 ctx.hud.saving = false;
                 ctx.hud.recompute_layout();
                 sync_floating_camera_preview(ctx);
+                sync_live_camera_stream(ctx);
                 ctx.hud_needs_paint = true;
                 if launched_from_editor {
+                    ctx.hud.visible = false;
                     unsafe {
                         let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
-                        let _ = ShowWindow(editor_hwnd, SW_SHOW);
+                        let _ = ShowWindow(
+                            editor_hwnd,
+                            show_cmd_for_window(IsIconic(editor_hwnd).as_bool()),
+                        );
                         let _ = SetForegroundWindow(editor_hwnd);
                     }
                     ctx.needs_render = true;
@@ -16091,10 +16356,14 @@ fn complete_wgc_recording_stop(
             spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, reset_clk);
             sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
 
+            ctx.hud.visible = false;
             unsafe {
                 let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
                 let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
-                let _ = ShowWindow(editor_hwnd, SW_SHOW);
+                let _ = ShowWindow(
+                    editor_hwnd,
+                    show_cmd_for_window(IsIconic(editor_hwnd).as_bool()),
+                );
                 let _ = SetForegroundWindow(editor_hwnd);
             }
             sync_floating_camera_preview(ctx);
@@ -16123,9 +16392,13 @@ fn complete_wgc_recording_stop(
                 return;
             }
             if completed.launched_from_editor {
+                ctx.hud.visible = false;
                 unsafe {
                     let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
-                    let _ = ShowWindow(editor_hwnd, SW_SHOW);
+                    let _ = ShowWindow(
+                        editor_hwnd,
+                        show_cmd_for_window(IsIconic(editor_hwnd).as_bool()),
+                    );
                     let _ = SetForegroundWindow(editor_hwnd);
                 }
                 ctx.needs_render = true;
@@ -16164,10 +16437,14 @@ fn cancel_wgc_recording(hud_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     // Return to Editor ONLY if recording was launched from Editor's Add-to-project flow;
     // otherwise stay cleanly on the Idle HUD bar (matching v2.5.0).
     if cap.launched_from_editor && cap.target_mode == RecTargetMode::AddToCurrentProject {
+        ctx.hud.visible = false;
         unsafe {
             let _ = ShowWindow(hud_hwnd, SW_HIDE);
             let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
-            let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+            let _ = ShowWindow(
+                ctx.editor_hwnd,
+                show_cmd_for_window(IsIconic(ctx.editor_hwnd).as_bool()),
+            );
             let _ = SetForegroundWindow(ctx.editor_hwnd);
         }
         sync_floating_camera_preview(ctx);
@@ -16367,7 +16644,9 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             ctx.hud.open_popover = HudPopoverKind::None;
             sync_hud_popover(ctx);
             ctx.hud.visible = false;
-            let _ = ShowWindow(hwnd, SW_HIDE);
+            ctx.hud.hover_action = None;
+            ctx.hud.hover_rect = None;
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
             sync_floating_camera_preview(ctx);
             sync_live_camera_stream(ctx);
         },
@@ -16423,14 +16702,18 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             add_live_recording_marker(ctx, false);
         }
         HudHitAction::UpdateAvailable => {
-            trigger_windows_update_install(ctx.editor_hwnd, ctx);
+            trigger_windows_update_install(quit_dialog_owner(ctx), ctx);
         }
         HudHitAction::OpenStudio => unsafe {
             ctx.hud.open_popover = HudPopoverKind::None;
             sync_hud_popover(ctx);
+            ctx.hud.visible = false;
             let _ = ShowWindow(hwnd, SW_HIDE);
             let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
-            let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+            let _ = ShowWindow(
+                ctx.editor_hwnd,
+                show_cmd_for_window(IsIconic(ctx.editor_hwnd).as_bool()),
+            );
             let _ = SetForegroundWindow(ctx.editor_hwnd);
             sync_floating_camera_preview(ctx);
             sync_live_camera_stream(ctx);
@@ -16447,6 +16730,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             } else {
                 ctx.hud.open_popover = HudPopoverKind::None;
                 sync_hud_popover(ctx);
+                ctx.hud.visible = false;
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 sync_floating_camera_preview(ctx);
                 sync_live_camera_stream(ctx);
@@ -16620,18 +16904,12 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             }
             HudPopoverAction::CheckForUpdates => {
                 if !ctx.hud.managed_install_channel && ctx.capture.is_none() {
-                    spawn_update_check(ctx);
-                    ctx.hud.checking_for_updates = true;
-                    ctx.hud.status_notice = Some(
-                        ctx.hud.tr(
-                            "launch.deviceSettings.checkingForUpdates",
-                            "Checking for updates…",
-                        ),
-                    );
                     ctx.hud.open_popover = HudPopoverKind::None;
                     sync_hud_popover(ctx);
+                    ctx.hud.checking_for_updates = true;
                     ctx.hud_needs_paint = true;
                     ctx.needs_render = true;
+                    spawn_update_check(ctx, true);
                 }
             }
             HudPopoverAction::SelectLocale(code) => {
@@ -16685,23 +16963,18 @@ unsafe extern "system" fn hud_wnd_proc(
         let ctx = unsafe { &mut *ptr };
         if msg != 0 && msg == ctx.restore_instance_msg && wparam.0 == ctx.settings_dir_hash {
             unsafe {
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = ShowWindow(
-                        hwnd,
-                        if IsIconic(hwnd).as_bool() {
-                            SW_RESTORE
-                        } else {
-                            SW_SHOW
-                        },
-                    );
+                if is_hud_on_screen(hwnd) {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
                     let _ = SetForegroundWindow(hwnd);
+                } else if IsWindowVisible(ctx.editor_hwnd).as_bool() {
+                    let _ = ShowWindow(
+                        ctx.editor_hwnd,
+                        show_cmd_for_window(IsIconic(ctx.editor_hwnd).as_bool()),
+                    );
+                    let _ = SetForegroundWindow(ctx.editor_hwnd);
                 } else {
-                    move_hud_to_cursor_display(ctx);
-                    ctx.hud.visible = true;
                     ctx.hud.recompute_layout();
-                    let _ = ShowWindow(ctx.hud_hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(ctx.hud_hwnd);
-                    ctx.hud_needs_paint = true;
+                    show_or_restore_hud(ctx, true, true);
                 }
             }
             return LRESULT(0);
@@ -16917,7 +17190,32 @@ unsafe extern "system" fn hud_wnd_proc(
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 refresh_windows_accessibility(ctx, msg == WM_THEMECHANGED);
             }
+            WM_SIZE => {
+                match wparam.0 as u32 {
+                    SIZE_MINIMIZED => {
+                        ctx.hud.open_popover = HudPopoverKind::None;
+                        sync_hud_popover(ctx);
+                        ctx.hud.visible = false;
+                        ctx.hud.hover_action = None;
+                        ctx.hud.hover_rect = None;
+                        ctx.hud_needs_paint = false;
+                        sync_floating_camera_preview(ctx);
+                        sync_live_camera_stream(ctx);
+                    }
+                    SIZE_RESTORED if is_hud_on_screen(hwnd) => {
+                        ctx.hud.visible = true;
+                        ctx.hud_needs_paint = true;
+                        sync_floating_camera_preview(ctx);
+                        sync_live_camera_stream(ctx);
+                    }
+                    _ => {}
+                }
+                return LRESULT(0);
+            }
             WM_MOVE => {
+                if unsafe { IsIconic(hwnd) }.as_bool() {
+                    return LRESULT(0);
+                }
                 let hud_scale = window_dpi(hwnd) / 96.0;
                 let mut rc = RECT::default();
                 if ctx.hud_drag.is_none() && unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
@@ -16981,23 +17279,15 @@ unsafe extern "system" fn cam_preview_wnd_proc(
         let ctx = unsafe { &mut *ptr };
         if msg != 0 && msg == ctx.restore_instance_msg && wparam.0 == ctx.settings_dir_hash {
             unsafe {
-                if IsWindowVisible(hwnd).as_bool() {
+                if IsWindowVisible(ctx.editor_hwnd).as_bool() {
                     let _ = ShowWindow(
-                        hwnd,
-                        if IsIconic(hwnd).as_bool() {
-                            SW_RESTORE
-                        } else {
-                            SW_SHOW
-                        },
+                        ctx.editor_hwnd,
+                        show_cmd_for_window(IsIconic(ctx.editor_hwnd).as_bool()),
                     );
-                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SetForegroundWindow(ctx.editor_hwnd);
                 } else {
-                    move_hud_to_cursor_display(ctx);
-                    ctx.hud.visible = true;
                     ctx.hud.recompute_layout();
-                    let _ = ShowWindow(ctx.hud_hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(ctx.hud_hwnd);
-                    ctx.hud_needs_paint = true;
+                    show_or_restore_hud(ctx, true, true);
                 }
             }
             return LRESULT(0);
@@ -17196,19 +17486,29 @@ fn sync_audio_settings_to_mixer(
     state: &EditorPilotState,
     audio: &Arc<Mutex<SharedAudioMixerState>>,
 ) {
-    let should_warm = if let Ok(mut g) = audio.lock() {
+    let target_lufs = state.loudness_preset.target_lufs();
+    let mix_to_mono = state.mix_to_mono;
+    let (should_warm, loudness_changed) = if let Ok(mut g) = audio.lock() {
         g.doc = state.doc.clone();
         g.clock.mute_recording = state.mute_recording;
         g.output_gain_linear = state.output_gain_linear();
         g.voice_enhance_enabled = state.voice_enhance_enabled;
+        g.mix_to_mono = mix_to_mono;
+        g.loudness_target_lufs = target_lufs;
         g.sync_click_sound(
             state.cursor_visible && state.cursor_click_sound,
             state.cursor_click_volume_db,
         );
-        state.voice_enhance_enabled && !g.voice_enhance_warmed
+        (
+            state.voice_enhance_enabled && !g.voice_enhance_warmed,
+            g.loudness_gains_key != (target_lufs, mix_to_mono),
+        )
     } else {
-        false
+        (false, false)
     };
+    if loudness_changed {
+        crate::audio_wasapi::refresh_loudness_gains_for_target(audio, target_lufs, mix_to_mono);
+    }
     if state.echo_cancellation_enabled {
         let _ = openscreen_app::aec_cache::poll_aec_for_doc(&state.doc);
     }
@@ -17289,9 +17589,10 @@ fn open_received_project(ctx: &mut EditorWindowCtx, path: PathBuf) {
         if !recording {
             ctx.hud.open_popover = HudPopoverKind::None;
             sync_hud_popover(ctx);
+            ctx.hud.visible = false;
             let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
         }
-        let show = if IsIconic(editor_hwnd).as_bool() { SW_RESTORE } else { SW_SHOW };
+        let show = show_cmd_for_window(IsIconic(editor_hwnd).as_bool());
         let _ = ShowWindow(editor_hwnd, show);
         let _ = SetForegroundWindow(editor_hwnd);
     }
@@ -18433,5 +18734,18 @@ mod perf_regression_tests {
                 start_download: false,
             }
         );
+    }
+
+    #[test]
+    fn hud_visibility_and_restore_helpers_handle_minimized_taskbar_state() {
+        // Minimized Windows taskbar windows report IsWindowVisible=true and IsIconic=true;
+        // they must NOT be treated as on-screen, and restoring must use SW_RESTORE.
+        assert!(is_window_on_screen_state(true, false));
+        assert!(!is_window_on_screen_state(true, true));
+        assert!(!is_window_on_screen_state(false, false));
+        assert!(!is_window_on_screen_state(false, true));
+
+        assert_eq!(show_cmd_for_window(true), SW_RESTORE);
+        assert_eq!(show_cmd_for_window(false), SW_SHOW);
     }
 }

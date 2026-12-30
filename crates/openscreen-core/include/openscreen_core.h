@@ -248,6 +248,17 @@ void os_voice_enhance_process_planar_stereo(
     float *right,
     size_t frame_count);
 void os_voice_enhance_destroy(struct OsVoiceEnhanceHandle *handle);
+void os_audio_mix_planar_stereo_to_mono(
+    float *left,
+    float *right,
+    size_t frame_count);
+void os_audio_mix_interleaved_stereo_to_mono(
+    float *samples,
+    size_t sample_count);
+bool os_document_mix_to_mono(const struct OsDocument *doc);
+struct OsStatus os_document_loudness_preset_json(
+    const struct OsDocument *doc,
+    struct OsOwnedStr *out_json);
 struct OsStatus os_audio_process_echo_cancellation(
     const char *voice_ptr,
     size_t voice_len,
@@ -316,6 +327,11 @@ struct OsStatus os_document_clone_with_made_with_credit(
     const struct OsDocument *doc,
     struct OsDocument **out_doc);
 struct OsStatus os_export_made_with_share_url(struct OsOwnedStr *out_url);
+struct OsStatus os_lut_list_builtins_json(struct OsOwnedStr *out_json);
+struct OsStatus os_lut_validate_cube_file(
+    const char *path_ptr,
+    size_t path_len,
+    struct OsOwnedStr *out_summary_json);
 
 #ifdef __cplusplus
 }

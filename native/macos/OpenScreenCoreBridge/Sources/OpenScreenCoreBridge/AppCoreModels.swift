@@ -252,6 +252,49 @@ public struct StylePresetAppearanceDTO: Codable, Equatable, Sendable {
     public var cursor3d: Bool
     public var clickBounce: Bool
     public var clickImpact: Bool
+    public var loudnessPreset: String?
+    public var lutPreset: String?
+    public var lutCustomPath: String?
+    public var lutIntensity: Float
+
+    enum CodingKeys: String, CodingKey {
+        case wallpaperValue, wallpaperMotion, bgBlurPct, aspectRatio
+        case frameStyle, frameTheme, shadowLevel, paddingPct, roundnessPx, motionBlurPct
+        case camPreset, camShape, camAnchor, camSizePct, camBgMode, camShadow
+        case cursorTheme, cursorSize, cursorSmooth, cursor3d, clickBounce, clickImpact
+        case loudnessPreset
+        case lutPreset, lutCustomPath, lutIntensity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        wallpaperValue = try c.decode(String.self, forKey: .wallpaperValue)
+        wallpaperMotion = try c.decode(String.self, forKey: .wallpaperMotion)
+        bgBlurPct = try c.decode(Float.self, forKey: .bgBlurPct)
+        aspectRatio = try c.decode(String.self, forKey: .aspectRatio)
+        frameStyle = try c.decode(String.self, forKey: .frameStyle)
+        frameTheme = try c.decode(String.self, forKey: .frameTheme)
+        shadowLevel = try c.decode(String.self, forKey: .shadowLevel)
+        paddingPct = try c.decode(Float.self, forKey: .paddingPct)
+        roundnessPx = try c.decode(Float.self, forKey: .roundnessPx)
+        motionBlurPct = try c.decode(Float.self, forKey: .motionBlurPct)
+        camPreset = try c.decode(String.self, forKey: .camPreset)
+        camShape = try c.decode(String.self, forKey: .camShape)
+        camAnchor = try c.decode(String.self, forKey: .camAnchor)
+        camSizePct = try c.decode(Float.self, forKey: .camSizePct)
+        camBgMode = try c.decode(String.self, forKey: .camBgMode)
+        camShadow = try c.decode(String.self, forKey: .camShadow)
+        cursorTheme = try c.decode(String.self, forKey: .cursorTheme)
+        cursorSize = try c.decode(Float.self, forKey: .cursorSize)
+        cursorSmooth = try c.decode(Bool.self, forKey: .cursorSmooth)
+        cursor3d = try c.decode(Bool.self, forKey: .cursor3d)
+        clickBounce = try c.decode(Bool.self, forKey: .clickBounce)
+        clickImpact = try c.decodeIfPresent(Bool.self, forKey: .clickImpact) ?? false
+        loudnessPreset = try c.decodeIfPresent(String.self, forKey: .loudnessPreset)
+        lutPreset = try c.decodeIfPresent(String.self, forKey: .lutPreset)
+        lutCustomPath = try c.decodeIfPresent(String.self, forKey: .lutCustomPath)
+        lutIntensity = try c.decodeIfPresent(Float.self, forKey: .lutIntensity) ?? 1.0
+    }
 
     public init(
         wallpaperValue: String = "/wallpapers/wallpaper11.jpg",
@@ -275,7 +318,11 @@ public struct StylePresetAppearanceDTO: Codable, Equatable, Sendable {
         cursorSmooth: Bool = true,
         cursor3d: Bool = false,
         clickBounce: Bool = true,
-        clickImpact: Bool = false
+        clickImpact: Bool = false,
+        loudnessPreset: String? = nil,
+        lutPreset: String? = nil,
+        lutCustomPath: String? = nil,
+        lutIntensity: Float = 1.0
     ) {
         self.wallpaperValue = wallpaperValue
         self.wallpaperMotion = wallpaperMotion
@@ -299,6 +346,10 @@ public struct StylePresetAppearanceDTO: Codable, Equatable, Sendable {
         self.cursor3d = cursor3d
         self.clickBounce = clickBounce
         self.clickImpact = clickImpact
+        self.loudnessPreset = loudnessPreset
+        self.lutPreset = lutPreset
+        self.lutCustomPath = lutCustomPath
+        self.lutIntensity = lutIntensity
     }
 }
 

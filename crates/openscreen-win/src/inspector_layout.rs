@@ -987,9 +987,13 @@ pub(crate) fn build_inspector_controls(
             y += 42.0;
             return (controls, (y - body_rect.y + 12.0).max(body_rect.height));
         }
-        if let Some((seg_idx, run)) = sel_layout {
+            if let Some((seg_idx, run)) = sel_layout {
+            use openscreen_core::document::LayoutPreset;
+            use openscreen_core::layout_regions::{effective_pip_anchor, LayoutTile, LAYOUT_TILES};
             y = body_rect.y + 18.0;
             let cur_preset = core_to_cam_preset(run.member.preset);
+            let cur_anchor = effective_pip_anchor(&state.doc, &run.member);
+            let cur_tile = LayoutTile::from_preset_and_anchor(run.member.preset, cur_anchor);
             let has_cam = openscreen_core::layout_regions::span_has_camera(
                 &state.doc,
                 run.start,
@@ -1005,29 +1009,22 @@ pub(crate) fn build_inspector_controls(
                 },
                 kind: PanelControlKind::SectionHeader,
                 label: format_layout_from_until(state, run.start, run.end),
-                value_label: String::new(),
+                value_label: layout_choice_display_name(state, cur_preset, cur_anchor),
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
-                visual: ControlVisual::Default,
+                visual: ControlVisual::InlineSectionHeader,
                 action: InspectorControlAction::None,
             });
             y += 26.0;
-            let presets = [
-                CamLayoutPreset::PictureInPicture,
-                CamLayoutPreset::DualFrame,
-                CamLayoutPreset::VerticalStack,
-                CamLayoutPreset::CameraOnly,
-                CamLayoutPreset::NoWebcam,
-            ];
             let tile_gap = 6.0_f32;
-            let tile_w = (iw - tile_gap * 2.0) / 3.0;
-            let tile_h = 56.0_f32;
+            let tile_w = (iw - tile_gap * 3.0) / 4.0;
+            let tile_h = 44.0_f32;
             let seg_id = run.ids[0].clone();
-            for (idx, preset) in presets.iter().enumerate() {
-                let col = (idx % 3) as f32;
-                let row = (idx / 3) as f32;
-                let unavailable = !has_cam && *preset != CamLayoutPreset::NoWebcam;
+            for (idx, tile) in LAYOUT_TILES.iter().enumerate() {
+                let col = (idx % 4) as f32;
+                let row = (idx / 4) as f32;
+                let unavailable = !has_cam && tile.preset() != LayoutPreset::NoWebcam;
                 controls.push(PanelControl {
                     id: format!("sel.layout.preset.{idx}"),
                     rect: RectF {
@@ -1037,22 +1034,22 @@ pub(crate) fn build_inspector_controls(
                         height: tile_h,
                     },
                     kind: PanelControlKind::LayoutPresetTile,
-                    label: layout_preset_display_name(state, *preset),
+                    label: layout_tile_short_label(state, *tile),
                     value_label: String::new(),
-                    active: cur_preset == *preset,
+                    active: cur_tile == Some(*tile),
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: if unavailable {
-                        ControlVisual::CamPresetDisabled(*preset)
+                        ControlVisual::LayoutTileDisabled(*tile)
                     } else {
-                        ControlVisual::CamPreset(*preset)
+                        ControlVisual::LayoutTile(*tile)
                     },
                     action: if unavailable {
                         InspectorControlAction::None
                     } else {
-                        InspectorControlAction::SetLayoutSegmentPreset {
+                        InspectorControlAction::SetLayoutSegmentTile {
                             segment_id: seg_id.clone(),
-                            preset: *preset,
+                            tile: *tile,
                         }
                     },
                 });
@@ -1084,7 +1081,7 @@ pub(crate) fn build_inspector_controls(
                 });
                 y += 32.0;
             }
-            if layout_runs.len() > 1 {
+            if seg_idx > 0 && layout_runs.len() > 1 {
                 controls.push(PanelControl {
                     id: "sel.layout.remove".into(),
                     rect: RectF {
@@ -1110,7 +1107,6 @@ pub(crate) fn build_inspector_controls(
                 });
                 y += 40.0;
             }
-            let _ = seg_idx;
             return (controls, (y - start_y + 12.0).max(160.0));
         }
 
@@ -2913,6 +2909,119 @@ pub(crate) fn build_inspector_controls(
                 });
             }
             y += 44.0;
+
+            // Color Grade (LUT) section (`fx.color_lut`, issue #1869)
+            let lut_active = state.lut_preset != openscreen_core::lut::LUT_PRESET_NONE
+                || state.lut_custom_path.is_some();
+            controls.push(PanelControl {
+                id: "fx.colorLut.hdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("settings.effects.colorGrade", "Color grade (LUT)").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+
+            let lut_display = if let Some(cp) = state.lut_custom_path.as_deref() {
+                std::path::Path::new(cp)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(cp)
+                    .to_owned()
+            } else if let Some(spec) = openscreen_core::lut::builtin_lut_spec(&state.lut_preset) {
+                state.tr(spec.i18n_key, spec.label).to_string()
+            } else {
+                state.tr("settings.effects.lutNone", "None").to_string()
+            };
+
+            controls.push(PanelControl {
+                id: "fx.colorLut.preset".into(),
+                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: lut_display,
+                value_label: "▾".into(),
+                active: state
+                    .open_dropdown
+                    .as_ref()
+                    .is_some_and(|d| d.kind == DropdownKind::ColorLut),
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::OpenDropdown(DropdownKind::ColorLut),
+            });
+            y += 38.0;
+
+            let import_w = if lut_active { (iw - 6.0) * 0.66 } else { iw };
+            controls.push(PanelControl {
+                id: "fx.colorLut.import".into(),
+                rect: RectF { x: ix, y, width: import_w, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("settings.effects.lutImportCube", "Import .cube…").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ImportCustomLut,
+            });
+            if lut_active {
+                let reset_w = (iw - 6.0) - import_w;
+                controls.push(PanelControl {
+                    id: "fx.colorLut.reset".into(),
+                    rect: RectF { x: ix + import_w + 6.0, y, width: reset_w, height: 30.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: state.tr("settings.effects.lutReset", "Reset").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ResetColorLut,
+                });
+            }
+            y += 38.0;
+
+            if lut_active {
+                let int_modified = state.lut_intensity_pct < 99.5;
+                controls.push(PanelControl {
+                    id: "fx.colorLut.intensity".into(),
+                    rect: RectF {
+                        x: ix,
+                        y,
+                        width: if int_modified { iw - 24.0 } else { iw },
+                        height: 34.0,
+                    },
+                    kind: PanelControlKind::Slider,
+                    label: state.tr("settings.effects.lutIntensity", "Intensity").to_string(),
+                    value_label: format!("{}%", state.lut_intensity_pct.round() as i32),
+                    active: false,
+                    slider_frac: (state.lut_intensity_pct / 100.0).clamp(0.0, 1.0),
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetLutIntensity(state.lut_intensity_pct),
+                });
+                if int_modified {
+                    controls.push(PanelControl {
+                        id: "fx.colorLut.intensity.reset".into(),
+                        rect: RectF { x: ix + iw - 20.0, y: y - 1.0, width: 20.0, height: 20.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Reset LUT intensity".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::ResetIconButton,
+                        action: InspectorControlAction::SetLutIntensity(100.0),
+                    });
+                }
+                y += 42.0;
+            }
         }
         InspectorFacet::Layout => {
             // Exact v2.5.0 `11_inspector_camera_top.png` & `12_inspector_camera_cutout_bottom.png`:
@@ -2935,9 +3044,22 @@ pub(crate) fn build_inspector_controls(
             } else {
                 None
             };
-            let effective_preset = active_passage
-                .map(|r| core_to_cam_preset(r.member.preset))
-                .unwrap_or(state.cam_layout_preset);
+            let effective_core_preset = active_passage
+                .map(|r| r.member.preset)
+                .unwrap_or_else(|| cam_preset_to_core(state.cam_layout_preset));
+            let effective_preset = core_to_cam_preset(effective_core_preset);
+            let effective_pip_anchor = active_passage
+                .and_then(|r| {
+                    openscreen_core::layout_regions::effective_pip_anchor(&state.doc, &r.member)
+                })
+                .or_else(|| {
+                    (effective_core_preset == openscreen_core::document::LayoutPreset::PictureInPicture)
+                        .then(|| cam_anchor_to_core(state.cam_anchor))
+                });
+            let active_tile = openscreen_core::layout_regions::LayoutTile::from_preset_and_anchor(
+                effective_core_preset,
+                effective_pip_anchor,
+            );
             let passage_has_cam = if let Some(p) = active_passage {
                 openscreen_core::layout_regions::span_has_camera(&state.doc, p.start, p.end)
             } else {
@@ -2948,7 +3070,8 @@ pub(crate) fn build_inspector_controls(
                             .is_some_and(|c| c.visible && !c.source_path.trim().is_empty())
                     })
             };
-            let preset_friendly = layout_preset_display_name(state, effective_preset);
+            let preset_friendly =
+                layout_choice_display_name(state, effective_preset, effective_pip_anchor);
             controls.push(PanelControl {
                 id: "lay.preset.hdr".into(),
                 rect: RectF { x: ix + 10.0, y, width: iw - 10.0, height: 18.0 },
@@ -2982,49 +3105,50 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::None,
             });
             y += 21.0;
-            let presets = [
-                (CamLayoutPreset::PictureInPicture, "PiP"),
-                (CamLayoutPreset::DualFrame, "Dual"),
-                (CamLayoutPreset::VerticalStack, "Stack"),
-                (CamLayoutPreset::CameraOnly, "Cam"),
-                (CamLayoutPreset::NoWebcam, "Off"),
-            ];
-            let pw = (iw - 24.0) / 5.0;
-            for (idx, (preset, short_lbl)) in presets.iter().enumerate() {
-                let unavailable = !passage_has_cam && *preset != CamLayoutPreset::NoWebcam;
+            let tile_gap = 6.0_f32;
+            let pw = (iw - tile_gap * 3.0) / 4.0;
+            let ph = 38.0_f32;
+            for (idx, tile) in openscreen_core::layout_regions::LAYOUT_TILES
+                .iter()
+                .enumerate()
+            {
+                let col = (idx % 4) as f32;
+                let row = (idx / 4) as f32;
+                let unavailable =
+                    !passage_has_cam && tile.preset() != openscreen_core::document::LayoutPreset::NoWebcam;
                 let act = if unavailable {
                     InspectorControlAction::None
                 } else if let Some(p) = active_passage {
-                    InspectorControlAction::SetLayoutSegmentPreset {
+                    InspectorControlAction::SetLayoutSegmentTile {
                         segment_id: p.ids[0].clone(),
-                        preset: *preset,
+                        tile: *tile,
                     }
                 } else {
-                    InspectorControlAction::SetCamPreset(*preset)
+                    InspectorControlAction::SetCamLayoutTile(*tile)
                 };
                 controls.push(PanelControl {
                     id: format!("lay.preset.{idx}"),
                     rect: RectF {
-                        x: ix + (idx as f32) * (pw + 6.0),
-                        y,
+                        x: ix + col * (pw + tile_gap),
+                        y: y + row * (ph + tile_gap),
                         width: pw,
-                        height: 38.0,
+                        height: ph,
                     },
                     kind: PanelControlKind::LayoutPresetTile,
-                    label: (*short_lbl).to_string(),
+                    label: layout_tile_short_label(state, *tile),
                     value_label: String::new(),
-                    active: effective_preset == *preset,
+                    active: active_tile == Some(*tile),
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: if unavailable {
-                        ControlVisual::CamPresetDisabled(*preset)
+                        ControlVisual::LayoutTileDisabled(*tile)
                     } else {
-                        ControlVisual::CamPreset(*preset)
+                        ControlVisual::LayoutTile(*tile)
                     },
                     action: act,
                 });
             }
-            y += 57.0;
+            y += ph * 2.0 + tile_gap + 19.0;
 
             if !passage_has_cam {
                 controls.push(PanelControl {
@@ -3265,13 +3389,16 @@ pub(crate) fn build_inspector_controls(
                         let cx = gx0 + (col as f32) * (cell_w + 6.0);
                         let cy = y + (row as f32) * (cell_h + 5.0);
                         if let Some(anc) = maybe_anchor {
+                            let active_anchor = effective_pip_anchor
+                                .map(core_to_cam_anchor)
+                                .unwrap_or(state.cam_anchor);
                             controls.push(PanelControl {
                                 id: format!("lay.anchor.{}", anc.as_str()),
                                 rect: RectF { x: cx, y: cy, width: cell_w, height: cell_h },
                                 kind: PanelControlKind::AnchorCell,
                                 label: anc.as_str().into(),
                                 value_label: String::new(),
-                                active: state.cam_anchor == anc,
+                                active: active_anchor == anc,
                                 slider_frac: 0.0,
                                 swatch_colors: None,
                                 visual: ControlVisual::CamAnchor(anc),
@@ -3922,6 +4049,82 @@ pub(crate) fn build_inspector_controls(
                 });
                 y += status_h + 6.0;
             }
+            controls.push(PanelControl {
+                id: "aud.mix_to_mono".into(),
+                rect: RectF {
+                    x: ix,
+                    y,
+                    width: iw,
+                    height: if compact { 28.0 } else { 32.0 },
+                },
+                kind: PanelControlKind::ToggleRow,
+                label: state
+                    .tr_bi("settings.audio.mixToMono", "Mix stereo to mono", "Mixer stéréo en mono")
+                    .to_string(),
+                value_label: if state.mix_to_mono { "On" } else { "Off" }.into(),
+                active: state.mix_to_mono,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ToggleMixToMono,
+            });
+            y += if compact { 32.0 } else { 38.0 };
+            controls.push(PanelControl {
+                id: "aud.loudness_preset".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state
+                    .tr_bi(
+                        "settings.audio.loudnessPreset",
+                        "Loudness normalization",
+                        "Normalisation du volume",
+                    )
+                    .to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            let pill_h = if compact { 24.0 } else { 28.0 };
+            let pill_gap = 5.0;
+            let col_w = ((iw - pill_gap) * 0.5).max(70.0);
+            for (idx, preset) in openscreen_core::document::LoudnessPreset::ALL
+                .iter()
+                .copied()
+                .enumerate()
+            {
+                let col = idx % 2;
+                let row = idx / 2;
+                let is_last_odd = idx + 1 == openscreen_core::document::LoudnessPreset::ALL.len()
+                    && col == 0;
+                let w = if is_last_odd { iw } else { col_w };
+                controls.push(PanelControl {
+                    id: format!("aud.loudness_preset.{}", preset.as_str()),
+                    rect: RectF {
+                        x: ix + (col as f32) * (col_w + pill_gap),
+                        y: y + (row as f32) * (pill_h + pill_gap),
+                        width: w,
+                        height: pill_h,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: state
+                        .tr_bi(preset.i18n_key(), preset.label_en(), preset.label_fr())
+                        .to_string(),
+                    value_label: String::new(),
+                    active: state.loudness_preset == preset,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetLoudnessPreset(preset),
+                });
+            }
+            let preset_rows = openscreen_core::document::LoudnessPreset::ALL
+                .len()
+                .div_ceil(2) as f32;
+            y += preset_rows * (pill_h + pill_gap) + 6.0;
             // An older project can still mute its whole recording. The switch only shows there,
             // to be turned off, and then it is gone.
             if state.mute_recording {

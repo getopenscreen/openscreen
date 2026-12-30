@@ -320,6 +320,16 @@ struct CursorModelCache {
     view: wgpu::TextureView,
 }
 
+/// Cache GPU de la LUT 3D (bande 2D RGBA8 au binding 8 + vec4 `[size, intensity, 0, 0]` au binding 9).
+struct ColorLutGpu {
+    key: Option<openscreen_core::lut::LutCacheKey>,
+    _tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: f32,
+    intensity: f32,
+    params_buf: wgpu::Buffer,
+}
+
 pub struct Compositor {
     gpu: Gpu,
     render_w: u32,
@@ -344,6 +354,11 @@ pub struct Compositor {
     sampler: wgpu::Sampler,
     /// Le maillage de Prism Glow (`prism_mesh.rs`) tel que le lit le WGSL (`PrismMesh`, binding 7).
     prism_mesh: wgpu::Buffer,
+    /// Texture 1x1 factice, uniforme LUT inactif et état GPU courant de la LUT 3D (bindings 8 & 9).
+    lut_dummy_tex: wgpu::Texture,
+    lut_dummy_view: wgpu::TextureView,
+    lut_inactive_buf: wgpu::Buffer,
+    color_lut: RefCell<ColorLutGpu>,
 
     // Chaine de blur Kawase du fond (`blur.wgsl`) : layout dedie (uniform + 1
     // tex + sampler), 2 pipelines (down/up), 3 textures de pyramide (1/2, 1/4,
@@ -597,12 +612,70 @@ impl Compositor {
                         },
                         count: None,
                     },
+                    // LUT 3D de colorimetrie empaquetee en bande 2D RGBA8 (binding 8) +
+                    // parametres `[size, intensity, 0, 0]` (binding 9).
+                    tex_entry(8),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 9,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(16),
+                        },
+                        count: None,
+                    },
                 ],
             });
         let prism_mesh = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("prism-mesh"),
             contents: &prism_mesh_bytes(),
             usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let lut_dummy_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("lut-dummy"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.context.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &lut_dummy_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[0u8, 0, 0, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        let lut_dummy_view = lut_dummy_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let lut_zero_bytes: [u8; 16] = [0u8; 16];
+        let lut_inactive_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lut-params-inactive"),
+            contents: &lut_zero_bytes,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let lut_active_init = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lut-params"),
+            contents: &lut_zero_bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let color_lut = RefCell::new(ColorLutGpu {
+            key: None,
+            _tex: lut_dummy_tex.clone(),
+            view: lut_dummy_view.clone(),
+            size: 0.0,
+            intensity: 0.0,
+            params_buf: lut_active_init,
         });
         let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("layer"),
@@ -847,6 +920,10 @@ impl Compositor {
             bind_group_layout,
             sampler,
             prism_mesh,
+            lut_dummy_tex,
+            lut_dummy_view,
+            lut_inactive_buf,
+            color_lut,
             blur_bgl,
             blur_down,
             blur_up,
@@ -1320,6 +1397,72 @@ impl Compositor {
         if let Some(scene) = self.scene.borrow().as_ref() {
             for effect in &scene.shader_effects {
                 self.shader_fx_entry(effect);
+            }
+            self.sync_color_lut(scene.effects.color_lut.as_ref());
+        } else {
+            self.sync_color_lut(None);
+        }
+    }
+
+    fn write_lut_params_buf(&self, buf: &wgpu::Buffer, size: f32, intensity: f32) {
+        let vals = [size, intensity, 0.0f32, 0.0f32];
+        let mut bytes = [0u8; 16];
+        for (i, v) in vals.iter().enumerate() {
+            bytes[i * 4..(i + 1) * 4].copy_from_slice(&v.to_ne_bytes());
+        }
+        self.gpu.context.write_buffer(buf, 0, &bytes);
+    }
+
+    fn sync_color_lut(&self, settings: Option<&openscreen_core::lut::ColorLutSettings>) {
+        let mut slot = self.color_lut.borrow_mut();
+        let Some(cfg) = settings.filter(|c| c.is_active()) else {
+            if slot.size > 0.0 || slot.intensity > 0.0 || slot.key.is_some() {
+                slot.key = None;
+                slot._tex = self.lut_dummy_tex.clone();
+                slot.view = self.lut_dummy_view.clone();
+                slot.size = 0.0;
+                slot.intensity = 0.0;
+                self.write_lut_params_buf(&slot.params_buf, 0.0, 0.0);
+            }
+            return;
+        };
+        let intensity = cfg.effective_intensity();
+        let next_key = openscreen_core::lut::resolve_lut_cache_key(cfg);
+        if next_key.is_some() && next_key == slot.key && slot.size >= 2.0 {
+            if (slot.intensity - intensity).abs() > 1e-6 {
+                slot.intensity = intensity;
+                self.write_lut_params_buf(&slot.params_buf, slot.size, intensity);
+            }
+            return;
+        }
+        match openscreen_core::lut::resolve_packed_lut(cfg) {
+            Ok(Some((key, packed, eff_intensity))) => {
+                let tex = self.rgba_texture(&packed.rgba8, packed.width, packed.height);
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                let sz = packed.size as f32;
+                slot.key = Some(key);
+                slot._tex = tex;
+                slot.view = view;
+                slot.size = sz;
+                slot.intensity = eff_intensity;
+                self.write_lut_params_buf(&slot.params_buf, sz, eff_intensity);
+            }
+            Ok(None) => {
+                slot.key = None;
+                slot._tex = self.lut_dummy_tex.clone();
+                slot.view = self.lut_dummy_view.clone();
+                slot.size = 0.0;
+                slot.intensity = 0.0;
+                self.write_lut_params_buf(&slot.params_buf, 0.0, 0.0);
+            }
+            Err(err) => {
+                eprintln!("[lut] failed to load color LUT on Linux wgpu: {err:#}");
+                slot.key = None;
+                slot._tex = self.lut_dummy_tex.clone();
+                slot.view = self.lut_dummy_view.clone();
+                slot.size = 0.0;
+                slot.intensity = 0.0;
+                self.write_lut_params_buf(&slot.params_buf, 0.0, 0.0);
             }
         }
     }
@@ -1800,7 +1943,16 @@ impl Compositor {
         planes: Option<(&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)>,
         dummy: &wgpu::TextureView,
     ) -> LayerBind {
-        self.make_bind_b4(cb, planes, dummy, None, None)
+        self.make_bind_full(cb, planes, dummy, None, None, true)
+    }
+
+    fn make_bind_ungraded(
+        &self,
+        cb: &LayerCB,
+        planes: Option<(&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)>,
+        dummy: &wgpu::TextureView,
+    ) -> LayerBind {
+        self.make_bind_full(cb, planes, dummy, None, None, false)
     }
 
     /// `make_bind`, binding 4 impose (le rendu isole du mode 18, a la place du masque webcam
@@ -1813,6 +1965,18 @@ impl Compositor {
         dummy: &wgpu::TextureView,
         b4: Option<&wgpu::TextureView>,
         dof: Option<&wgpu::TextureView>,
+    ) -> LayerBind {
+        self.make_bind_full(cb, planes, dummy, b4, dof, true)
+    }
+
+    fn make_bind_full(
+        &self,
+        cb: &LayerCB,
+        planes: Option<(&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)>,
+        dummy: &wgpu::TextureView,
+        b4: Option<&wgpu::TextureView>,
+        dof: Option<&wgpu::TextureView>,
+        apply_lut: bool,
     ) -> LayerBind {
         let uniform = self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("layer-uniform"),
@@ -1829,6 +1993,12 @@ impl Compositor {
         // n'a ete segmentee.
         let mask = self.webcam_mask.borrow();
         let mask_view = b4.unwrap_or_else(|| mask.as_ref().map_or(dummy, |m| &m.view));
+        let lut = self.color_lut.borrow();
+        let (lut_view, lut_buf) = if apply_lut {
+            (&lut.view, &lut.params_buf)
+        } else {
+            (&self.lut_dummy_view, &self.lut_inactive_buf)
+        };
         let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("layer"),
             layout: &self.bind_group_layout,
@@ -1862,6 +2032,14 @@ impl Compositor {
                     resource: wgpu::BindingResource::TextureView(dof.unwrap_or(dummy)),
                 },
                 wgpu::BindGroupEntry { binding: 7, resource: self.prism_mesh.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(lut_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: lut_buf.as_entire_binding(),
+                },
             ],
         });
         LayerBind { _buf: uniform, bind, models: cb.needs_models() }
@@ -2331,7 +2509,7 @@ impl Compositor {
         let slot = self.seg_capture.borrow();
         let cap = slot.as_ref().expect("created just above");
 
-        let layer = self.make_bind(
+        let layer = self.make_bind_ungraded(
             &LayerCB {
                 dst: [0.0, 0.0, 1.0, 1.0],
                 src,
@@ -2461,7 +2639,7 @@ impl Compositor {
         };
         if let Some(wi) = kick_idx {
             let bpr = cap.bpr;
-            let layer = self.make_bind(
+            let layer = self.make_bind_ungraded(
                 &LayerCB {
                     dst: [0.0, 0.0, 1.0, 1.0],
                     src,
@@ -3088,7 +3266,7 @@ impl Compositor {
                 mb: [1.0, 0.0, 1.0, 0.0],
                 ..Default::default()
             };
-            self.make_bind(&cb, Some((&sy, &su, &sv)), &dummy)
+            self.make_bind_ungraded(&cb, Some((&sy, &su, &sv)), &dummy)
         });
 
         // OMBRE PORTEE de l'ecran, dessinee JUSTE AVANT le calque ecran. Le shader

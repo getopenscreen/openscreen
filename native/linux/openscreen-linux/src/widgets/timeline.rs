@@ -38,6 +38,45 @@ pub use edit::TimelineEdit;
 pub(super) use tools::attach_audio;
 pub use tools::{tool_callback, tool_callback_with_context, Tool, ToolCallback};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkerKeyAction {
+    Delete,
+    Escape,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MarkerKeyOutcome {
+    Remove(String),
+    Deselect,
+    Ignored,
+}
+
+/// Resolve keyboard actions on a selected timeline marker without holding `marker_sel`'s
+/// `Ref` across `marker_sel.replace(None)` (binding inside `if let Some(id) =
+/// marker_sel.borrow().clone()` keeps the temporary `Ref` alive for the whole `if let`
+/// block in Rust 2021 and panics with `RefCell already borrowed`).
+fn handle_selected_marker_key(
+    marker_sel: &RefCell<Option<String>>,
+    action: MarkerKeyAction,
+) -> MarkerKeyOutcome {
+    let marker_id = marker_sel.borrow().clone();
+    let Some(marker_id) = marker_id else {
+        return MarkerKeyOutcome::Ignored;
+    };
+    match action {
+        MarkerKeyAction::Delete => {
+            marker_sel.replace(None);
+            MarkerKeyOutcome::Remove(marker_id)
+        }
+        MarkerKeyAction::Escape => {
+            marker_sel.replace(None);
+            MarkerKeyOutcome::Deselect
+        }
+        MarkerKeyAction::Other => MarkerKeyOutcome::Ignored,
+    }
+}
+
 const ZOOM_MIN: f64 = 1.0;
 const ZOOM_MAX: f64 = 12.0;
 const NAV_MARGIN_X: f64 = 20.0;
@@ -54,12 +93,73 @@ fn catalog() -> Rc<LocaleCatalog> {
         static READ: RefCell<Option<(String, Rc<LocaleCatalog>)>> = const { RefCell::new(None) };
     }
     let locale = ACTIVE_TIMELINE_LOCALE.with(|l| l.borrow().clone());
+    let resolved = if locale.is_empty() {
+        LocaleCatalog::from_system_language().locale
+    } else {
+        locale
+    };
     READ.with_borrow_mut(|read| {
-        if read.as_ref().is_none_or(|(of, _)| *of != locale) {
-            *read = Some((locale.clone(), Rc::new(LocaleCatalog::load_default(&locale))));
+        if read.as_ref().is_none_or(|(of, _)| *of != resolved) {
+            *read = Some((resolved.clone(), Rc::new(LocaleCatalog::load_default(&resolved))));
         }
-        read.as_ref().map_or_else(|| Rc::new(LocaleCatalog::load_default(&locale)), |(_, c)| Rc::clone(c))
+        read.as_ref().map_or_else(
+            || Rc::new(LocaleCatalog::load_default(&resolved)),
+            |(_, c)| Rc::clone(c),
+        )
     })
+}
+
+/// Build a Pango layout on `cr` with HarfBuzz BiDi shaping and multi-script font fallback
+/// (replaces Cairo's toy `select_font_face` + `show_text`, which rendered Latin/symbol tofu
+/// and reversed/disconnected Persian glyphs under `LANG=fa_IR.UTF-8`).
+pub(super) fn pango_layout(
+    cr: &gtk4::cairo::Context,
+    family: &str,
+    size_px: f64,
+    bold: bool,
+    text: &str,
+) -> gtk4::pango::Layout {
+    let layout = pangocairo::functions::create_layout(cr);
+    let mut desc = gtk4::pango::FontDescription::new();
+    desc.set_family(family);
+    desc.set_absolute_size(size_px * f64::from(gtk4::pango::SCALE));
+    desc.set_weight(if bold {
+        gtk4::pango::Weight::Bold
+    } else {
+        gtk4::pango::Weight::Normal
+    });
+    layout.set_font_description(Some(&desc));
+    layout.set_text(text);
+    layout
+}
+
+/// Paint shaped Pango text with its top-left corner at `pos`.
+pub(super) fn draw_pango_text_top_left(
+    cr: &gtk4::cairo::Context,
+    family: &str,
+    size_px: f64,
+    bold: bool,
+    pos: (f64, f64),
+    text: &str,
+) {
+    let layout = pango_layout(cr, family, size_px, bold, text);
+    cr.move_to(pos.0, pos.1);
+    pangocairo::functions::show_layout(cr, &layout);
+}
+
+/// Paint shaped Pango text vertically centered on `pos.1`, starting at `pos.0`.
+pub(super) fn draw_pango_text_vcenter(
+    cr: &gtk4::cairo::Context,
+    family: &str,
+    size_px: f64,
+    bold: bool,
+    pos: (f64, f64),
+    text: &str,
+) {
+    let layout = pango_layout(cr, family, size_px, bold, text);
+    let (_, h) = layout.pixel_size();
+    cr.move_to(pos.0, pos.1 - f64::from(h) * 0.5);
+    pangocairo::functions::show_layout(cr, &layout);
 }
 
 fn fit_button_strings(locale: &str) -> (&'static str, &'static str) {
@@ -1695,25 +1795,28 @@ impl V4TimelineWidget {
             let area_key = drawing_area.clone();
             key.connect_key_pressed(move |_, key, _, mods| {
                 use gtk4::{gdk, glib::Propagation};
-                if let Some(marker_id) = marker_sel.borrow().clone() {
-                    match key {
-                        gdk::Key::Delete | gdk::Key::KP_Delete | gdk::Key::BackSpace => {
-                            marker_sel.replace(None);
-                            select_cb(None);
-                            edit(TimelineEdit::Command(Box::new(
-                                DocumentCommand::RemoveTimelineMarker { id: marker_id },
-                            )));
-                            area_key.queue_draw();
-                            return Propagation::Stop;
-                        }
-                        gdk::Key::Escape => {
-                            marker_sel.replace(None);
-                            select_cb(None);
-                            area_key.queue_draw();
-                            return Propagation::Stop;
-                        }
-                        _ => {}
+                let marker_action = match key {
+                    gdk::Key::Delete | gdk::Key::KP_Delete | gdk::Key::BackSpace => {
+                        MarkerKeyAction::Delete
                     }
+                    gdk::Key::Escape => MarkerKeyAction::Escape,
+                    _ => MarkerKeyAction::Other,
+                };
+                match handle_selected_marker_key(&marker_sel, marker_action) {
+                    MarkerKeyOutcome::Remove(marker_id) => {
+                        select_cb(None);
+                        edit(TimelineEdit::Command(Box::new(
+                            DocumentCommand::RemoveTimelineMarker { id: marker_id },
+                        )));
+                        area_key.queue_draw();
+                        return Propagation::Stop;
+                    }
+                    MarkerKeyOutcome::Deselect => {
+                        select_cb(None);
+                        area_key.queue_draw();
+                        return Propagation::Stop;
+                    }
+                    MarkerKeyOutcome::Ignored => {}
                 }
                 let Some(id) = selected.borrow().clone() else {
                     return Propagation::Proceed;
@@ -3345,12 +3448,6 @@ fn draw_timeline_static_lanes_fitted(
     }
 
     // Ruler timestamp labels (`0:00` .. `0:12`, or tenth-second precision when zoomed in)
-    cr.select_font_face(
-        "Monospace",
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Normal,
-    );
-    cr.set_font_size(10.5);
     cr.set_source_rgba(mr, mg, mb, ma * 0.80);
     let sub_second = (model.duration_sec / major_ticks as f64) < 0.9;
     for i in 0..=major_ticks {
@@ -3370,8 +3467,7 @@ fn draw_timeline_static_lanes_fitted(
         } else {
             tx - 14.0
         };
-        cr.move_to(lx, 32.0);
-        let _ = cr.show_text(&lbl);
+        draw_pango_text_vcenter(cr, "Monospace", 10.5, false, (lx, 28.0), &lbl);
     }
 
     // Subtle track lane strips behind Annotations / Speed / Trim / Zoom / Audio
@@ -3393,28 +3489,19 @@ fn draw_timeline_static_lanes_fitted(
         .iter()
         .any(|p| p.lane == TimelineTrackLane::AudioTrack);
     if !has_audio_pill {
-        cr.select_font_face(
-            "Sans",
-            gtk4::cairo::FontSlant::Normal,
-            gtk4::cairo::FontWeight::Normal,
-        );
-        cr.set_font_size(11.5);
         cr.set_source_rgba(mr, mg, mb, ma * 0.72);
-        let prompt = "Audio";
-        if let Ok(ext) = cr.text_extents(prompt) {
-            cr.move_to((width - ext.width()) * 0.5, layout.lane(4.).0 + layout.lane(4.).1 * 0.5 + 2.0);
-            let _ = cr.show_text(prompt);
-        }
+        let prompt = catalog().t_or("settings.audio.title", "Audio");
+        let audio_layout = pango_layout(cr, "Sans", 11.5, false, &prompt);
+        let (pw, ph) = audio_layout.pixel_size();
+        let (lane4_y, lane4_h) = layout.lane(4.);
+        cr.move_to(
+            (width - f64::from(pw)) * 0.5,
+            lane4_y + (lane4_h - f64::from(ph)) * 0.5,
+        );
+        pangocairo::functions::show_layout(cr, &audio_layout);
     }
 
     // Track lanes with gradient pills, icons & crisp labels
-    cr.select_font_face(
-        "Sans",
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Bold,
-    );
-    cr.set_font_size(11.5);
-
     for pill in &model.pills {
         if pill.lane == TimelineTrackLane::Zoom {
             // Soft feathered blue ramp tails on left & right of Zoom pill
@@ -3566,17 +3653,45 @@ fn draw_timeline_static_lanes_fitted(
                     let _ = cr.fill();
                 }
                 TimelineTrackLane::Layout => {
-                    // Mini layout screen badge (solid emerald for Camera only, outlined+dot for PiP)
-                    if pill.label.eq_ignore_ascii_case("camera only") {
-                        crate::theme::set_brand_source(cr, 0.95);
-                        rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
-                        let _ = cr.fill();
-                    } else {
-                        cr.set_source_rgba(0.32, 0.88, 0.67, 0.78);
-                        rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
-                        let _ = cr.stroke();
-                        cr.rectangle(ix + 0.5, cy + 0.2, 2.8, 2.2);
-                        let _ = cr.fill();
+                    // Mini layout screen badge matching all 8 first-class tiles (`#1627`)
+                    match pill.label.as_str() {
+                        "camera-only" | "Camera only" => {
+                            crate::theme::set_brand_source(cr, 0.95);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.fill();
+                        }
+                        "dual-frame" | "Dual frame" => {
+                            cr.set_source_rgba(0.32, 0.88, 0.67, 0.78);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.stroke();
+                            cr.rectangle(ix + 0.3, cy - 2.4, 3.4, 4.8);
+                            let _ = cr.fill();
+                        }
+                        "vertical-stack" | "Vertical stack" => {
+                            cr.set_source_rgba(0.32, 0.88, 0.67, 0.78);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.stroke();
+                            cr.rectangle(ix - 3.5, cy + 0.4, 7.0, 2.2);
+                            let _ = cr.fill();
+                        }
+                        "no-webcam" | "No webcam" => {
+                            cr.set_source_rgba(0.32, 0.88, 0.67, 0.55);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.stroke();
+                        }
+                        other => {
+                            cr.set_source_rgba(0.32, 0.88, 0.67, 0.78);
+                            rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
+                            let _ = cr.stroke();
+                            let (dx, dy) = match other {
+                                "pip-bottom-left" => (-3.3, 0.2),
+                                "pip-top-left" => (-3.3, -2.4),
+                                "pip-top-right" => (0.5, -2.4),
+                                _ => (0.5, 0.2), // pip-bottom-right / default PiP
+                            };
+                            cr.rectangle(ix + dx, cy + dy, 2.8, 2.2);
+                            let _ = cr.fill();
+                        }
                     }
                 }
                 TimelineTrackLane::ShaderEffect | TimelineTrackLane::Clip => {}
@@ -3590,26 +3705,12 @@ fn draw_timeline_static_lanes_fitted(
             } else {
                 cr.set_source_rgba(0.06, 0.08, 0.11, 0.94);
             }
-            cr.select_font_face(
-                "Sans",
-                gtk4::cairo::FontSlant::Normal,
-                gtk4::cairo::FontWeight::Bold,
-            );
-            cr.set_font_size((pill.height * 0.68).clamp(8.5, 11.0));
-            let text_left = pill.x + if is_audio { 28. } else if show_icon { 19. } else { 10. };
-            let baseline = if is_audio {
-                let top = model
-                    .levels
-                    .iter()
-                    .find(|l| volume::pill_of(&l.target) == (pill.id.as_str(), pill.lane))
-                    .map_or(pill.y, |l| l.rect.y);
-                top + 11.
+            let font_px = if is_audio {
+                11.0
             } else {
-                cy + 3.5
+                (pill.height * 0.68).clamp(8.5, 11.0)
             };
-            if is_audio {
-                cr.set_font_size(11.);
-            }
+            let text_left = pill.x + if is_audio { 28. } else if show_icon { 19. } else { 10. };
             let _ = cr.save();
             cr.rectangle(
                 text_left,
@@ -3618,21 +3719,40 @@ fn draw_timeline_static_lanes_fitted(
                 pill.height,
             );
             cr.clip();
-            cr.move_to(text_left, baseline);
             let display_label = if pill.lane == TimelineTrackLane::Layout {
                 let cat = catalog();
                 match pill.label.as_str() {
-                    "Picture in picture" => cat.t_or("timeline.layouts.picture-in-picture", "Picture in picture"),
-                    "Dual frame" => cat.t_or("timeline.layouts.dual-frame", "Dual frame"),
-                    "Vertical stack" => cat.t_or("timeline.layouts.vertical-stack", "Vertical stack"),
-                    "Camera only" => cat.t_or("timeline.layouts.camera-only", "Camera only"),
-                    "No webcam" => cat.t_or("timeline.layouts.no-webcam", "No webcam"),
+                    "pip-bottom-right" => cat.t_or("timeline.layouts.pip-bottom-right", "PiP · Bottom right"),
+                    "pip-bottom-left" => cat.t_or("timeline.layouts.pip-bottom-left", "PiP · Bottom left"),
+                    "pip-top-left" => cat.t_or("timeline.layouts.pip-top-left", "PiP · Top left"),
+                    "pip-top-right" => cat.t_or("timeline.layouts.pip-top-right", "PiP · Top right"),
+                    "picture-in-picture" | "Picture in picture" => cat.t_or("timeline.layouts.picture-in-picture", "Picture in picture"),
+                    "dual-frame" | "Dual frame" => cat.t_or("timeline.layouts.dual-frame", "Side by side"),
+                    "vertical-stack" | "Vertical stack" => cat.t_or("timeline.layouts.vertical-stack", "Top / bottom"),
+                    "camera-only" | "Camera only" => cat.t_or("timeline.layouts.camera-only", "Camera only"),
+                    "no-webcam" | "No webcam" => cat.t_or("timeline.layouts.no-webcam", "Screen only"),
                     _ => pill.label.clone(),
                 }
             } else {
                 pill.label.clone()
             };
-            let _ = cr.show_text(&display_label);
+            if is_audio {
+                let top = model
+                    .levels
+                    .iter()
+                    .find(|l| volume::pill_of(&l.target) == (pill.id.as_str(), pill.lane))
+                    .map_or(pill.y, |l| l.rect.y);
+                draw_pango_text_top_left(
+                    cr,
+                    "Sans",
+                    font_px,
+                    true,
+                    (text_left, top + 1.0),
+                    &display_label,
+                );
+            } else {
+                draw_pango_text_vcenter(cr, "Sans", font_px, true, (text_left, cy), &display_label);
+            }
             let _ = cr.restore();
         }
     }
@@ -4310,5 +4430,60 @@ mod zoom_navigator_tests {
         assert_eq!(doc.markers.len(), 1);
         assert!(hist.redo(&mut doc).is_some());
         assert!(doc.markers.is_empty());
+    }
+
+    #[test]
+    fn selected_marker_delete_and_escape_never_double_borrow_refcell() {
+        let marker_sel = RefCell::new(Some("m1".to_string()));
+        assert_eq!(
+            handle_selected_marker_key(&marker_sel, MarkerKeyAction::Other),
+            MarkerKeyOutcome::Ignored
+        );
+        assert_eq!(marker_sel.borrow().as_deref(), Some("m1"));
+
+        // Regression for RC16 P0 crash: Delete/BackSpace must clear `marker_sel` without
+        // panicking with `RefCell already borrowed`.
+        assert_eq!(
+            handle_selected_marker_key(&marker_sel, MarkerKeyAction::Delete),
+            MarkerKeyOutcome::Remove("m1".to_string())
+        );
+        assert_eq!(*marker_sel.borrow(), None);
+
+        // Escape must also deselect without double-borrowing `marker_sel`.
+        marker_sel.replace(Some("m2".to_string()));
+        assert_eq!(
+            handle_selected_marker_key(&marker_sel, MarkerKeyAction::Escape),
+            MarkerKeyOutcome::Deselect
+        );
+        assert_eq!(*marker_sel.borrow(), None);
+
+        // Empty selection is a clean no-op.
+        assert_eq!(
+            handle_selected_marker_key(&marker_sel, MarkerKeyAction::Delete),
+            MarkerKeyOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn timeline_pango_shapes_persian_and_latin_symbols_and_localizes_audio_and_output() {
+        let fa = LocaleCatalog::load_default("fa");
+        sync_locale_from_catalog(&fa);
+        let cat = catalog();
+        assert_eq!(cat.t_or("editor.transport.output", "Output"), "خروجی");
+        assert_eq!(cat.t_or("settings.audio.title", "Audio"), "صدا");
+
+        let surf =
+            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 320, 80).unwrap();
+        let cr = gtk4::cairo::Context::new(&surf).unwrap();
+        for sample in ["کنار هم", "صدا", "OpenScreen ISO Audit", "1.50×", "PiP · Bottom right"] {
+            let layout = pango_layout(&cr, "Sans", 11.0, true, sample);
+            let (w, h) = layout.pixel_size();
+            assert!(w > 0 && h > 0, "Pango layout must measure non-zero for `{sample}`");
+            draw_pango_text_vcenter(&cr, "Sans", 11.0, true, (8.0, 40.0), sample);
+        }
+
+        // Restore English locale for subsequent tests in the same process.
+        let en = LocaleCatalog::load_default("en");
+        sync_locale_from_catalog(&en);
     }
 }

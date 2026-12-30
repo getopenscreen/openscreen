@@ -11,8 +11,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 type Peaks = Option<Arc<[f32]>>;
-/// File, size and date, and the file whose level it is heard at.
-type Key = (String, u64, Option<SystemTime>, String);
+/// File, size and date, the file whose level it is heard at, quantized LUFS target (`None` = Off), and `mix_to_mono`.
+type Key = (String, u64, Option<SystemTime>, String, Option<i32>, bool);
 
 /// Keeps the waves of an edited document up to date without blocking its window.
 #[derive(Debug)]
@@ -149,31 +149,49 @@ impl ClipWaves {
 
 /// Decodes missing files, so call it away from the UI thread.
 pub fn clip_waves(doc: &AxcutDocument) -> Vec<ClipWave> {
-    project(doc, sounds)
+    let target = doc.loudness_target_lufs();
+    let mix_to_mono = doc.mix_to_mono();
+    project(doc, |asset| sounds(asset, target, mix_to_mono))
 }
 
 /// [`clip_waves`], then those of the added sounds.
 pub fn all_waves(doc: &AxcutDocument) -> Vec<ClipWave> {
+    let target = doc.loudness_target_lufs();
+    let mix_to_mono = doc.mix_to_mono();
     let mut waves = clip_waves(doc);
-    waves.extend(added_waves(doc, sounds));
+    waves.extend(added_waves(doc, |asset| sounds(asset, target, mix_to_mono)));
     waves
 }
 
 /// Zoom-aware clip waveforms tailored to `viewport` (`#1715`).
 pub fn clip_waves_for_viewport(doc: &AxcutDocument, viewport: WaveViewport) -> Vec<ClipWave> {
-    project_viewport(doc, viewport, sounds)
+    let target = doc.loudness_target_lufs();
+    let mix_to_mono = doc.mix_to_mono();
+    project_viewport(doc, viewport, |asset| sounds(asset, target, mix_to_mono))
 }
 
 /// Zoom-aware clip + added-sound waveforms tailored to `viewport` (`#1715`).
 pub fn all_waves_for_viewport(doc: &AxcutDocument, viewport: WaveViewport) -> Vec<ClipWave> {
+    let target = doc.loudness_target_lufs();
+    let mix_to_mono = doc.mix_to_mono();
     let mut waves = clip_waves_for_viewport(doc, viewport);
-    waves.extend(added_waves_for_viewport(doc, viewport, sounds));
+    waves.extend(added_waves_for_viewport(doc, viewport, |asset| {
+        sounds(asset, target, mix_to_mono)
+    }));
     waves
 }
 
-fn sounds(asset: &AxcutAsset) -> Sounds {
+fn sounds(asset: &AxcutAsset, target_lufs: Option<f64>, mix_to_mono: bool) -> Sounds {
     let path = crate::settings_store::resolve_bundled_asset_path(asset.effective_audio_source_path());
-    let of = |file: &std::path::Path| peaks(&file.to_string_lossy(), asset.duration_sec, &path);
+    let of = |file: &std::path::Path| {
+        peaks(
+            &file.to_string_lossy(),
+            asset.duration_sec,
+            &path,
+            target_lufs,
+            mix_to_mono,
+        )
+    };
     match crate::take_sounds::apart(path.as_ref()) {
         Some([voice, system]) => Sounds {
             voice: voice.as_deref().and_then(of),
@@ -184,11 +202,25 @@ fn sounds(asset: &AxcutAsset) -> Sounds {
 }
 
 /// `heard_as` is the file playback levels: both sounds of a take follow its mix.
-fn peaks(path: &str, duration: Option<f64>, heard_as: &str) -> Peaks {
+fn peaks(
+    path: &str,
+    duration: Option<f64>,
+    heard_as: &str,
+    target_lufs: Option<f64>,
+    mix_to_mono: bool,
+) -> Peaks {
     // ponytail: one lock around decoding, per-file locks if imports ever queue up.
     static CACHE: Mutex<Option<HashMap<Key, Peaks>>> = Mutex::new(None);
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    let key = (path.to_owned(), meta.len(), meta.modified().ok(), heard_as.to_owned());
+    let target_key = target_lufs.map(|t| (t * 10.0).round() as i32);
+    let key = (
+        path.to_owned(),
+        meta.len(),
+        meta.modified().ok(),
+        heard_as.to_owned(),
+        target_key,
+        mix_to_mono,
+    );
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let cache = cache.get_or_insert_default();
     if let Some(hit) = cache.get(&key) {
@@ -196,8 +228,13 @@ fn peaks(path: &str, duration: Option<f64>, heard_as: &str) -> Peaks {
     }
     // A generated voice can be ten times quieter than the recording next to it.
     // Playback and export level both with this gain, so the curve does too.
-    let found = decode(path, duration.filter(|d| d.is_finite() && *d > 0.)).map(|p| {
-        let gain = heard_gain(heard_as);
+    let found = decode(
+        path,
+        duration.filter(|d| d.is_finite() && *d > 0.),
+        mix_to_mono,
+    )
+    .map(|p| {
+        let gain = heard_gain_for_target_with_mono(heard_as, target_lufs, mix_to_mono);
         p.iter().map(|v| (v * gain).min(1.)).collect()
     });
     cache.insert(key, found.clone());
@@ -206,7 +243,7 @@ fn peaks(path: &str, duration: Option<f64>, heard_as: &str) -> Peaks {
 
 /// One minute at a time: an hour of samples would not fit comfortably in memory.
 #[cfg(feature = "compositor-bridge")]
-fn decode(path: &str, duration: Option<f64>) -> Peaks {
+fn decode(path: &str, duration: Option<f64>, mix_to_mono: bool) -> Peaks {
     use openscreen_compositor::audio::{decode_clip_audio, AUDIO_OUTPUT_SAMPLE_RATE};
     const WINDOW: f64 = 60.;
     let block = ((AUDIO_OUTPUT_SAMPLE_RATE as f64 / openscreen_core::clip_wave::PEAKS_PER_SEC)
@@ -216,7 +253,12 @@ fn decode(path: &str, duration: Option<f64>) -> Peaks {
     let mut out = Vec::new();
     let mut start = 0.;
     while start < end && out.len() < MAX_PEAK_BLOCKS {
-        let Ok(Some(pcm)) = decode_clip_audio(path, start, (start + WINDOW).min(end)) else { break };
+        let Ok(Some(mut pcm)) = decode_clip_audio(path, start, (start + WINDOW).min(end)) else {
+            break;
+        };
+        if mix_to_mono {
+            openscreen_core::audio_dsp::mix_planar_stereo_to_mono(&mut pcm);
+        }
         let frames = pcm.iter().map(Vec::len).max().unwrap_or(0);
         let target_len = ((start * openscreen_core::clip_wave::PEAKS_PER_SEC) as usize).min(MAX_PEAK_BLOCKS);
         if out.len() < target_len {
@@ -239,17 +281,40 @@ fn decode(path: &str, duration: Option<f64>) -> Peaks {
 }
 
 #[cfg(feature = "compositor-bridge")]
-pub(crate) fn heard_gain(path: &str) -> f32 {
-    10_f32.powf(openscreen_compositor::audio::loudness_gain_db(path) / 20.)
+pub(crate) fn heard_gain_for_target_with_mono(
+    path: &str,
+    target_lufs: Option<f64>,
+    mix_to_mono: bool,
+) -> f32 {
+    let Some(target) = target_lufs else {
+        return 1.0;
+    };
+    10_f32.powf(
+        openscreen_compositor::audio::loudness_gain_db_for_target_with_mono(
+            path,
+            target,
+            mix_to_mono,
+        ) / 20.,
+    )
 }
 
 #[cfg(not(feature = "compositor-bridge"))]
-pub(crate) fn heard_gain(_: &str) -> f32 {
+pub(crate) fn heard_gain_for_target_with_mono(_: &str, _: Option<f64>, _: bool) -> f32 {
     1.
 }
 
+#[allow(dead_code)]
+pub(crate) fn heard_gain_for_target(path: &str, target_lufs: Option<f64>) -> f32 {
+    heard_gain_for_target_with_mono(path, target_lufs, false)
+}
+
+#[allow(dead_code)]
+pub(crate) fn heard_gain(path: &str) -> f32 {
+    heard_gain_for_target(path, Some(-16.0))
+}
+
 #[cfg(not(feature = "compositor-bridge"))]
-fn decode(_: &str, _: Option<f64>) -> Peaks {
+fn decode(_: &str, _: Option<f64>, _: bool) -> Peaks {
     None
 }
 

@@ -168,7 +168,11 @@
 		"dual-frame": "جنبًا إلى جنب",
 		"vertical-stack": "أعلى / أسفل",
 		"camera-only": "الكاميرا فقط",
-		"no-webcam": "الشاشة فقط"
+		"no-webcam": "الشاشة فقط",
+		"pip-bottom-right": "صورة داخل صورة · أسفل اليمين",
+		"pip-bottom-left": "صورة داخل صورة · أسفل اليسار",
+		"pip-top-left": "صورة داخل صورة · أعلى اليسار",
+		"pip-top-right": "صورة داخل صورة · أعلى اليمين"
 	},
 	"markerTitle": "علامة عند {{time}}"
 }

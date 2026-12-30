@@ -136,7 +136,22 @@
 		"shadowNone": "Nessuna",
 		"shadowLight": "Leggera",
 		"shadowMedium": "Media",
-		"shadowStrong": "Forte"
+		"shadowStrong": "Forte",
+		"colorGrade": "Color Grading (LUT)",
+		"lutPreset": "Look",
+		"lutNone": "Nessuno",
+		"lutCrispStudio": "Studio Nitido",
+		"lutCinematicWarm": "Cinema Caldo",
+		"lutTealOrange": "Teal & Arancio",
+		"lutMoodyFilm": "Film Intenso",
+		"lutKodak2383": "Film 2383",
+		"lutFujiClassic": "Classic Chrome",
+		"lutCleanBw": "B/N Pulito",
+		"lutCustom": "LUT personalizzata",
+		"lutImportCube": "Importa .cube…",
+		"lutIntensity": "Intensità",
+		"lutReset": "Ripristina",
+		"lutInvalidFile": "File LUT .cube non valido"
 	},
 	"stylePresets": {
 		"button": "Preset",
@@ -421,7 +436,16 @@
 		"echoCancellation": "Cancellazione eco altoparlanti",
 		"echoCancellationHint": "Rimuove il rientro degli altoparlanti dal microfono senza abbassare l’audio di sistema",
 		"echoCancellationNoRef": "Nessun riferimento audio di sistema in questa registrazione",
-		"echoCancellationProcessing": "Rimozione eco in corso…"
+		"echoCancellationProcessing": "Rimozione eco in corso…",
+		"mixToMono": "Mixa stereo in mono",
+		"mixToMonoHint": "Combina equamente i canali sinistro e destro — corregge microfoni XLR o interfacce audio a canale singolo",
+		"loudnessPreset": "Normalizzazione volume",
+		"loudnessPresetHint": "Loudness integrato di riferimento per riproduzione ed esportazione della voce",
+		"loudnessOff": "Disattivata",
+		"loudnessBroadcast": "Broadcast (−23 LUFS)",
+		"loudnessPodcast": "Podcast (−16 LUFS)",
+		"loudnessYouTube": "YouTube (−14 LUFS)",
+		"loudnessLoud": "Alto (−12 LUFS)"
 	},
 	"language": {
 		"title": "Lingua"

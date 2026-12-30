@@ -15,6 +15,7 @@ use libadwaita as adw;
 use libadwaita::prelude::AdwDialogExt;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::presets_store::{StylePresetAppearance, StylePresetStore};
+use openscreen_app::updater::InstallChannel;
 
 use crate::i18n::{
     apply_gtk_locale_direction, locale_display_name, LocaleCatalog, LocaleRegistry,
@@ -25,6 +26,7 @@ use crate::theme::{apply_adwaita_theme, apply_interactive_cursors, ThemeMode};
 use crate::ui_state::EditorMode;
 
 type PresetRebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+pub type LocaleMenuButtonRow = (&'static str, gtk4::Label, gtk4::Button);
 
 pub struct HeaderBarCallbacks {
     pub on_mode_change: Rc<dyn Fn(EditorMode)>,
@@ -57,7 +59,9 @@ pub struct HeaderBarWidget {
     pub undo_btn: gtk4::Button,
     pub redo_btn: gtk4::Button,
     pub theme_btn: gtk4::Button,
-    pub locale_dropdown: gtk4::DropDown,
+    pub lang_toggle_btn: gtk4::Button,
+    pub lang_list_revealer: gtk4::Revealer,
+    pub lang_buttons: Rc<Vec<LocaleMenuButtonRow>>,
     pub title_label: gtk4::Label,
     pub dirty_badge: gtk4::Box,
     pub export_btn: gtk4::Button,
@@ -69,6 +73,7 @@ pub struct HeaderBarWidget {
     theme_state: Rc<RefCell<ThemeMode>>,
     theme_label: gtk4::Label,
     theme_icon_box: gtk4::Box,
+    lang_current_label: gtk4::Label,
     presets_btn_label: gtk4::Label,
     current_catalog: Rc<RefCell<LocaleCatalog>>,
 }
@@ -316,40 +321,146 @@ impl HeaderBarWidget {
         }
         wm_menu.append(&theme_btn);
 
-        let locale_labels: Vec<&str> = SUPPORTED_LOCALES
-            .iter()
-            .map(|c| locale_display_name(c))
-            .collect();
-        let locale_dropdown = gtk4::DropDown::from_strings(&locale_labels);
-        if let Some(pos) = SUPPORTED_LOCALES
-            .iter()
-            .position(|&c| c == initial_locale.locale)
-        {
-            locale_dropdown.set_selected(pos as u32);
-        }
-        {
-            let cb = Rc::clone(&callbacks.on_locale_change);
-            locale_dropdown.connect_selected_notify(move |dd| {
-                let idx = dd.selected() as usize;
-                if let Some(&code) = SUPPORTED_LOCALES.get(idx) {
-                    let catalog = LocaleCatalog::load_default(code);
-                    apply_gtk_locale_direction(&catalog);
-                    cb(code.to_string());
-                }
-            });
-        }
-        let loc_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        loc_row.set_margin_start(6);
-        loc_row.set_margin_end(6);
-        loc_row.append(&lucide_image(
+        // Wayland-safe inline expandable language selector inside `wordmark_popover`:
+        // avoids nesting a `gtk4::DropDown` popover inside `wordmark_popover` (which GNOME
+        // Wayland / Mutter refuses to map on click or Space/Return).
+        let lang_toggle_btn = gtk4::Button::new();
+        lang_toggle_btn.add_css_class("flat");
+        let lang_toggle_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        lang_toggle_row.append(&lucide_image(
             VectorIcon::Languages,
             15,
             "#8b95a3",
             "preferences-desktop-locale-symbolic",
         ));
-        locale_dropdown.set_hexpand(true);
-        loc_row.append(&locale_dropdown);
-        wm_menu.append(&loc_row);
+        let lang_current_label = gtk4::Label::new(Some(locale_display_name(&initial_locale.locale)));
+        lang_current_label.set_xalign(0.0);
+        lang_current_label.set_hexpand(true);
+        let lang_chevron_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        lang_chevron_box.append(&lucide_image(
+            VectorIcon::ChevronRight,
+            14,
+            "#8b95a3",
+            "pan-end-symbolic",
+        ));
+        lang_toggle_row.append(&lang_current_label);
+        lang_toggle_row.append(&lang_chevron_box);
+        lang_toggle_btn.set_child(Some(&lang_toggle_row));
+
+        let lang_list_revealer = gtk4::Revealer::new();
+        lang_list_revealer.set_transition_type(gtk4::RevealerTransitionType::SlideDown);
+        lang_list_revealer.set_transition_duration(120);
+        lang_list_revealer.set_reveal_child(false);
+
+        let lang_scroll = gtk4::ScrolledWindow::new();
+        lang_scroll.set_min_content_width(210);
+        lang_scroll.set_min_content_height(200);
+        lang_scroll.set_max_content_height(260);
+        lang_scroll.set_propagate_natural_height(true);
+        lang_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        let lang_list = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        lang_list.set_margin_start(12);
+        lang_list.set_margin_end(4);
+        lang_list.set_margin_top(2);
+        lang_list.set_margin_bottom(4);
+
+        let lang_buttons: Rc<Vec<LocaleMenuButtonRow>> = Rc::new(
+            SUPPORTED_LOCALES
+                .iter()
+                .map(|&code| {
+                    let item = gtk4::Button::new();
+                    item.add_css_class("flat");
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row.set_hexpand(true);
+                    let name_lbl = gtk4::Label::new(Some(locale_display_name(code)));
+                    name_lbl.set_xalign(0.0);
+                    name_lbl.set_hexpand(true);
+                    let check_lbl = gtk4::Label::new(Some(if code == initial_locale.locale {
+                        "✓"
+                    } else {
+                        ""
+                    }));
+                    check_lbl.add_css_class("openscreen-badge-accent");
+                    check_lbl.set_width_chars(2);
+                    if code == initial_locale.locale {
+                        item.add_css_class("openscreen-hud-btn-active");
+                    }
+                    row.append(&name_lbl);
+                    row.append(&check_lbl);
+                    item.set_child(Some(&row));
+                    lang_list.append(&item);
+                    (code, check_lbl, item)
+                })
+                .collect(),
+        );
+        lang_scroll.set_child(Some(&lang_list));
+        lang_list_revealer.set_child(Some(&lang_scroll));
+
+        fn set_lang_chevron(chev: &gtk4::Box, expanded: bool) {
+            while let Some(ch) = chev.first_child() {
+                chev.remove(&ch);
+            }
+            chev.append(&lucide_image(
+                if expanded {
+                    VectorIcon::ChevronDown
+                } else {
+                    VectorIcon::ChevronRight
+                },
+                14,
+                "#8b95a3",
+                if expanded {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                },
+            ));
+        }
+
+        {
+            let rev = lang_list_revealer.clone();
+            let chev = lang_chevron_box.clone();
+            lang_toggle_btn.connect_clicked(move |_| {
+                let open = !rev.reveals_child();
+                rev.set_reveal_child(open);
+                set_lang_chevron(&chev, open);
+            });
+        }
+        {
+            let rev = lang_list_revealer.clone();
+            let chev = lang_chevron_box.clone();
+            wordmark_popover.connect_closed(move |_| {
+                rev.set_reveal_child(false);
+                set_lang_chevron(&chev, false);
+            });
+        }
+        for &(code, _, ref item) in lang_buttons.iter() {
+            let cb = Rc::clone(&callbacks.on_locale_change);
+            let pop = wordmark_popover.clone();
+            let rev = lang_list_revealer.clone();
+            let chev = lang_chevron_box.clone();
+            let cur_lbl = lang_current_label.clone();
+            let btns = Rc::clone(&lang_buttons);
+            item.connect_clicked(move |_| {
+                cur_lbl.set_text(locale_display_name(code));
+                for &(c, ref chk, ref btn) in btns.iter() {
+                    if c == code {
+                        chk.set_text("✓");
+                        btn.add_css_class("openscreen-hud-btn-active");
+                    } else {
+                        chk.set_text("");
+                        btn.remove_css_class("openscreen-hud-btn-active");
+                    }
+                }
+                rev.set_reveal_child(false);
+                set_lang_chevron(&chev, false);
+                let catalog = LocaleCatalog::load_default(code);
+                apply_gtk_locale_direction(&catalog);
+                cb(code.to_string());
+                pop.popdown();
+            });
+        }
+        wm_menu.append(&lang_toggle_btn);
+        wm_menu.append(&lang_list_revealer);
         wm_menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
         let install_channel = openscreen_app::updater::probe_install_channel();
@@ -1242,7 +1353,9 @@ impl HeaderBarWidget {
             undo_btn,
             redo_btn,
             theme_btn,
-            locale_dropdown,
+            lang_toggle_btn,
+            lang_list_revealer,
+            lang_buttons,
             title_label,
             dirty_badge,
             export_btn,
@@ -1254,6 +1367,7 @@ impl HeaderBarWidget {
             theme_state,
             theme_label,
             theme_icon_box,
+            lang_current_label,
             presets_btn_label: pres_btn_lbl,
             current_catalog,
         }
@@ -1300,6 +1414,18 @@ impl HeaderBarWidget {
             "weather-clear-symbolic",
         ));
 
+        self.lang_current_label
+            .set_text(locale_display_name(&catalog.locale));
+        for &(c, ref chk, ref btn) in self.lang_buttons.iter() {
+            if c == catalog.locale {
+                chk.set_text("✓");
+                btn.add_css_class("openscreen-hud-btn-active");
+            } else {
+                chk.set_text("");
+                btn.remove_css_class("openscreen-hud-btn-active");
+            }
+        }
+
         self.mode_media_btn
             .set_label(&catalog.t("editor.topbar.modes.media"));
         self.mode_edit_btn
@@ -1328,15 +1454,61 @@ fn trigger_preset_rebuild(slot: &PresetRebuildSlot) {
     }
 }
 
-pub fn present_about_dialog(
-    anchor: &impl IsA<gtk4::Widget>,
+pub const STANDALONE_ABOUT_WINDOW_NAME: &str = "openscreen-standalone-about";
+pub const STANDALONE_UPDATE_CHECK_WINDOW_NAME: &str = "openscreen-standalone-update-check";
+pub const STANDALONE_UPDATE_INSTALL_WINDOW_NAME: &str = "openscreen-standalone-update-install";
+pub const STANDALONE_DIAGNOSTICS_WINDOW_NAME: &str = "openscreen-standalone-diagnostics";
+
+/// Optional quit guard invoked before applying an update and quitting (e.g. to run the active
+/// recording Save/Discard confirmation + sidecar finalization path before exiting).
+pub type UpdateQuitGuard = Rc<dyn Fn(Rc<dyn Fn()>)>;
+
+fn build_standalone_dialog_window(
+    app: &adw::Application,
+    title: &str,
+    widget_name: &str,
+) -> gtk4::Window {
+    let window = gtk4::Window::builder()
+        .application(app)
+        .title(title)
+        .default_width(400)
+        .resizable(false)
+        .build();
+    window.set_widget_name(widget_name);
+    window.add_css_class("openscreen-root");
+
+    let key_c = gtk4::EventControllerKey::new();
+    key_c.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    {
+        let win_weak = window.downgrade();
+        key_c.connect_key_pressed(move |_, keyval, _, _| {
+            if keyval == gdk::Key::Escape {
+                if let Some(w) = win_weak.upgrade() {
+                    w.close();
+                }
+                return gtk4::glib::Propagation::Stop;
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    window.add_controller(key_c);
+    window
+}
+
+fn find_visible_standalone_window(
+    app: &adw::Application,
+    widget_name: &str,
+) -> Option<gtk4::Window> {
+    app.windows()
+        .into_iter()
+        .find(|w| w.widget_name() == widget_name && w.is_visible())
+}
+
+fn build_about_card(
     catalog: &LocaleCatalog,
     on_save_diagnostics: Option<Rc<dyn Fn()>>,
-) {
-    let dialog = adw::Dialog::new();
-    dialog.set_title(&catalog.t_or("common.actions.about", "About OpenScreen"));
-    dialog.set_content_width(380);
-
+    on_close: Rc<dyn Fn()>,
+) -> gtk4::Box {
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     card.set_margin_top(24);
     card.set_margin_bottom(22);
@@ -1388,10 +1560,10 @@ pub fn present_about_dialog(
             &catalog.t_or("common.actions.saveDiagnostics", "Save Diagnostics"),
         ));
         {
-            let d_ref = dialog.clone();
+            let close_cb = Rc::clone(&on_close);
             diag_btn.connect_clicked(move |_| {
                 diag_cb();
-                d_ref.close();
+                close_cb();
             });
         }
         actions_row.append(&diag_btn);
@@ -1400,9 +1572,9 @@ pub fn present_about_dialog(
     let close_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.close", "Close"));
     close_btn.add_css_class("openscreen-seg-btn");
     {
-        let d_ref = dialog.clone();
+        let close_cb = Rc::clone(&on_close);
         close_btn.connect_clicked(move |_| {
-            d_ref.close();
+            close_cb();
         });
     }
     actions_row.append(&close_btn);
@@ -1410,12 +1582,10 @@ pub fn present_about_dialog(
 
     let key_c = gtk4::EventControllerKey::new();
     {
-        let d_weak = dialog.downgrade();
+        let close_cb = Rc::clone(&on_close);
         key_c.connect_key_pressed(move |_, keyval, _, _| {
             if keyval == gdk::Key::Escape {
-                if let Some(d) = d_weak.upgrade() {
-                    d.close();
-                }
+                close_cb();
                 return gtk4::glib::Propagation::Stop;
             }
             gtk4::glib::Propagation::Proceed
@@ -1424,8 +1594,140 @@ pub fn present_about_dialog(
     card.add_controller(key_c);
 
     apply_interactive_cursors(&card);
+    card
+}
+
+pub fn present_about_dialog(
+    anchor: &impl IsA<gtk4::Widget>,
+    catalog: &LocaleCatalog,
+    on_save_diagnostics: Option<Rc<dyn Fn()>>,
+) {
+    let dialog = adw::Dialog::new();
+    dialog.set_title(&catalog.t_or("common.actions.about", "About OpenScreen"));
+    dialog.set_content_width(380);
+
+    let d_weak = dialog.downgrade();
+    let on_close: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(d) = d_weak.upgrade() {
+            d.close();
+        }
+    });
+    let card = build_about_card(catalog, on_save_diagnostics, on_close);
     dialog.set_child(Some(&card));
     dialog.present(Some(anchor));
+}
+
+pub fn build_standalone_about_window(
+    app: &adw::Application,
+    catalog: &LocaleCatalog,
+    on_save_diagnostics: Option<Rc<dyn Fn()>>,
+) -> gtk4::Window {
+    let title = catalog.t_or("common.actions.about", "About OpenScreen");
+    let window = build_standalone_dialog_window(app, &title, STANDALONE_ABOUT_WINDOW_NAME);
+    let win_weak = window.downgrade();
+    let on_close: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(w) = win_weak.upgrade() {
+            w.close();
+        }
+    });
+    let card = build_about_card(catalog, on_save_diagnostics, on_close);
+    window.set_child(Some(&card));
+    window
+}
+
+pub fn present_standalone_about_window(
+    app: &adw::Application,
+    catalog: &LocaleCatalog,
+    on_save_diagnostics: Option<Rc<dyn Fn()>>,
+) -> gtk4::Window {
+    if let Some(existing) = find_visible_standalone_window(app, STANDALONE_ABOUT_WINDOW_NAME) {
+        existing.present();
+        return existing;
+    }
+    let window = build_standalone_about_window(app, catalog, on_save_diagnostics);
+    window.present();
+    window
+}
+
+/// Show a standalone confirmation window after saving diagnostics while the HUD is hidden so
+/// the user sees the saved archive path and can reveal it in their file manager without
+/// forcibly unhiding the HUD.
+pub fn present_standalone_diagnostics_saved_window(
+    app: &adw::Application,
+    catalog: &LocaleCatalog,
+    zip_path: &std::path::Path,
+) -> gtk4::Window {
+    if let Some(existing) =
+        find_visible_standalone_window(app, STANDALONE_DIAGNOSTICS_WINDOW_NAME)
+    {
+        existing.close();
+    }
+    let is_fr = catalog.locale.starts_with("fr");
+    let title = catalog.t_or("common.actions.saveDiagnostics", "Save Diagnostics");
+    let window = build_standalone_dialog_window(app, &title, STANDALONE_DIAGNOSTICS_WINDOW_NAME);
+
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    card.set_margin_top(22);
+    card.set_margin_bottom(20);
+    card.set_margin_start(22);
+    card.set_margin_end(22);
+
+    let heading = gtk4::Label::new(Some(if is_fr {
+        "Diagnostics enregistrés"
+    } else {
+        "Diagnostics Saved"
+    }));
+    heading.add_css_class("title-3");
+    heading.set_halign(gtk4::Align::Start);
+    card.append(&heading);
+
+    let path_lbl = gtk4::Label::new(Some(&zip_path.display().to_string()));
+    path_lbl.add_css_class("openscreen-muted");
+    path_lbl.set_xalign(0.0);
+    path_lbl.set_wrap(true);
+    path_lbl.set_selectable(true);
+    card.append(&path_lbl);
+
+    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    actions.set_halign(gtk4::Align::End);
+
+    let reveal_btn = gtk4::Button::with_label(&catalog.t_or(
+        "common.actions.showInFolder",
+        if is_fr {
+            "Afficher dans le dossier"
+        } else {
+            "Show in Folder"
+        },
+    ));
+    reveal_btn.add_css_class("openscreen-seg-btn");
+    {
+        let target = zip_path.to_path_buf();
+        reveal_btn.connect_clicked(move |_| {
+            let p = target.clone();
+            std::thread::spawn(move || {
+                let _ = openscreen_app::file_actions::reveal_in_folder(&p);
+            });
+        });
+    }
+    actions.append(&reveal_btn);
+
+    let close_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.close", "Close"));
+    close_btn.add_css_class("openscreen-seg-btn");
+    {
+        let win_weak = window.downgrade();
+        close_btn.connect_clicked(move |_| {
+            if let Some(w) = win_weak.upgrade() {
+                w.close();
+            }
+        });
+    }
+    actions.append(&close_btn);
+    card.append(&actions);
+
+    apply_interactive_cursors(&card);
+    window.set_child(Some(&card));
+    window.present();
+    window
 }
 
 fn open_external_url(url: &str) {
@@ -1445,10 +1747,86 @@ pub fn take_updated_app() -> Option<std::path::PathBuf> {
     UPDATED_APP.lock().expect("updated app").take()
 }
 
+fn build_update_install_card(
+    catalog: &LocaleCatalog,
+    version: &str,
+    on_close: Rc<dyn Fn()>,
+    on_confirm: Rc<dyn Fn()>,
+) -> gtk4::Box {
+    let is_fr = catalog.locale.starts_with("fr");
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    card.set_margin_top(22);
+    card.set_margin_bottom(20);
+    card.set_margin_start(22);
+    card.set_margin_end(22);
+
+    let title = gtk4::Label::new(Some(&if is_fr {
+        format!("Installer OpenScreen v{version} ?")
+    } else {
+        format!("Install OpenScreen v{version}?")
+    }));
+    title.add_css_class("title-3");
+    title.set_halign(gtk4::Align::Start);
+    card.append(&title);
+
+    let body = gtk4::Label::new(Some(if is_fr {
+        "La mise à jour est téléchargée et vérifiée (SHA-256). OpenScreen va redémarrer ; vos projets et enregistrements sont conservés."
+    } else {
+        "The update is downloaded and SHA-256 verified. OpenScreen will restart; your projects and recordings are preserved."
+    }));
+    body.add_css_class("openscreen-muted");
+    body.set_xalign(0.0);
+    body.set_wrap(true);
+    card.append(&body);
+
+    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    actions.set_halign(gtk4::Align::End);
+    let later_btn = gtk4::Button::with_label(if is_fr { "Plus tard" } else { "Later" });
+    later_btn.add_css_class("openscreen-seg-btn");
+    {
+        let close_cb = Rc::clone(&on_close);
+        later_btn.connect_clicked(move |_| {
+            close_cb();
+        });
+    }
+    let install_btn = gtk4::Button::with_label(if is_fr {
+        "Redémarrer et installer"
+    } else {
+        "Restart & Install"
+    });
+    install_btn.add_css_class("openscreen-update-btn");
+    {
+        let close_cb = Rc::clone(&on_close);
+        install_btn.connect_clicked(move |_| {
+            close_cb();
+            on_confirm();
+        });
+    }
+    actions.append(&later_btn);
+    actions.append(&install_btn);
+    card.append(&actions);
+
+    let key_c = gtk4::EventControllerKey::new();
+    {
+        let close_cb = Rc::clone(&on_close);
+        key_c.connect_key_pressed(move |_, keyval, _, _| {
+            if keyval == gdk::Key::Escape {
+                close_cb();
+                return gtk4::glib::Propagation::Stop;
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    card.add_controller(key_c);
+
+    apply_interactive_cursors(&card);
+    card
+}
+
 pub fn trigger_linux_update_install(
     anchor: &impl IsA<gtk4::Widget>,
     catalog: &LocaleCatalog,
-    channel: openscreen_app::updater::InstallChannel,
+    channel: InstallChannel,
     prepared: &openscreen_app::updater::PreparedUpdate,
 ) {
     let is_fr = catalog.locale.starts_with("fr");
@@ -1459,7 +1837,7 @@ pub fn trigger_linux_update_install(
         open_external_url(&prepared.release_url);
         return;
     };
-    if channel != openscreen_app::updater::InstallChannel::AppImage
+    if channel != InstallChannel::AppImage
         || prepared.state != openscreen_app::updater::UpdateBadgeState::Ready
     {
         open_external_url(&prepared.release_url);
@@ -1504,77 +1882,146 @@ pub fn trigger_linux_update_install(
     });
     dialog.set_content_width(380);
 
-    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    card.set_margin_top(22);
-    card.set_margin_bottom(20);
-    card.set_margin_start(22);
-    card.set_margin_end(22);
-
-    let title = gtk4::Label::new(Some(&if is_fr {
-        format!("Installer OpenScreen v{version} ?")
-    } else {
-        format!("Install OpenScreen v{version}?")
-    }));
-    title.add_css_class("title-3");
-    title.set_halign(gtk4::Align::Start);
-    card.append(&title);
-
-    let body = gtk4::Label::new(Some(if is_fr {
-        "La mise à jour est téléchargée et vérifiée (SHA-256). OpenScreen va redémarrer ; vos projets et enregistrements sont conservés."
-    } else {
-        "The update is downloaded and SHA-256 verified. OpenScreen will restart; your projects and recordings are preserved."
-    }));
-    body.add_css_class("openscreen-muted");
-    body.set_xalign(0.0);
-    body.set_wrap(true);
-    card.append(&body);
-
-    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    actions.set_halign(gtk4::Align::End);
-    let later_btn = gtk4::Button::with_label(if is_fr { "Plus tard" } else { "Later" });
-    later_btn.add_css_class("openscreen-seg-btn");
-    {
-        let d_ref = dialog.clone();
-        later_btn.connect_clicked(move |_| {
-            d_ref.close();
-        });
-    }
-    let install_btn = gtk4::Button::with_label(if is_fr {
-        "Redémarrer et installer"
-    } else {
-        "Restart & Install"
+    let d_weak = dialog.downgrade();
+    let on_close: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(d) = d_weak.upgrade() {
+            d.close();
+        }
     });
-    install_btn.add_css_class("openscreen-update-btn");
-    {
-        let d_ref = dialog.clone();
-        let anchor_widget: &gtk4::Widget = anchor.upcast_ref();
-        let anchor_w = anchor_widget.downgrade();
-        install_btn.connect_clicked(move |_| {
-            d_ref.close();
-            if let Some(w) = anchor_w.upgrade() {
-                apply_now(&w);
-            }
-        });
-    }
-    actions.append(&later_btn);
-    actions.append(&install_btn);
-    card.append(&actions);
-
-    apply_interactive_cursors(&card);
+    let anchor_widget: &gtk4::Widget = anchor.upcast_ref();
+    let anchor_w = anchor_widget.downgrade();
+    let on_confirm: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(w) = anchor_w.upgrade() {
+            apply_now(&w);
+        }
+    });
+    let card = build_update_install_card(catalog, &version, on_close, on_confirm);
     dialog.set_child(Some(&card));
     dialog.present(Some(anchor));
 }
 
-pub fn present_update_check_dialog(
-    anchor: &impl IsA<gtk4::Widget>,
+pub fn trigger_standalone_linux_update_install(
+    app: &adw::Application,
     catalog: &LocaleCatalog,
-    install_channel: openscreen_app::updater::InstallChannel,
+    channel: InstallChannel,
+    prepared: &openscreen_app::updater::PreparedUpdate,
+    quit_guard: Option<UpdateQuitGuard>,
 ) {
     let is_fr = catalog.locale.starts_with("fr");
-    let dialog = adw::Dialog::new();
-    dialog.set_title(&catalog.t_or("common.actions.checkForUpdates", "Check for Updates"));
-    dialog.set_content_width(380);
+    let (Some(staged), Some(sha256)) = (
+        prepared.staged_path.clone(),
+        prepared.expected_sha256.clone(),
+    ) else {
+        open_external_url(&prepared.release_url);
+        return;
+    };
+    if channel != InstallChannel::AppImage
+        || prepared.state != openscreen_app::updater::UpdateBadgeState::Ready
+    {
+        open_external_url(&prepared.release_url);
+        return;
+    }
 
+    let release_url = prepared.release_url.clone();
+    let version = prepared.version.clone();
+    let app_for_apply = app.clone();
+    let apply_now: Rc<dyn Fn()> = Rc::new(move || {
+        match openscreen_app::updater::apply_linux_appimage_update(&staged, &sha256, None, false) {
+            Ok(target) => {
+                *UPDATED_APP.lock().expect("updated app") = Some(target);
+                app_for_apply.quit();
+            }
+            Err(err) => {
+                eprintln!("[updates] Linux AppImage self-update failed: {err:#}");
+                open_external_url(&release_url);
+            }
+        }
+    });
+    // Recheck active recording state when installation is confirmed so recordings started
+    // after the non-modal confirmation opened route through the normal Save/Discard guard
+    // and sidecar finalization before replacing the AppImage or quitting.
+    let guarded_apply: Rc<dyn Fn()> = if let Some(guard) = quit_guard {
+        Rc::new(move || {
+            guard(Rc::clone(&apply_now));
+        })
+    } else {
+        apply_now
+    };
+
+    if std::env::var("OPENSCREEN_UPDATE_SKIP_CONFIRM").as_deref() == Ok("1") {
+        guarded_apply();
+        return;
+    }
+
+    if let Some(existing) =
+        find_visible_standalone_window(app, STANDALONE_UPDATE_INSTALL_WINDOW_NAME)
+    {
+        existing.present();
+        return;
+    }
+
+    let title = if is_fr {
+        "Mettre à jour OpenScreen"
+    } else {
+        "Update OpenScreen"
+    };
+    let window = build_standalone_dialog_window(app, title, STANDALONE_UPDATE_INSTALL_WINDOW_NAME);
+    let win_weak = window.downgrade();
+    let on_close: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(w) = win_weak.upgrade() {
+            w.close();
+        }
+    });
+    let card = build_update_install_card(catalog, &version, on_close, guarded_apply);
+    window.set_child(Some(&card));
+    window.present();
+}
+
+#[derive(Clone)]
+struct UpdateCheckCardParts {
+    card: gtk4::Box,
+    status_lbl: gtk4::Label,
+    link_box: gtk4::Box,
+}
+
+struct UpdateCheckPollTracking {
+    in_flight: Rc<Cell<bool>>,
+    generation: Rc<Cell<u64>>,
+    expected_gen: u64,
+}
+
+struct StandaloneUpdateCheckSlot {
+    window: gtk4::glib::WeakRef<gtk4::Window>,
+    parts: UpdateCheckCardParts,
+    on_close: Rc<dyn Fn()>,
+    in_flight: Rc<Cell<bool>>,
+    generation: Rc<Cell<u64>>,
+}
+
+thread_local! {
+    static STANDALONE_UPDATE_CHECK_SLOT: RefCell<Option<StandaloneUpdateCheckSlot>> =
+        const { RefCell::new(None) };
+}
+
+fn checking_updates_label(is_fr: bool) -> &'static str {
+    if is_fr {
+        "Recherche de mises à jour…"
+    } else {
+        "Checking for updates…"
+    }
+}
+
+fn clear_widget_children(container: &gtk4::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+fn build_update_check_card(
+    catalog: &LocaleCatalog,
+    on_close: Rc<dyn Fn()>,
+) -> UpdateCheckCardParts {
+    let is_fr = catalog.locale.starts_with("fr");
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     card.set_margin_top(22);
     card.set_margin_bottom(20);
@@ -1588,11 +2035,7 @@ pub fn present_update_check_dialog(
     title.set_halign(gtk4::Align::Start);
     card.append(&title);
 
-    let status_lbl = gtk4::Label::new(Some(if is_fr {
-        "Recherche de mises à jour…"
-    } else {
-        "Checking for updates…"
-    }));
+    let status_lbl = gtk4::Label::new(Some(checking_updates_label(is_fr)));
     status_lbl.add_css_class("openscreen-muted");
     status_lbl.set_xalign(0.0);
     status_lbl.set_wrap(true);
@@ -1606,21 +2049,19 @@ pub fn present_update_check_dialog(
     close_btn.add_css_class("openscreen-seg-btn");
     close_btn.set_halign(gtk4::Align::End);
     {
-        let d_ref = dialog.clone();
+        let close_cb = Rc::clone(&on_close);
         close_btn.connect_clicked(move |_| {
-            d_ref.close();
+            close_cb();
         });
     }
     card.append(&close_btn);
 
     let key_c = gtk4::EventControllerKey::new();
     {
-        let d_weak = dialog.downgrade();
+        let close_cb = Rc::clone(&on_close);
         key_c.connect_key_pressed(move |_, keyval, _, _| {
             if keyval == gdk::Key::Escape {
-                if let Some(d) = d_weak.upgrade() {
-                    d.close();
-                }
+                close_cb();
                 return gtk4::glib::Propagation::Stop;
             }
             gtk4::glib::Propagation::Proceed
@@ -1628,6 +2069,23 @@ pub fn present_update_check_dialog(
     }
     card.add_controller(key_c);
 
+    apply_interactive_cursors(&card);
+    UpdateCheckCardParts {
+        card,
+        status_lbl,
+        link_box,
+    }
+}
+
+fn start_update_check_poll(
+    parts: &UpdateCheckCardParts,
+    catalog: &LocaleCatalog,
+    install_channel: InstallChannel,
+    on_close: Rc<dyn Fn()>,
+    on_install: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)>,
+    tracking: Option<UpdateCheckPollTracking>,
+) {
+    let is_fr = catalog.locale.starts_with("fr");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let cache = openscreen_app::updater::default_updater_cache_dir();
@@ -1640,26 +2098,40 @@ pub fn present_update_check_dialog(
         let _ = tx.send(res);
     });
 
-    let status_weak = status_lbl.downgrade();
-    let link_box_weak = link_box.downgrade();
-    let dlg_weak = dialog.downgrade();
-    let anchor_widget: &gtk4::Widget = anchor.upcast_ref();
-    let anchor_weak = anchor_widget.downgrade();
-    let cat_clone = catalog.clone();
+    let status_weak = parts.status_lbl.downgrade();
+    let link_box_weak = parts.link_box.downgrade();
     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+        if tracking
+            .as_ref()
+            .is_some_and(|tr| tr.generation.get() != tr.expected_gen)
+        {
+            return gtk4::glib::ControlFlow::Break;
+        }
+        if status_weak.upgrade().is_none() {
+            if let Some(ref tr) = tracking {
+                tr.in_flight.set(false);
+            }
+            return gtk4::glib::ControlFlow::Break;
+        }
         match rx.try_recv() {
             Ok(res) => {
+                if let Some(ref tr) = tracking {
+                    tr.in_flight.set(false);
+                }
                 if let (Some(lbl), Some(lbox)) = (status_weak.upgrade(), link_box_weak.upgrade()) {
+                    clear_widget_children(&lbox);
+                    lbox.set_visible(false);
                     match res {
                         Ok(Some(prepared)) => {
-                            let is_ready = install_channel
-                                == openscreen_app::updater::InstallChannel::AppImage
+                            let is_ready = install_channel == InstallChannel::AppImage
                                 && prepared.state
                                     == openscreen_app::updater::UpdateBadgeState::Ready
                                 && prepared.staged_path.is_some();
                             let (new, current) = (&prepared.version, &prepared.current_version);
                             lbl.set_text(&if is_fr {
-                                format!("Mise à jour disponible : v{new} (version actuelle v{current})")
+                                format!(
+                                    "Mise à jour disponible : v{new} (version actuelle v{current})"
+                                )
                             } else {
                                 format!("Update available: v{new} (current v{current})")
                             });
@@ -1675,24 +2147,11 @@ pub fn present_update_check_dialog(
                             } else {
                                 "openscreen-cta-btn"
                             });
-                            let prepared_c = prepared.clone();
-                            let cat_c = cat_clone.clone();
-                            let a_w = anchor_weak.clone();
-                            let d_w = dlg_weak.clone();
+                            let close_cb = Rc::clone(&on_close);
+                            let install_cb = Rc::clone(&on_install);
                             action_btn.connect_clicked(move |_| {
-                                if let Some(d) = d_w.upgrade() {
-                                    d.close();
-                                }
-                                if let Some(w) = a_w.upgrade() {
-                                    trigger_linux_update_install(
-                                        &w,
-                                        &cat_c,
-                                        install_channel,
-                                        &prepared_c,
-                                    );
-                                } else {
-                                    open_external_url(&prepared_c.release_url);
-                                }
+                                close_cb();
+                                install_cb(prepared.clone());
                             });
                             lbox.append(&action_btn);
                             apply_interactive_cursors(&lbox);
@@ -1718,11 +2177,187 @@ pub fn present_update_check_dialog(
                 gtk4::glib::ControlFlow::Break
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if let Some(ref tr) = tracking {
+                    tr.in_flight.set(false);
+                }
+                gtk4::glib::ControlFlow::Break
+            }
         }
     });
+}
 
-    apply_interactive_cursors(&card);
-    dialog.set_child(Some(&card));
+pub fn present_update_check_dialog(
+    anchor: &impl IsA<gtk4::Widget>,
+    catalog: &LocaleCatalog,
+    install_channel: InstallChannel,
+) {
+    let dialog = adw::Dialog::new();
+    dialog.set_title(&catalog.t_or("common.actions.checkForUpdates", "Check for Updates"));
+    dialog.set_content_width(380);
+
+    let d_weak = dialog.downgrade();
+    let on_close: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(d) = d_weak.upgrade() {
+            d.close();
+        }
+    });
+    let parts = build_update_check_card(catalog, Rc::clone(&on_close));
+
+    let anchor_widget: &gtk4::Widget = anchor.upcast_ref();
+    let anchor_weak = anchor_widget.downgrade();
+    let cat_clone = catalog.clone();
+    let on_install: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)> =
+        Rc::new(move |prepared| {
+            if let Some(w) = anchor_weak.upgrade() {
+                trigger_linux_update_install(&w, &cat_clone, install_channel, &prepared);
+            } else {
+                open_external_url(&prepared.release_url);
+            }
+        });
+    start_update_check_poll(
+        &parts,
+        catalog,
+        install_channel,
+        on_close,
+        on_install,
+        None,
+    );
+
+    dialog.set_child(Some(&parts.card));
     dialog.present(Some(anchor));
+}
+
+fn build_standalone_update_check_window_parts(
+    app: &adw::Application,
+    catalog: &LocaleCatalog,
+) -> (gtk4::Window, UpdateCheckCardParts, Rc<dyn Fn()>) {
+    let title = catalog.t_or("common.actions.checkForUpdates", "Check for Updates");
+    let window = build_standalone_dialog_window(app, &title, STANDALONE_UPDATE_CHECK_WINDOW_NAME);
+    let win_weak = window.downgrade();
+    let on_close: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(w) = win_weak.upgrade() {
+            w.close();
+        }
+    });
+    let parts = build_update_check_card(catalog, Rc::clone(&on_close));
+    window.set_child(Some(&parts.card));
+    (window, parts, on_close)
+}
+
+pub fn build_standalone_update_check_window(
+    app: &adw::Application,
+    catalog: &LocaleCatalog,
+    _install_channel: InstallChannel,
+) -> gtk4::Window {
+    let (window, _, _) = build_standalone_update_check_window_parts(app, catalog);
+    window
+}
+
+pub fn present_standalone_update_check_window(
+    app: &adw::Application,
+    catalog: &LocaleCatalog,
+    install_channel: InstallChannel,
+    quit_guard: Option<UpdateQuitGuard>,
+) -> gtk4::Window {
+    let is_fr = catalog.locale.starts_with("fr");
+    if let Some(existing) =
+        find_visible_standalone_window(app, STANDALONE_UPDATE_CHECK_WINDOW_NAME)
+    {
+        let existing_slot = STANDALONE_UPDATE_CHECK_SLOT.with(|cell| {
+            let borrow = cell.borrow();
+            let slot = borrow.as_ref()?;
+            let tracked_win = slot.window.upgrade()?;
+            if tracked_win != existing {
+                return None;
+            }
+            Some((
+                slot.parts.clone(),
+                Rc::clone(&slot.on_close),
+                Rc::clone(&slot.in_flight),
+                Rc::clone(&slot.generation),
+            ))
+        });
+
+        if let Some((parts, on_close, in_flight, generation)) = existing_slot {
+            if in_flight.get() {
+                existing.present();
+                return existing;
+            }
+            // Previous check reached a terminal result (up-to-date, error, or available):
+            // reset the card and start a fresh check instead of leaving stale feedback on screen.
+            let next_gen = generation.get().wrapping_add(1);
+            generation.set(next_gen);
+            in_flight.set(true);
+            parts.status_lbl.set_text(checking_updates_label(is_fr));
+            clear_widget_children(&parts.link_box);
+            parts.link_box.set_visible(false);
+            let app_clone = app.clone();
+            let cat_clone = catalog.clone();
+            let on_install: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)> =
+                Rc::new(move |prepared| {
+                    trigger_standalone_linux_update_install(
+                        &app_clone,
+                        &cat_clone,
+                        install_channel,
+                        &prepared,
+                        quit_guard.clone(),
+                    );
+                });
+            start_update_check_poll(
+                &parts,
+                catalog,
+                install_channel,
+                on_close,
+                on_install,
+                Some(UpdateCheckPollTracking {
+                    in_flight,
+                    generation,
+                    expected_gen: next_gen,
+                }),
+            );
+            existing.present();
+            return existing;
+        }
+        // Fallback if an untracked standalone check window was open: close it and create a fresh one.
+        existing.close();
+    }
+    let (window, parts, on_close) = build_standalone_update_check_window_parts(app, catalog);
+    let in_flight = Rc::new(Cell::new(true));
+    let generation = Rc::new(Cell::new(1u64));
+    STANDALONE_UPDATE_CHECK_SLOT.with(|cell| {
+        *cell.borrow_mut() = Some(StandaloneUpdateCheckSlot {
+            window: window.downgrade(),
+            parts: parts.clone(),
+            on_close: Rc::clone(&on_close),
+            in_flight: Rc::clone(&in_flight),
+            generation: Rc::clone(&generation),
+        });
+    });
+    let app_clone = app.clone();
+    let cat_clone = catalog.clone();
+    let on_install: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)> =
+        Rc::new(move |prepared| {
+            trigger_standalone_linux_update_install(
+                &app_clone,
+                &cat_clone,
+                install_channel,
+                &prepared,
+                quit_guard.clone(),
+            );
+        });
+    start_update_check_poll(
+        &parts,
+        catalog,
+        install_channel,
+        on_close,
+        on_install,
+        Some(UpdateCheckPollTracking {
+            in_flight,
+            generation,
+            expected_gen: 1,
+        }),
+    );
+    window.present();
+    window
 }

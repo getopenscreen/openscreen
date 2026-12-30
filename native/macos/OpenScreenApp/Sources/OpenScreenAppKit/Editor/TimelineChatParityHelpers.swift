@@ -152,8 +152,16 @@ public struct TimelineViewportMath: Equatable, Sendable {
 /// Compact visual preview glyph for `LayoutPresetModel` inside the timeline Change Layout popover.
 struct TimelineLayoutPresetGlyph: View {
     let preset: LayoutPresetModel
+    var pipAnchorKebab: String? = nil
     let active: Bool
     let palette: ResolvedThemePalette
+
+    private var pipOffset: CGSize {
+        let anc = (pipAnchorKebab ?? "bottom-right").lowercased()
+        let ox: CGFloat = anc.hasSuffix("left") ? -6.5 : (anc.hasSuffix("right") ? 6.5 : 0.0)
+        let oy: CGFloat = anc.hasPrefix("top") ? -2.5 : (anc.hasPrefix("bottom") ? 2.5 : 0.0)
+        return CGSize(width: ox, height: oy)
+    }
 
     var body: some View {
         let accent = active ? palette.brand : palette.fg.opacity(palette.isDark ? 0.84 : 0.78)
@@ -166,7 +174,7 @@ struct TimelineLayoutPresetGlyph: View {
                 .frame(width: 24, height: 15)
             switch preset {
             case .pictureInPicture:
-                Circle().fill(accent).frame(width: 5.5, height: 5.5).offset(x: 6.5, y: 2.5)
+                Circle().fill(accent).frame(width: 5.5, height: 5.5).offset(pipOffset)
             case .dualFrame:
                 HStack(spacing: 2) {
                     Rectangle().fill(secondaryFill).frame(width: 11, height: 11)
@@ -517,7 +525,8 @@ public enum TimelinePillCoalescer {
 
     public static func coalesceLayouts(
         _ regions: [LayoutRegionModel],
-        corePills: [RegionPillDTO]? = nil
+        corePills: [RegionPillDTO]? = nil,
+        defaultPipAnchor: String? = nil
     ) -> [CoalescedLayoutPill] {
         if let corePills {
             let coreIdCount = corePills.reduce(0) { $0 + $1.ids.count }
@@ -543,11 +552,16 @@ public enum TimelinePillCoalescer {
             if abs($0.startMs - $1.startMs) > 0.001 { return $0.startMs < $1.startMs }
             return $0.id < $1.id
         }
+        let effectiveAnchor: (LayoutRegionModel) -> String? = { region in
+            guard region.preset == .pictureInPicture else { return nil }
+            return region.pipAnchor ?? defaultPipAnchor
+        }
         var result: [CoalescedLayoutPill] = []
         for item in sorted {
             if let last = result.last,
                abs(item.startMs - last.endMs) <= epsilonMs,
-               last.preset == item.preset {
+               last.preset == item.preset,
+               effectiveAnchor(last.representative) == effectiveAnchor(item) {
                 result[result.count - 1] = CoalescedLayoutPill(
                     id: last.id,
                     ids: last.ids + [item.id],

@@ -10,7 +10,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::clip_sound::{self, Curve};
-use crate::document::{AudioTrackKind, AxcutAudioTrack, AxcutDocument};
+use crate::document::{AudioTrackKind, AxcutAudioTrack, AxcutDocument, LoudnessPreset};
 use crate::timeline::{
     is_raw_sec_kept, kept_raw_spans, kept_span_containing_raw, next_kept_raw_start_at_or_after,
     output_duration_of_raw_span, project_playback_sec_to_raw_timeline,
@@ -50,6 +50,12 @@ pub struct AudioMixerPlan {
     pub playback_rate: f64,
     pub primary_muted: bool,
     pub primary_gain: f32,
+    #[serde(default)]
+    pub mix_to_mono: bool,
+    #[serde(default)]
+    pub loudness_preset: LoudnessPreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness_target_lufs: Option<f64>,
     pub tracks: Vec<ActiveAudioTrackGain>,
 }
 
@@ -940,6 +946,7 @@ pub fn resolve_audio_mix(
         t.gain *= master_gain;
     }
 
+    let preset = doc.loudness_preset();
     AudioMixerPlan {
         timeline_sec,
         source_time_sec: pos.as_ref().map(|p| p.source_time_sec),
@@ -948,6 +955,9 @@ pub fn resolve_audio_mix(
         playback_rate,
         primary_muted,
         primary_gain: if primary_muted { 0.0 } else { master_gain * voice_gain },
+        mix_to_mono: doc.mix_to_mono(),
+        loudness_preset: preset,
+        loudness_target_lufs: preset.target_lufs(),
         tracks,
     }
 }

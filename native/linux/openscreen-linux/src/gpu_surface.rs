@@ -22,8 +22,7 @@ use openscreen_core::captions::{
     active_caption_cue_at, raw_caption_cues, read_caption_settings, CaptionCue, CaptionSettings,
 };
 use openscreen_core::document::{
-    AxcutAnnotationRegion, AxcutClipCropRegion, AxcutDocument, AxcutZoomRegion, LayoutPreset,
-    ZoomFocusMode,
+    AxcutAnnotationRegion, AxcutClipCropRegion, AxcutDocument, AxcutZoomRegion, ZoomFocusMode,
 };
 use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
 use openscreen_core::scene::{effective_zoom_scale, SceneRect};
@@ -390,10 +389,8 @@ fn sync_pip_hit_rect_norm(
         .and_then(|v| v.as_f64())
         .unwrap_or(1.0)
         .clamp(0.0, 1.0);
-    let webcam_anchor = le
-        .and_then(|v| v.get("webcamAnchor"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("bottom-right");
+    let active_pip_anchor = resolve_active_pip_anchor(doc, m.timeline_sec);
+    let webcam_anchor = active_pip_anchor.as_str();
     let webcam_size_preset = le
         .and_then(|v| v.get("webcamSizePreset"))
         .and_then(|v| v.as_f64())
@@ -715,6 +712,9 @@ pub struct InteractiveStageModel {
     /// The annotation gesture under way: its target, the annotation as it began, and how far the
     /// pointer went since, in percent of its reference.
     ann_drag: Option<(StageDragTarget, AxcutAnnotationRegion, [f64; 2])>,
+    /// Pre-drag document snapshot for live PiP drag so crossing a neighbor corner never coalesces
+    /// away `layout_regions` mid-drag.
+    pip_drag_orig_doc: Option<AxcutDocument>,
 }
 
 impl Default for InteractiveStageModel {
@@ -732,6 +732,7 @@ impl Default for InteractiveStageModel {
             selected_overlay_id: None,
             mode: SurfaceRenderMode::GlAreaFallback,
             ann_drag: None,
+            pip_drag_orig_doc: None,
         }
     }
 }
@@ -945,7 +946,37 @@ impl InteractiveStageModel {
                     let ny = (y + dy_norm).clamp(0.0, (1.0 - h).max(0.0));
                     self.pip_rect_norm = Some((nx, ny, w, h));
                     let anchor = nearest_webcam_anchor(nx + w * 0.5, ny + h * 0.5);
-                    set_legacy_editor_field(doc, "webcamAnchor", serde_json::json!(anchor));
+                    let base_doc = self.pip_drag_orig_doc.get_or_insert_with(|| doc.clone());
+                    if openscreen_core::layout_regions::has_layout_lane(base_doc) {
+                        let runs = openscreen_core::layout_regions::layout_runs(base_doc);
+                        let active_seg = runs
+                            .iter()
+                            .find(|r| self.timeline_sec >= r.start && self.timeline_sec < r.end)
+                            .or_else(|| {
+                                runs.last()
+                                    .filter(|r| (self.timeline_sec - r.end).abs() <= 0.05)
+                            });
+                        if let Some(run) = active_seg.filter(|r| {
+                            r.member.preset
+                                == openscreen_core::document::LayoutPreset::PictureInPicture
+                                && !r.member.follows_default
+                        }) {
+                            if let Some(core_anchor) =
+                                openscreen_core::document::CameraAnchor::parse(anchor)
+                            {
+                                *doc = openscreen_core::layout_regions::set_layout_segment(
+                                    base_doc,
+                                    &run.ids[0],
+                                    openscreen_core::document::LayoutPreset::PictureInPicture,
+                                    Some(core_anchor),
+                                );
+                                return true;
+                            }
+                        }
+                    }
+                    let mut next_doc = base_doc.clone();
+                    set_legacy_editor_field(&mut next_doc, "webcamAnchor", serde_json::json!(anchor));
+                    *doc = next_doc;
                     return true;
                 }
                 false
@@ -994,6 +1025,7 @@ impl InteractiveStageModel {
 
     pub fn clear_drag_anchors(&mut self) {
         self.ann_drag = None;
+        self.pip_drag_orig_doc = None;
     }
 }
 
@@ -1426,6 +1458,7 @@ impl InteractivePreviewStage {
                         m.clear_drag_anchors();
                         if matches!(t, StageDragTarget::Pip) {
                             m.pip_dragging = true;
+                            m.pip_drag_orig_doc = Some(doc_ref.borrow().clone());
                         }
                         if let Some(ref sid) = selected_id {
                             m.selected_overlay_id = Some(sid.clone());
@@ -1493,7 +1526,8 @@ impl InteractivePreviewStage {
             let paint_ref = gpu_paintable.clone();
             drag.connect_drag_end(move |_g, _ox, _oy| {
                 model_ref.borrow_mut().clear_drag_anchors();
-                if let Some((target, _, _)) = drag_ref.borrow_mut().take() {
+                let dragged = drag_ref.borrow_mut().take();
+                if let Some((target, _, _)) = dragged {
                     if matches!(target, StageDragTarget::Pip) {
                         model_ref.borrow_mut().pip_dragging = false;
                         paint_ref.invalidate_contents();
@@ -1506,13 +1540,19 @@ impl InteractivePreviewStage {
         }
         {
             let model_ref = Rc::clone(&model);
+            let doc_ref = Rc::clone(&doc);
             let drag_ref = Rc::clone(&active_drag);
             let set_cur = Rc::clone(&apply_stage_cur);
             let canvas_ref = overlay_canvas.clone();
             let paint_ref = gpu_paintable.clone();
             drag.connect_cancel(move |_g, _seq| {
+                let orig_pip_doc = model_ref.borrow_mut().pip_drag_orig_doc.take();
                 model_ref.borrow_mut().clear_drag_anchors();
-                if let Some((StageDragTarget::Pip, _, _)) = drag_ref.borrow_mut().take() {
+                let dragged = drag_ref.borrow_mut().take();
+                if let Some((StageDragTarget::Pip, _, _)) = dragged {
+                    if let Some(orig) = orig_pip_doc {
+                        *doc_ref.borrow_mut() = orig;
+                    }
                     model_ref.borrow_mut().pip_dragging = false;
                     paint_ref.invalidate_contents();
                     canvas_ref.queue_draw();
@@ -2082,31 +2122,17 @@ pub(crate) fn paint_linear_gradient(
 }
 
 pub(crate) fn resolve_active_camera_preset(doc: &AxcutDocument, timeline_sec: f64) -> String {
-    let t_ms = timeline_sec * 1000.0;
-    if let Some(regions) = &doc.layout_regions {
-        if let Some(r) = regions
-            .iter()
-            .find(|r| t_ms >= r.start_ms && t_ms <= r.end_ms)
-        {
-            return r.preset.as_str().to_string();
-        }
-    }
-    let le = doc.legacy_editor.as_ref();
-    if let Some(preset) = le
-        .and_then(|v| v.get("webcamLayoutPreset"))
-        .and_then(|v| v.as_str())
-    {
-        return preset.to_string();
-    }
-    let show = le
-        .and_then(|v| v.get("showWebcam"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    if show {
-        LayoutPreset::PictureInPicture.as_str().to_string()
-    } else {
-        LayoutPreset::NoWebcam.as_str().to_string()
-    }
+    openscreen_core::layout_regions::layout_at(doc, timeline_sec)
+        .as_str()
+        .to_string()
+}
+
+pub(crate) fn resolve_active_pip_anchor(doc: &AxcutDocument, timeline_sec: f64) -> String {
+    let (_, anchor) = openscreen_core::layout_regions::layout_state_at(doc, timeline_sec);
+    anchor
+        .unwrap_or_else(|| openscreen_core::layout_regions::default_webcam_anchor(doc))
+        .as_str()
+        .to_string()
 }
 
 fn anchor_rect_in_bounds(

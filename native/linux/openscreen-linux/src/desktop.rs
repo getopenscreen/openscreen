@@ -1,5 +1,5 @@
 //! Linux desktop & Wayland shell integration:
-//! - Wayland-safe HUD window behavior (`hide()` instead of `minimize()`, camera `1x1` reduction)
+//! - Desktop-aware HUD window visibility (`minimize()` on taskbar/dock desktops, `hide()` on Hyprland/tiling/headless, camera `1x1` reduction)
 //! - `org.kde.StatusNotifierItem` D-Bus tray icon via pure-Rust `zbus`
 //! - `org.freedesktop.portal.GlobalShortcuts` portal via `ashpd`
 
@@ -120,9 +120,93 @@ pub fn detect_session_kind() -> DesktopSessionKind {
     }
 }
 
+/// Return `true` when the active Linux desktop session has a taskbar or dock where minimizing
+/// the floating HUD keeps an app icon visible for easy re-opening, and `false` on headless
+/// environments, Hyprland, or tiling window managers where unmapping (`hide`) is required.
+pub fn desktop_supports_taskbar_minimize(
+    session: DesktopSessionKind,
+    desktop_env: &str,
+    hyprland: bool,
+) -> bool {
+    if hyprland || matches!(session, DesktopSessionKind::Headless) {
+        return false;
+    }
+
+    let mut has_standard_shell = false;
+    for raw in desktop_env.split([':', ';', ',', '/', ' ', '\t']) {
+        let token = raw.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            continue;
+        }
+        let stripped = token.strip_prefix("x-").unwrap_or(&token);
+        for part in std::iter::once(stripped).chain(stripped.split(['-', '_'])) {
+            if matches!(
+                part,
+                "hyprland"
+                    | "sway"
+                    | "swayfx"
+                    | "i3"
+                    | "i3wm"
+                    | "bspwm"
+                    | "dwm"
+                    | "river"
+                    | "niri"
+                    | "qtile"
+                    | "awesome"
+                    | "awesomewm"
+                    | "xmonad"
+                    | "herbstluftwm"
+            ) {
+                return false;
+            }
+            if matches!(
+                part,
+                "gnome"
+                    | "kde"
+                    | "plasma"
+                    | "plasmawayland"
+                    | "xfce"
+                    | "xfce4"
+                    | "cinnamon"
+                    | "mate"
+                    | "budgie"
+                    | "lxqt"
+                    | "lxde"
+                    | "cosmic"
+                    | "pantheon"
+                    | "unity"
+                    | "unity7"
+            ) {
+                has_standard_shell = true;
+            }
+        }
+    }
+
+    has_standard_shell || matches!(session, DesktopSessionKind::X11)
+}
+
+/// Inspect the current process environment (`XDG_CURRENT_DESKTOP`, `DESKTOP_SESSION`, and
+/// Hyprland IPC gating) to decide whether user-initiated HUD hide should minimize to the
+/// taskbar/dock or unmap.
+pub fn current_desktop_supports_taskbar_minimize(session: DesktopSessionKind) -> bool {
+    let xdg = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let sess = std::env::var("DESKTOP_SESSION").unwrap_or_default();
+    let combined = match (xdg.trim().is_empty(), sess.trim().is_empty()) {
+        (false, false) => format!("{xdg}:{sess}"),
+        (false, true) => xdg,
+        (true, false) => sess,
+        (true, true) => String::new(),
+    };
+    desktop_supports_taskbar_minimize(session, &combined, crate::hyprland::runs_under_hyprland())
+}
+
 /// Wayland-safe HUD visibility policy:
-/// - Never calls `minimize()` on Wayland floating bars (compositors ignore or disable it);
-///   uses `hide()` (`set_visible(false)`) and `present()` to restore.
+/// - Internal hides (`hide_bar()` for Open Studio, recording start, contract tests) always
+///   unmap via `HudWindowCommand::Hide` (`set_visible(false)`).
+/// - User-initiated hides (`hide_bar_for_user(supports_minimize)`) minimize on standard desktop
+///   shells with a taskbar/dock (`HudWindowCommand::Minimize`) so the app icon stays visible in
+///   the GNOME Dash / KDE / X11 taskbar, and unmap (`HudWindowCommand::Hide`) on Hyprland,
+///   tiling WMs, and headless sessions.
 /// - Reduces live camera preview to `1x1` when collapsed/hidden so PipeWire/V4L2 camera
 ///   sessions remain alive without tearing down exclusive streams.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,10 +234,22 @@ impl HudWaylandPolicy {
         if self.camera_active {
             self.camera_collapsed = true;
         }
-        // Wayland-safe: always hide rather than minimize.
+        // Wayland-safe: internal hide (Open Studio, recording) always unmaps.
         match self.session {
             DesktopSessionKind::Wayland | DesktopSessionKind::Headless => HudWindowCommand::Hide,
             DesktopSessionKind::X11 => HudWindowCommand::Hide,
+        }
+    }
+
+    pub fn hide_bar_for_user(&mut self, supports_minimize: bool) -> HudWindowCommand {
+        self.hud_visible = false;
+        if self.camera_active {
+            self.camera_collapsed = true;
+        }
+        if supports_minimize {
+            HudWindowCommand::Minimize
+        } else {
+            HudWindowCommand::Hide
         }
     }
 
@@ -177,6 +273,7 @@ impl HudWaylandPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudWindowCommand {
     Hide,
+    Minimize,
     ShowAndPresent,
 }
 
@@ -2512,6 +2609,143 @@ mod tests {
             remove_gsettings_custom_keybinding(&added_empty, GNOME_OPEN_SHORTCUT_PATH),
             "@as []"
         );
+    }
+
+    #[test]
+    fn desktop_supports_taskbar_minimize_covers_standard_shells_tiling_wms_and_headless() {
+        // Headless and Hyprland sessions always return false.
+        assert!(!desktop_supports_taskbar_minimize(
+            DesktopSessionKind::Headless,
+            "GNOME",
+            false,
+        ));
+        assert!(!desktop_supports_taskbar_minimize(
+            DesktopSessionKind::Headless,
+            "",
+            false,
+        ));
+        assert!(!desktop_supports_taskbar_minimize(
+            DesktopSessionKind::Wayland,
+            "GNOME",
+            true,
+        ));
+        assert!(!desktop_supports_taskbar_minimize(
+            DesktopSessionKind::X11,
+            "KDE",
+            true,
+        ));
+
+        // Tiling WMs return false on both Wayland and X11, even when paired with GNOME.
+        for tiling in [
+            "sway",
+            "SWAY",
+            "i3",
+            "i3:GNOME",
+            "i3-with-shmlog",
+            "bspwm",
+            "dwm",
+            "river",
+            "niri",
+            "qtile",
+            "awesome",
+            "Hyprland",
+            "hyprland",
+        ] {
+            assert!(
+                !desktop_supports_taskbar_minimize(DesktopSessionKind::Wayland, tiling, false),
+                "expected tiling WM `{tiling}` on Wayland to disable taskbar minimize"
+            );
+            assert!(
+                !desktop_supports_taskbar_minimize(DesktopSessionKind::X11, tiling, false),
+                "expected tiling WM `{tiling}` on X11 to disable taskbar minimize"
+            );
+        }
+
+        // Standard desktop shells with a taskbar/dock return true on Wayland and X11.
+        for shell in [
+            "GNOME",
+            "ubuntu:GNOME",
+            "GNOME-Classic:GNOME",
+            "KDE",
+            "KDE:plasma",
+            "XFCE",
+            "X-XFCE",
+            "CINNAMON",
+            "X-Cinnamon",
+            "MATE",
+            "BUDGIE",
+            "Budgie:GNOME",
+            "LXQT",
+            "LXQt",
+            "COSMIC",
+            "PANTHEON",
+            "Pantheon",
+            "UNITY",
+            "Unity:Unity7:ubuntu",
+        ] {
+            assert!(
+                desktop_supports_taskbar_minimize(DesktopSessionKind::Wayland, shell, false),
+                "expected standard desktop `{shell}` on Wayland to support taskbar minimize"
+            );
+            assert!(
+                desktop_supports_taskbar_minimize(DesktopSessionKind::X11, shell, false),
+                "expected standard desktop `{shell}` on X11 to support taskbar minimize"
+            );
+        }
+
+        // Non-tiling X11 falls back to true; unknown Wayland compositor falls back safely to false.
+        assert!(desktop_supports_taskbar_minimize(
+            DesktopSessionKind::X11,
+            "",
+            false,
+        ));
+        assert!(desktop_supports_taskbar_minimize(
+            DesktopSessionKind::X11,
+            "Openbox",
+            false,
+        ));
+        assert!(!desktop_supports_taskbar_minimize(
+            DesktopSessionKind::Wayland,
+            "",
+            false,
+        ));
+        assert!(!desktop_supports_taskbar_minimize(
+            DesktopSessionKind::Wayland,
+            "custom-compositor",
+            false,
+        ));
+    }
+
+    #[test]
+    fn hud_wayland_policy_hide_bar_for_user_minimizes_or_hides_and_shrinks_camera() {
+        let mut policy = HudWaylandPolicy::new(DesktopSessionKind::Wayland);
+        policy.camera_active = true;
+        assert_eq!(policy.camera_preview_dimensions(), (240, 135));
+
+        // Standard desktop user hide -> Minimize + 1x1 camera shrink.
+        assert_eq!(policy.hide_bar_for_user(true), HudWindowCommand::Minimize);
+        assert!(!policy.hud_visible);
+        assert_eq!(policy.camera_preview_dimensions(), (1, 1));
+
+        // Restore resets visibility and camera dimensions.
+        assert_eq!(policy.show_bar(), HudWindowCommand::ShowAndPresent);
+        assert!(policy.hud_visible);
+        assert_eq!(policy.camera_preview_dimensions(), (240, 135));
+
+        // Hyprland / tiling / headless user hide -> Hide + 1x1 camera shrink.
+        assert_eq!(policy.hide_bar_for_user(false), HudWindowCommand::Hide);
+        assert!(!policy.hud_visible);
+        assert_eq!(policy.camera_preview_dimensions(), (1, 1));
+
+        // Internal hide_bar() always returns Hide regardless of session.
+        for session in [
+            DesktopSessionKind::Wayland,
+            DesktopSessionKind::X11,
+            DesktopSessionKind::Headless,
+        ] {
+            let mut p = HudWaylandPolicy::new(session);
+            assert_eq!(p.hide_bar(), HudWindowCommand::Hide);
+        }
     }
 
     #[test]

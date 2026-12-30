@@ -49,10 +49,14 @@ VSOut vs_main(uint vid : SV_VertexID)
     return o;
 }
 
-// Plage de la source NV12 liée en t0/t1 : 1 = pleine, 0 = limitée (`Compositor::draw_video`).
+// Plage de la source NV12 liée en t0/t1 : 1 = pleine, 0 = limitée (`Compositor::draw_video`),
+// plus les paramètres du LUT 3D de colorimétrie (taille N de la bande 2D en t6 et intensité 0..1).
 cbuffer Source : register(b1)
 {
     float full_range;
+    float lut_size;
+    float lut_intensity;
+    float _src_pad;
 };
 
 Texture2D<float>  texY  : register(t0);
@@ -68,7 +72,35 @@ Texture2D<float> texSdf : register(t4);
 // Pyramide de profondeur de champ (`tilted_sample`), lue par le mode 8 et par le repli du mode 18,
 // qui garde t2 pour son rendu isolé : d'où un emplacement à elle.
 Texture2D<float4> texDof : register(t5);
+// LUT 3D empaquetée en bande 2D RGBA8 (`width = N*N`, `height = N`, texel `(b*N + r, g)`).
+// Appliquée aux calques vidéo (écran + webcam) uniquement ; zéro coût quand `lut_intensity == 0`.
+Texture2D<float4> texLut : register(t6);
 SamplerState samp : register(s0);
+
+// Applique la LUT 3D empaquetée en bande 2D (t6) par 2 lectures bilinéaires sur les tranches
+// bleues encadrantes + interpolation linéaire + mélange par `lut_intensity`.
+float3 apply_color_lut(float3 rgb)
+{
+    [branch] if (lut_intensity <= 0.0001 || lut_size < 1.5)
+    {
+        return rgb;
+    }
+    float3 c = saturate(rgb);
+    float scale = lut_size - 1.0;
+    float b_coord = c.b * scale;
+    float b0 = floor(b_coord);
+    float b1 = min(b0 + 1.0, scale);
+    float fb = b_coord - b0;
+    float inv_w = 1.0 / (lut_size * lut_size);
+    float inv_h = 1.0 / lut_size;
+    float u0 = (b0 * lut_size + c.r * scale + 0.5) * inv_w;
+    float u1 = (b1 * lut_size + c.r * scale + 0.5) * inv_w;
+    float v  = (c.g * scale + 0.5) * inv_h;
+    float3 s0 = texLut.SampleLevel(samp, float2(u0, v), 0.0).rgb;
+    float3 s1 = texLut.SampleLevel(samp, float2(u1, v), 0.0).rgb;
+    float3 graded = lerp(s0, s1, fb);
+    return lerp(rgb, graded, saturate(lut_intensity));
+}
 
 // Plafond de la profondeur de champ du mode 8, en niveau de la pyramide demi-résolution (1.5 =
 // ~5.7 texels source). Validé à l'œil sur du texte : cf. `tests/tilted_depth_of_field.rs`.
@@ -3918,7 +3950,7 @@ float4 ps_main(VSOut i) : SV_Target
             else if (sd_round_rect(f * quad_px - quad_px * 0.5, quad_px * 0.5, radius_px) < -2.0)
             {
                 float z = (f.x - 0.5) * trail_mb.x + (f.y - 0.5) * trail_mb.y;
-                float3 rgb = tilted_sample(lerp(src.xy, src.zw, f), trail_mb.w * abs(z - trail_mb.z));
+                float3 rgb = apply_color_lut(tilted_sample(lerp(src.xy, src.zw, f), trail_mb.w * abs(z - trail_mb.z)));
                 rgb = saturate(rgb * (1.0 + color.x * (f.x - 0.5) + color.y * (f.y - 0.5)));
                 acc += float4(rgb, 1.0);
                 n += 1.0;
@@ -4258,6 +4290,7 @@ float4 ps_main(VSOut i) : SV_Target
                 rgb = acc / (float) taps;
             }
         }
+        rgb = apply_color_lut(rgb);
         if (dst_prev.w > 0.5)
         {
             // La lampe de la caméra réelle : le côté proche un peu plus clair.
@@ -4455,6 +4488,7 @@ float4 ps_main(VSOut i) : SV_Target
                     float2 texel_uv = abs(src.zw - src.xy) / max(quad_px, 1.0);
                     rgb = decontaminate_webcam_edge(uv_now, valid_uv, texel_uv, rgb, person);
                 }
+                rgb = apply_color_lut(rgb);
                 rgb = lerp(color.rgb, rgb, person);
             }
             else if (effect > 1.5)
@@ -4463,6 +4497,7 @@ float4 ps_main(VSOut i) : SV_Target
                 {
                     rgb = lerp(blur_webcam_bg(uv_now, valid_uv, fx.w, quad_px, i.local), rgb, person);
                 }
+                rgb = apply_color_lut(rgb);
             }
             else
             {
@@ -4471,8 +4506,13 @@ float4 ps_main(VSOut i) : SV_Target
                     float2 texel_uv = abs(src.zw - src.xy) / max(quad_px, 1.0);
                     rgb = decontaminate_webcam_edge(uv_now, valid_uv, texel_uv, rgb, person);
                 }
+                rgb = apply_color_lut(rgb);
                 alpha_mask = person;
             }
+        }
+        else
+        {
+            rgb = apply_color_lut(rgb);
         }
     }
     else

@@ -168,7 +168,11 @@
 		"dual-frame": "Lado a lado",
 		"vertical-stack": "Arriba / abajo",
 		"camera-only": "Solo cámara",
-		"no-webcam": "Solo pantalla"
+		"no-webcam": "Solo pantalla",
+		"pip-bottom-right": "Imagen en imagen · Abajo derecha",
+		"pip-bottom-left": "Imagen en imagen · Abajo izquierda",
+		"pip-top-left": "Imagen en imagen · Arriba izquierda",
+		"pip-top-right": "Imagen en imagen · Arriba derecha"
 	},
 	"markerTitle": "Marcador en {{time}}"
 }

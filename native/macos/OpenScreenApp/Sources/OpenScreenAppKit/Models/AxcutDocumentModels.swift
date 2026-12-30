@@ -169,6 +169,18 @@ public struct AxcutTimelineMarkerModel: Codable, Equatable, Identifiable, Sendab
     }
 }
 
+public struct ColorLutSettingsModel: Codable, Equatable, Sendable {
+    public var preset: String?
+    public var customPath: String?
+    public var intensity: Double?
+
+    public init(preset: String? = nil, customPath: String? = nil, intensity: Double? = nil) {
+        self.preset = preset
+        self.customPath = customPath
+        self.intensity = intensity
+    }
+}
+
 public struct AxcutDocumentModel: Codable, Equatable, Sendable {
     public var schemaVersion: UInt32
     public var project: AxcutProjectModel
@@ -192,6 +204,8 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
     public var spokenVoices: [String: AnyCodableValue]?
     /// Mid-recording and user-authored timeline markers (PR #1575, optional for backward compat).
     public var markers: [AxcutTimelineMarkerModel]?
+    /// Top-level 3D LUT color grading settings (`#1869`, optional for backward compat).
+    public var colorLut: ColorLutSettingsModel?
 
     public init(
         schemaVersion: UInt32 = 9,
@@ -205,7 +219,8 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         audioTracks: [AxcutAudioTrackModel] = [],
         layoutRegions: [LayoutRegionModel]? = nil,
         legacyEditor: [String: AnyCodableValue]? = nil,
-        markers: [AxcutTimelineMarkerModel]? = nil
+        markers: [AxcutTimelineMarkerModel]? = nil,
+        colorLut: ColorLutSettingsModel? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.project = project
@@ -219,6 +234,7 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         self.layoutRegions = layoutRegions
         self.legacyEditor = legacyEditor
         self.markers = markers
+        self.colorLut = colorLut
     }
 
     public init(from decoder: Decoder) throws {
@@ -240,6 +256,7 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         self.voiceSpans = try c.decodeIfPresent([String: [[Double]]].self, forKey: .voiceSpans)
         self.spokenVoices = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .spokenVoices)
         self.markers = try c.decodeIfPresent([AxcutTimelineMarkerModel].self, forKey: .markers)
+        self.colorLut = try c.decodeIfPresent(ColorLutSettingsModel.self, forKey: .colorLut)
     }
 }
 
@@ -705,6 +722,69 @@ public enum LayoutPresetModel: String, Codable, CaseIterable, Sendable {
     case noWebcam = "no-webcam"
 }
 
+/// First-class layout tiles placing all 4 PiP corners on equal footing with DualFrame,
+/// VerticalStack, CameraOnly, and NoWebcam (`#1627`).
+public enum LayoutTileChoice: String, CaseIterable, Identifiable, Sendable {
+    case pipBottomRight = "pip-bottom-right"
+    case pipBottomLeft = "pip-bottom-left"
+    case pipTopLeft = "pip-top-left"
+    case pipTopRight = "pip-top-right"
+    case dualFrame = "dual-frame"
+    case verticalStack = "vertical-stack"
+    case cameraOnly = "camera-only"
+    case noWebcam = "no-webcam"
+
+    public var id: String { rawValue }
+
+    public var preset: LayoutPresetModel {
+        switch self {
+        case .pipBottomRight, .pipBottomLeft, .pipTopLeft, .pipTopRight:
+            return .pictureInPicture
+        case .dualFrame: return .dualFrame
+        case .verticalStack: return .verticalStack
+        case .cameraOnly: return .cameraOnly
+        case .noWebcam: return .noWebcam
+        }
+    }
+
+    public var pipAnchorKebab: String? {
+        switch self {
+        case .pipBottomRight: return "bottom-right"
+        case .pipBottomLeft: return "bottom-left"
+        case .pipTopLeft: return "top-left"
+        case .pipTopRight: return "top-right"
+        case .dualFrame, .verticalStack, .cameraOnly, .noWebcam: return nil
+        }
+    }
+
+    public var pipAnchorSwift: String? {
+        switch self {
+        case .pipBottomRight: return "BottomRight"
+        case .pipBottomLeft: return "BottomLeft"
+        case .pipTopLeft: return "TopLeft"
+        case .pipTopRight: return "TopRight"
+        case .dualFrame, .verticalStack, .cameraOnly, .noWebcam: return nil
+        }
+    }
+
+    public static func from(preset: LayoutPresetModel, pipAnchorKebab: String?) -> LayoutTileChoice? {
+        switch preset {
+        case .pictureInPicture:
+            switch (pipAnchorKebab ?? "bottom-right").lowercased() {
+            case "bottom-right", "bottomright": return .pipBottomRight
+            case "bottom-left", "bottomleft": return .pipBottomLeft
+            case "top-left", "topleft": return .pipTopLeft
+            case "top-right", "topright": return .pipTopRight
+            default: return nil
+            }
+        case .dualFrame: return .dualFrame
+        case .verticalStack: return .verticalStack
+        case .cameraOnly: return .cameraOnly
+        case .noWebcam: return .noWebcam
+        }
+    }
+}
+
 public struct LayoutRegionModel: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var startMs: Double
@@ -713,6 +793,7 @@ public struct LayoutRegionModel: Codable, Equatable, Identifiable, Sendable {
     public var sourceStartSec: Double?
     public var sourceEndSec: Double?
     public var preset: LayoutPresetModel
+    public var pipAnchor: String?
     public var legacyCamera: AnyCodableValue?
     public var followsDefault: Bool?
 
@@ -724,6 +805,7 @@ public struct LayoutRegionModel: Codable, Equatable, Identifiable, Sendable {
         sourceStartSec: Double? = nil,
         sourceEndSec: Double? = nil,
         preset: LayoutPresetModel,
+        pipAnchor: String? = nil,
         legacyCamera: AnyCodableValue? = nil,
         followsDefault: Bool? = nil
     ) {
@@ -734,6 +816,7 @@ public struct LayoutRegionModel: Codable, Equatable, Identifiable, Sendable {
         self.sourceStartSec = sourceStartSec
         self.sourceEndSec = sourceEndSec
         self.preset = preset
+        self.pipAnchor = pipAnchor
         self.legacyCamera = legacyCamera
         self.followsDefault = followsDefault
     }
@@ -796,6 +879,9 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var cornerRadius: Double = 40
     public var shadowIntensity: Double = 0.45
     public var motionBlur: Double = 0.0
+    public var lutPreset: String = "none"
+    public var lutCustomPath: String? = nil
+    public var lutIntensity: Double = 1.0
     public var aspectRatio: String = "16:9"
     public var formatFollowCursor: Bool = false
     /// Tracks whether the user (or saved project) explicitly chose `Whole` vs `Follow cursor`
@@ -857,6 +943,36 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var cursorAsArrow: [String] = []
     public var voiceEnhance: Bool = false
     public var echoCancellation: Bool = false
+    public var mixToMono: Bool = false
+    public var loudnessPreset: String = "podcast"
+
+    public static func normalizedLoudnessPreset(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "off", "none": return "off"
+        case "broadcast", "-23", "-23.0": return "broadcast"
+        case "podcast", "voice", "default", "-16", "-16.0": return "podcast"
+        case "youtube", "web", "-14", "-14.0": return "youtube"
+        case "loud", "shorts", "reels", "-12", "-12.0": return "loud"
+        default: return "podcast"
+        }
+    }
+
+    public static func loudnessTargetLufs(for preset: String) -> Double? {
+        switch normalizedLoudnessPreset(preset) {
+        case "off": return nil
+        case "broadcast": return -23.0
+        case "youtube": return -14.0
+        case "loud": return -12.0
+        default: return -16.0
+        }
+    }
+
+    public static func loudnessPreset(fromTargetLufs lufs: Double) -> String {
+        if abs(lufs - (-23.0)) < 1e-6 { return "broadcast" }
+        if abs(lufs - (-14.0)) < 1e-6 { return "youtube" }
+        if abs(lufs - (-12.0)) < 1e-6 { return "loud" }
+        return "podcast"
+    }
 
     public var clickBounce: Bool {
         get { cursorClickBounce > 0.05 }
@@ -1047,7 +1163,11 @@ public struct EditorCompositionSettings: Equatable, Sendable {
             cursorSmooth: cursorSmoothing > 0.05,
             cursor3d: cursor3D,
             clickBounce: clickBounce,
-            clickImpact: clickImpact
+            clickImpact: clickImpact,
+            loudnessPreset: Self.normalizedLoudnessPreset(loudnessPreset),
+            lutPreset: lutPreset == "none" ? nil : lutPreset,
+            lutCustomPath: lutCustomPath,
+            lutIntensity: Float(min(1.0, max(0.0, lutIntensity)))
         )
     }
 
@@ -1087,6 +1207,19 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         padding = Double(appearance.paddingPct)
         cornerRadius = Double(appearance.roundnessPx)
         motionBlur = Double(appearance.motionBlurPct) / 100.0
+        let rawPreset = appearance.lutPreset?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawCustom = appearance.lutCustomPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let lp = rawPreset, !lp.isEmpty, lp != "custom" {
+            lutPreset = lp
+            lutCustomPath = nil
+        } else if let cp = rawCustom, !cp.isEmpty {
+            lutPreset = "custom"
+            lutCustomPath = cp
+        } else {
+            lutPreset = "none"
+            lutCustomPath = nil
+        }
+        lutIntensity = min(1.0, max(0.0, Double(appearance.lutIntensity)))
         switch appearance.camPreset {
         case "DualFrame": layoutPreset = .dualFrame
         case "VerticalStack": layoutPreset = .verticalStack
@@ -1124,6 +1257,9 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         cursor3D = appearance.cursor3d
         cursorClickBounce = appearance.clickBounce ? 1.0 : 0.0
         clickImpact = appearance.clickImpact
+        if let lp = appearance.loudnessPreset {
+            loudnessPreset = Self.normalizedLoudnessPreset(lp)
+        }
     }
 }
 

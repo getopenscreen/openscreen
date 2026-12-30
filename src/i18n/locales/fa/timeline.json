@@ -168,7 +168,11 @@
 		"dual-frame": "کنار هم",
 		"vertical-stack": "بالا و پایین",
 		"camera-only": "فقط دوربین",
-		"no-webcam": "فقط صفحه"
+		"no-webcam": "فقط صفحه",
+		"pip-bottom-right": "تصویر در تصویر · پایین راست",
+		"pip-bottom-left": "تصویر در تصویر · پایین چپ",
+		"pip-top-left": "تصویر در تصویر · بالا چپ",
+		"pip-top-right": "تصویر در تصویر · بالا راست"
 	},
 	"markerTitle": "نشانگر در {{time}}"
 }

@@ -168,7 +168,11 @@
 		"dual-frame": "나란히",
 		"vertical-stack": "위 / 아래",
 		"camera-only": "카메라만",
-		"no-webcam": "화면만"
+		"no-webcam": "화면만",
+		"pip-bottom-right": "화면 속 화면 · 오른쪽 아래",
+		"pip-bottom-left": "화면 속 화면 · 왼쪽 아래",
+		"pip-top-left": "화면 속 화면 · 왼쪽 위",
+		"pip-top-right": "화면 속 화면 · 오른쪽 위"
 	},
 	"markerTitle": "{{time}} 마커"
 }

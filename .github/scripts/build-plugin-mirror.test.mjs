@@ -24,6 +24,7 @@ beforeEach(() => {
 	write("scripts/server.mjs", "#!/usr/bin/env node\n");
 	write("evals/README.md", "graders\n");
 	write("skills/demo/scripts/capture.mjs", "export {};\n");
+	write("skills/openscreen-avatar/SKILL.md", "Avatar guide.\n");
 	write(
 		"skills/demo/SKILL.md",
 		[
@@ -61,6 +62,7 @@ describe("buildPluginMirror", () => {
 		expect(files).toContain(".codex-plugin/plugin.json");
 		expect(files).toContain(".claude-plugin/icon.png");
 		expect(files).toContain("skills/demo/scripts/capture.mjs");
+		expect(files).toContain("skills/openscreen-avatar/SKILL.md");
 		expect(existsSync(join(out, "evals"))).toBe(false);
 		expect(readFileSync(join(out, "skills/demo/SKILL.md"), "utf8")).toContain(
 			"<!-- directory-plugin",

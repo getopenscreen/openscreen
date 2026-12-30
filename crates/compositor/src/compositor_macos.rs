@@ -305,6 +305,27 @@ impl WebcamMask {
     }
 }
 
+/// Uniforme `LutParams` lié en `buffer(1)` sur `ps_main` (16 octets).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct MetalLutParams {
+    size: f32,
+    intensity: f32,
+    _pad: [f32; 2],
+}
+
+impl MetalLutParams {
+    const INACTIVE: Self = Self { size: 0.0, intensity: 0.0, _pad: [0.0, 0.0] };
+}
+
+/// Cache GPU de la LUT 3D (bande 2D RGBA8 en `texture(6)` + `LutParams` en `buffer(1)`).
+struct ColorLutGpu {
+    key: Option<openscreen_core::lut::LutCacheKey>,
+    tex: metal::Texture,
+    size: f32,
+    intensity: f32,
+}
+
 // ---------------------------------------------------------------------------
 // Compositor
 // ---------------------------------------------------------------------------
@@ -352,6 +373,9 @@ pub struct Compositor {
     sdf_cache: RefCell<
         std::collections::HashMap<String, (metal::Texture, crate::frame_geometry::SpriteShape)>,
     >,
+    /// Texture 1x1 factice et état GPU courant de la LUT 3D (`texture(6)` + `buffer(1)`).
+    lut_dummy: metal::Texture,
+    color_lut: RefCell<ColorLutGpu>,
 
     // --- Engine : render targets ---
     /// Render target principal RGBA8. Cible de `compose_frame`. `Private` : c'est une
@@ -923,6 +947,30 @@ impl Compositor {
             device, &library, "vs_fs", "ps_kawase_up",
             metal::MTLPixelFormat::RGBA8Unorm, Blend::Replace,
         )?;
+        let lut_dummy = make_texture(
+            device,
+            metal::MTLPixelFormat::RGBA8Unorm,
+            1,
+            1,
+            cpu_storage(device),
+            metal::MTLTextureUsage::ShaderRead,
+        );
+        let dummy_px: [u8; 4] = [0, 0, 0, 255];
+        lut_dummy.replace_region(
+            metal::MTLRegion {
+                origin: metal::MTLOrigin { x: 0, y: 0, z: 0 },
+                size: metal::MTLSize { width: 1, height: 1, depth: 1 },
+            },
+            0,
+            dummy_px.as_ptr() as *const std::ffi::c_void,
+            4,
+        );
+        let color_lut = RefCell::new(ColorLutGpu {
+            key: None,
+            tex: lut_dummy.clone(),
+            size: 0.0,
+            intensity: 0.0,
+        });
 
         Ok(Compositor {
             gpu: Gpu {
@@ -946,6 +994,8 @@ impl Compositor {
             img_tick: std::cell::Cell::new(0),
             img_frame_start: std::cell::Cell::new(0),
             sdf_cache: RefCell::new(std::collections::HashMap::new()),
+            lut_dummy,
+            color_lut,
             rt,
             rt_read,
             nv12_y,
@@ -1084,6 +1134,49 @@ impl Compositor {
         if let Some(scene) = self.scene.borrow().as_ref() {
             for effect in &scene.shader_effects {
                 self.shader_fx_entry(effect);
+            }
+            self.sync_color_lut(scene.effects.color_lut.as_ref());
+        } else {
+            self.sync_color_lut(None);
+        }
+    }
+
+    fn sync_color_lut(&self, settings: Option<&openscreen_core::lut::ColorLutSettings>) {
+        let mut slot = self.color_lut.borrow_mut();
+        let Some(cfg) = settings.filter(|c| c.is_active()) else {
+            if slot.size > 0.0 || slot.intensity > 0.0 || slot.key.is_some() {
+                slot.key = None;
+                slot.tex = self.lut_dummy.clone();
+                slot.size = 0.0;
+                slot.intensity = 0.0;
+            }
+            return;
+        };
+        let intensity = cfg.effective_intensity();
+        let next_key = openscreen_core::lut::resolve_lut_cache_key(cfg);
+        if next_key.is_some() && next_key == slot.key && slot.size >= 2.0 {
+            slot.intensity = intensity;
+            return;
+        }
+        match openscreen_core::lut::resolve_packed_lut(cfg) {
+            Ok(Some((key, packed, eff_intensity))) => {
+                slot.key = Some(key);
+                slot.tex = self.rgba_texture(&packed.rgba8, packed.width, packed.height);
+                slot.size = packed.size as f32;
+                slot.intensity = eff_intensity;
+            }
+            Ok(None) => {
+                slot.key = None;
+                slot.tex = self.lut_dummy.clone();
+                slot.size = 0.0;
+                slot.intensity = 0.0;
+            }
+            Err(err) => {
+                eprintln!("[lut] failed to load color LUT on Metal: {err:#}");
+                slot.key = None;
+                slot.tex = self.lut_dummy.clone();
+                slot.size = 0.0;
+                slot.intensity = 0.0;
             }
         }
     }
@@ -1645,7 +1738,7 @@ impl Compositor {
         self.draw_layer(enc, cb, None);
     }
 
-    /// Quad vidéo NV12 (mode 0) : les deux plans de la frame décodée.
+    /// Quad vidéo NV12 (mode 0 / 8 / 18) avec la LUT de colorimétrie active.
     unsafe fn draw_video(
         &self,
         enc: &metal::RenderCommandEncoderRef,
@@ -1653,6 +1746,41 @@ impl Compositor {
         y: &metal::Texture,
         uv: &metal::Texture,
     ) {
+        let (params, tex) = {
+            let lut = self.color_lut.borrow();
+            (
+                MetalLutParams {
+                    size: lut.size,
+                    intensity: lut.intensity,
+                    _pad: [0.0, 0.0],
+                },
+                lut.tex.clone(),
+            )
+        };
+        enc.set_fragment_bytes(
+            1,
+            std::mem::size_of::<MetalLutParams>() as u64,
+            &params as *const MetalLutParams as *const std::ffi::c_void,
+        );
+        enc.set_fragment_texture(6, Some(&tex));
+        self.draw_layer(enc, cb, Some((y, uv)));
+    }
+
+    /// Quad vidéo NV12 brut sans LUT (passes internes : capture segmentation ONNX, pyramide DoF).
+    unsafe fn draw_video_ungraded(
+        &self,
+        enc: &metal::RenderCommandEncoderRef,
+        cb: &LayerCB,
+        y: &metal::Texture,
+        uv: &metal::Texture,
+    ) {
+        let params = MetalLutParams::INACTIVE;
+        enc.set_fragment_bytes(
+            1,
+            std::mem::size_of::<MetalLutParams>() as u64,
+            &params as *const MetalLutParams as *const std::ffi::c_void,
+        );
+        enc.set_fragment_texture(6, Some(&self.lut_dummy));
         self.draw_layer(enc, cb, Some((y, uv)));
     }
 
@@ -2047,7 +2175,7 @@ impl Compositor {
             &self.pipeline_main,
         )?;
         let full = [0.0, 0.0, 1.0, 1.0];
-        self.draw_video(
+        self.draw_video_ungraded(
             enc,
             &LayerCB {
                 dst: full,
@@ -2600,7 +2728,7 @@ impl Compositor {
                 Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 1.0)),
                 &self.pipeline_main,
             )?;
-            self.draw_video(
+            self.draw_video_ungraded(
                 enc,
                 &LayerCB {
                     dst: [0.0, 0.0, 1.0, 1.0],
@@ -2695,7 +2823,7 @@ impl Compositor {
                     Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 1.0)),
                     &self.pipeline_main,
                 )?;
-                self.draw_video(
+                self.draw_video_ungraded(
                     enc,
                     &LayerCB {
                         dst: [0.0, 0.0, 1.0, 1.0],
@@ -3090,6 +3218,16 @@ impl Compositor {
         enc.set_render_pipeline_state(pipeline);
         // La famille du pipeline de calque de cette passe, pour `draw_layer`.
         self.layer_add.set(std::ptr::eq(pipeline, &self.pipeline_add));
+        if std::ptr::eq(pipeline, &self.pipeline_main) || std::ptr::eq(pipeline, &self.pipeline_add)
+        {
+            let params = MetalLutParams::INACTIVE;
+            enc.set_fragment_bytes(
+                1,
+                std::mem::size_of::<MetalLutParams>() as u64,
+                &params as *const MetalLutParams as *const std::ffi::c_void,
+            );
+            enc.set_fragment_texture(6, Some(&self.lut_dummy));
+        }
         Ok(enc)
     }
 

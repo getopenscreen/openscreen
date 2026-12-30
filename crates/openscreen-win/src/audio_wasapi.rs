@@ -230,6 +230,9 @@ pub fn spawn_decode_audio_for_doc(
 
     // Id, file, the file whose loudness it follows, duration, voice.
     let mut missing_jobs: Vec<(String, String, String, f64, bool)> = Vec::new();
+    let target_lufs = doc.loudness_target_lufs();
+    let mix_to_mono = doc.mix_to_mono();
+    let mut need_loudness_refresh = false;
     if let Ok(mut g) = audio.lock() {
         g.doc = doc.clone();
         // Retain only assets still referenced by this document so old projects don't leak RAM.
@@ -242,6 +245,12 @@ pub fn spawn_decode_audio_for_doc(
             .retain(|id, _| valid_ids.contains(id));
         g.asset_loudness_gain
             .retain(|id, _| valid_ids.contains(id));
+        g.asset_heard_as
+            .retain(|id, _| valid_ids.contains(id));
+        g.loudness_target_lufs = target_lufs;
+        g.mix_to_mono = mix_to_mono;
+        need_loudness_refresh =
+            g.loudness_gains_key != (target_lufs, mix_to_mono) && !g.asset_heard_as.is_empty();
         // Invalidate any cached asset whose SSOT effective audio source changed (e.g. toggling
         // between `Recorded` mic audio and `Avatar` synthesized narration on `camera_track`).
         for aid in &needed_ids {
@@ -251,6 +260,7 @@ pub fn spawn_decode_audio_for_doc(
                     g.asset_pcm.remove(aid);
                     g.asset_pcm_source.remove(aid);
                     g.asset_loudness_gain.remove(aid);
+                    g.asset_heard_as.remove(aid);
                 }
             }
         }
@@ -301,6 +311,10 @@ pub fn spawn_decode_audio_for_doc(
         }
     }
 
+    if need_loudness_refresh {
+        refresh_loudness_gains_for_target(audio, target_lufs, mix_to_mono);
+    }
+
     if missing_jobs.is_empty() {
         return;
     }
@@ -322,17 +336,110 @@ pub fn spawn_decode_audio_for_doc(
 
             let job = (asset_id.clone(), resolved.clone());
             if let Some(pcm) = decoded_opt {
-                // Measure `-16 LUFS` voice loudness normalization gain on this background thread
-                // via `compositor::audio::loudness_gain_db` (shares process cache with Export!).
-                let loudness_lin = measure_voice_loudness_linear(&heard_as, is_voice);
-                if let Ok(mut guard) = audio_clone.lock() {
-                    guard.asset_loudness_gain.insert(asset_id.clone(), loudness_lin);
-                    guard.asset_pcm_source.insert(asset_id.clone(), resolved);
-                    guard.asset_pcm.insert(asset_id, Arc::new(pcm));
+                // Measure selectable LUFS voice loudness normalization gain on this background
+                // thread via `compositor::audio::loudness_gain_db_for_target_with_mono` (shares cache!).
+                let mut measured_for = (target_lufs, mix_to_mono);
+                let mut loudness_lin = measure_voice_loudness_linear(
+                    &heard_as,
+                    is_voice,
+                    measured_for.0,
+                    measured_for.1,
+                );
+                let pcm_arc = Arc::new(pcm);
+                // Revalidate against the mixer's current `(loudness_target_lufs, mix_to_mono)`
+                // before storing so a preset/mono change during decode cannot install a stale gain.
+                loop {
+                    let mismatch = if let Ok(mut guard) = audio_clone.lock() {
+                        let cur = (guard.loudness_target_lufs, guard.mix_to_mono);
+                        if cur.0.is_none() {
+                            guard
+                                .asset_heard_as
+                                .insert(asset_id.clone(), (heard_as.clone(), is_voice));
+                            guard.asset_loudness_gain.insert(asset_id.clone(), 1.0);
+                            guard.asset_pcm_source.insert(asset_id.clone(), resolved.clone());
+                            guard.asset_pcm.insert(asset_id.clone(), Arc::clone(&pcm_arc));
+                            None
+                        } else if cur != measured_for {
+                            Some(cur)
+                        } else {
+                            guard
+                                .asset_heard_as
+                                .insert(asset_id.clone(), (heard_as.clone(), is_voice));
+                            guard
+                                .asset_loudness_gain
+                                .insert(asset_id.clone(), loudness_lin);
+                            guard.asset_pcm_source.insert(asset_id.clone(), resolved.clone());
+                            guard.asset_pcm.insert(asset_id.clone(), Arc::clone(&pcm_arc));
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    match mismatch {
+                        Some(next_params) => {
+                            measured_for = next_params;
+                            loudness_lin = measure_voice_loudness_linear(
+                                &heard_as,
+                                is_voice,
+                                measured_for.0,
+                                measured_for.1,
+                            );
+                        }
+                        None => break,
+                    }
                 }
             }
             if let Ok(mut guard) = audio_clone.lock() {
                 guard.decoding.remove(&job);
+            }
+        }
+    });
+}
+
+/// Recompute `asset_loudness_gain` for all cached assets whenever the user switches the
+/// project's Loudness Normalization Preset (`Off` / `-23` / `-16` / `-14` / `-12` LUFS) or
+/// toggles `mix_to_mono`. Runs off the UI thread so switching never stalls UI input; hits the
+/// shared per-file raw loudness cache in `compositor::audio` instantaneously.
+pub fn refresh_loudness_gains_for_target(
+    audio: &Arc<Mutex<SharedAudioMixerState>>,
+    target_lufs: Option<f64>,
+    mix_to_mono: bool,
+) {
+    let entries: Vec<(String, String, bool)> = if let Ok(mut g) = audio.lock() {
+        g.loudness_target_lufs = target_lufs;
+        g.mix_to_mono = mix_to_mono;
+        g.loudness_gains_key = (target_lufs, mix_to_mono);
+        if target_lufs.is_none() {
+            for gain in g.asset_loudness_gain.values_mut() {
+                *gain = 1.0;
+            }
+            return;
+        }
+        g.asset_heard_as
+            .iter()
+            .map(|(aid, (path, is_voice))| (aid.clone(), path.clone(), *is_voice))
+            .collect()
+    } else {
+        return;
+    };
+    if entries.is_empty() {
+        return;
+    }
+    let audio_clone = Arc::clone(audio);
+    std::thread::spawn(move || {
+        let mut computed = Vec::with_capacity(entries.len());
+        for (aid, heard_as, is_voice) in entries {
+            let lin =
+                measure_voice_loudness_linear(&heard_as, is_voice, target_lufs, mix_to_mono);
+            computed.push((aid, heard_as, is_voice, lin));
+        }
+        if let Ok(mut g) = audio_clone.lock() {
+            if g.loudness_target_lufs == target_lufs && g.mix_to_mono == mix_to_mono {
+                for (aid, heard_as, is_voice, lin) in computed {
+                    if g.asset_heard_as.get(&aid) == Some(&(heard_as, is_voice)) {
+                        g.asset_loudness_gain.insert(aid, lin);
+                    }
+                }
             }
         }
     });
@@ -482,15 +589,28 @@ fn decode_via_compositor_if_enabled(resolved: &str, dur: f64) -> Option<DecodedA
     }
 }
 
-/// Measure `-16 LUFS` voice loudness normalisation linear gain (`10^(dB/20)`) matching Export
-/// (`compositor::audio::loudness_gain_db`), sharing the process-wide `(path, len, mtime)` cache.
-fn measure_voice_loudness_linear(resolved: &str, is_voice: bool) -> f32 {
+/// Measure selectable LUFS voice loudness normalisation linear gain (`10^(dB/20)`) matching
+/// Export (`compositor::audio::loudness_gain_db_for_target_with_mono`), sharing the process-wide
+/// `(path, len, mtime, mix_to_mono)` cache. Returns `1.0` when `target_lufs` is `None` (`Off`) or `!is_voice`.
+fn measure_voice_loudness_linear(
+    resolved: &str,
+    is_voice: bool,
+    target_lufs: Option<f64>,
+    mix_to_mono: bool,
+) -> f32 {
+    let Some(target) = target_lufs else {
+        return 1.0;
+    };
     if !is_voice {
         return 1.0;
     }
     #[cfg(feature = "compositor-bridge")]
     {
-        let db = openscreen_compositor::audio::loudness_gain_db(resolved);
+        let db = openscreen_compositor::audio::loudness_gain_db_for_target_with_mono(
+            resolved,
+            target,
+            mix_to_mono,
+        );
         if db.is_finite() {
             10.0_f32.powf(db / 20.0)
         } else {
@@ -499,7 +619,7 @@ fn measure_voice_loudness_linear(resolved: &str, is_voice: bool) -> f32 {
     }
     #[cfg(not(feature = "compositor-bridge"))]
     {
-        let _ = resolved;
+        let _ = (resolved, target, mix_to_mono);
         1.0
     }
 }
@@ -770,6 +890,12 @@ pub struct SharedAudioMixerState {
     pub output_gain_linear: f32,
     /// Lightweight voice-enhance DSP (shared SSOT `openscreen_core::audio_dsp::VoiceEnhanceDsp`).
     pub voice_enhance_enabled: bool,
+    /// Downmix stereo audio to balanced mono `m = 0.5 * (L + R)` before Voice Enhance (`Issue #1868`).
+    pub mix_to_mono: bool,
+    /// Active loudness normalization target LUFS (`None` = `Off`, default `Some(-16.0)`).
+    pub loudness_target_lufs: Option<f64>,
+    /// `(target_lufs, mix_to_mono)` for which `asset_loudness_gain` was last computed/refreshed.
+    pub loudness_gains_key: (Option<f64>, bool),
     pub voice_enhance_warmed: bool,
     voice_enhance_dsp: openscreen_core::audio_dsp::VoiceEnhanceDsp,
     primary_wsola: RealtimeWsola,
@@ -779,10 +905,12 @@ pub struct SharedAudioMixerState {
     /// Resolved audio source file path last decoded into `asset_pcm[asset_id]` (allows instant
     /// invalidation when toggling a clip's camera source between Recorded mic and AI Avatar voice).
     pub asset_pcm_source: HashMap<String, String>,
+    /// `(heard_as_path, is_voice)` per decoded asset for instant LUFS preset recomputation.
+    pub asset_heard_as: HashMap<String, (String, bool)>,
     /// Sounds being decoded, by id and file, so that a drag does not start one twice.
     pub decoding: HashSet<(String, String)>,
-    /// Per-asset `-16 LUFS` voice loudness normalization linear gain (measured via
-    /// `compositor::audio::loudness_gain_db` for primary & voiceover assets, matching Export).
+    /// Per-asset voice loudness normalization linear gain (measured via
+    /// `compositor::audio::loudness_gain_db_for_target` for primary & voiceover assets, matching Export).
     pub asset_loudness_gain: HashMap<String, f32>,
     /// Legacy single-clip fallback (used only by unit tests when `asset_pcm` is empty).
     pub decoded_pcm: Option<(Vec<f32>, Vec<f32>)>,
@@ -800,6 +928,8 @@ pub struct SharedAudioMixerState {
 impl SharedAudioMixerState {
     pub fn new(doc: AxcutDocument, sample_rate: u32) -> Self {
         let initial_gain = doc_output_gain_linear(&doc);
+        let initial_mix_to_mono = doc.mix_to_mono();
+        let initial_loudness_target = doc.loudness_target_lufs();
         Self {
             clock: MasterAvClock::default(),
             doc,
@@ -808,6 +938,9 @@ impl SharedAudioMixerState {
             phase: 0.0,
             output_gain_linear: initial_gain,
             voice_enhance_enabled: false,
+            mix_to_mono: initial_mix_to_mono,
+            loudness_target_lufs: initial_loudness_target,
+            loudness_gains_key: (initial_loudness_target, initial_mix_to_mono),
             voice_enhance_warmed: false,
             voice_enhance_dsp: openscreen_core::audio_dsp::VoiceEnhanceDsp::new(
                 sample_rate.max(8_000) as f32,
@@ -816,6 +949,7 @@ impl SharedAudioMixerState {
             track_wsolas: HashMap::new(),
             asset_pcm: HashMap::new(),
             asset_pcm_source: HashMap::new(),
+            asset_heard_as: HashMap::new(),
             decoding: HashSet::new(),
             asset_loudness_gain: HashMap::new(),
             decoded_pcm: None,
@@ -1145,6 +1279,23 @@ impl SharedAudioMixerState {
 
                 let _ = self.clock.advance(sub_dt, &self.doc);
                 rendered_frames += sub_frames;
+            }
+
+            // Optional Mix Stereo -> Mono (`Issue #1868`): run BEFORE Voice Enhance DSP
+            // so DeepFilterNet3 sees balanced mono on R-only / L-only XLR captures.
+            if self.mix_to_mono && ch >= 2 {
+                for frame in out_pcm[..frames * ch].chunks_exact_mut(ch) {
+                    let m = 0.5 * (frame[0] + frame[1]);
+                    frame[0] = m;
+                    frame[1] = m;
+                }
+                if split_voice_enhance {
+                    for frame in other_pcm[..frames * ch].chunks_exact_mut(ch) {
+                        let m = 0.5 * (frame[0] + frame[1]);
+                        frame[0] = m;
+                        frame[1] = m;
+                    }
+                }
             }
 
             // Optional Voice Enhance DSP (`E-9`): shared SSOT (`openscreen_core::audio_dsp`)
@@ -2908,6 +3059,62 @@ mod tests {
                 out_rms < in_rms * 0.32,
                 "DeepFilterNet3 SSOT must suppress stationary noise by >= 10 dB: in={in_rms:.4} out={out_rms:.4}"
             );
+        }
+
+        // Issue #1868: Mix Stereo -> Mono on R-only stereo produces balanced L == R == 0.5 * R
+        // in WASAPI live preview (both plain and before VoiceEnhanceDsp).
+        {
+            let mut mono_doc = create_empty_document("mix_mono_wasapi", "Mix Mono", "2026-12-29T00:00:00Z");
+            mono_doc.assets.push(AxcutAsset {
+                id: "a1".into(),
+                kind: AssetKind::Video,
+                label: "Screen".into(),
+                original_path: "screen.mp4".into(),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(2.0),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+            mono_doc.timeline.clips.push(AxcutClip {
+                id: "c1".into(),
+                asset_id: "a1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(2.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 2.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::System,
+                reason: "Main".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+                sound: None,
+            });
+            let right_only = Arc::new(DecodedAssetPcm {
+                left: vec![0.0_f32; sr],
+                right: vec![0.6_f32; sr],
+                sample_rate: sr as u32,
+            });
+            let mut mixer_mono = SharedAudioMixerState::new(mono_doc.clone(), sr as u32);
+            mixer_mono.asset_pcm.insert("a1".into(), Arc::clone(&right_only));
+            mixer_mono.mix_to_mono = true;
+            mixer_mono.clock.playing = true;
+            let mut buf_mono = vec![0.0_f32; 1024 * 2];
+            let _ = mixer_mono.render_block(&mut buf_mono);
+            for frame in buf_mono.as_chunks::<2>().0.iter().skip(16) {
+                assert!(
+                    (frame[0] - 0.3).abs() < 1e-4 && (frame[1] - 0.3).abs() < 1e-4,
+                    "WASAPI mix_to_mono must balance R-only 0.6 into L==R==0.3, got {:?}",
+                    frame
+                );
+            }
+
+            // Loudness preset Off returns unity linear gain (0 dB).
+            assert_eq!(measure_voice_loudness_linear("any.wav", true, None, false), 1.0);
         }
 
         // 2. D-4: extract_media_to_16khz_mono_wav resamples a 48 kHz stereo WAV to 16 kHz mono PCM16 WAV.

@@ -261,6 +261,7 @@ public final class MenuBarStatusController: NSObject, NSMenuDelegate {
         if let onAbout {
             onAbout()
         } else {
+            NSApp.activate(ignoringOtherApps: true)
             NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])
         }
     }

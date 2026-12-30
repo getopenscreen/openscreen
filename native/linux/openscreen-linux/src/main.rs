@@ -603,6 +603,8 @@ fn main() -> glib::ExitCode {
                         }
                         openscreen_linux::i18n::apply_gtk_locale_direction(&next);
                         if let Some(ed) = ed_slot.borrow().as_ref() {
+                            ed.settings.borrow_mut().recording_prefs.ui_locale =
+                                Some(next.locale.clone());
                             ed.apply_locale(&next);
                         }
                     })

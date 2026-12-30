@@ -894,6 +894,15 @@ fn main() -> glib::ExitCode {
                                             hud_for_diag.as_ref().is_some_and(|h| {
                                                 h.policy.borrow().hud_visible
                                                     && h.window.is_visible()
+                                                    && !h
+                                                        .window
+                                                        .surface()
+                                                        .and_downcast::<gdk::Toplevel>()
+                                                        .is_some_and(|t| {
+                                                            t.state().contains(
+                                                                gdk::ToplevelState::MINIMIZED,
+                                                            )
+                                                        })
                                             });
                                         if hud_visible_on_screen {
                                             if let Some(ref h) = hud_for_diag {

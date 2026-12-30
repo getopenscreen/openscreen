@@ -2792,19 +2792,55 @@ fn check_standalone_about_and_update_windows_in_hud_mode(app: &adw::Application)
     diag_win.close();
     pump_glib_ms(40);
 
-    // 4. `restore_wayland_safe` restores an actually minimized HUD cleanly (`unminimize()` + present).
-    hud.window.set_visible(true);
-    hud.window.present();
+    // 4. `restore_wayland_safe` restores both hidden and minimized HUDs cleanly (`unminimize()` + present).
+    hud.window.set_visible(false);
+    hud.policy.borrow_mut().hud_visible = false;
     pump_glib_ms(40);
+    assert!(!hud.window.is_visible());
+    hud.restore_wayland_safe();
+    pump_glib_ms(40);
+    assert!(hud.policy.borrow().hud_visible);
+    assert!(hud.window.is_visible());
+
+    // When a window manager is active and reports `gdk::ToplevelState::MINIMIZED`, verify
+    // `minimize()` actually enters the minimized state and `restore_wayland_safe()` clears it.
+    let is_hud_minimized = || {
+        hud.window
+            .surface()
+            .and_downcast::<gtk4::gdk::Toplevel>()
+            .is_some_and(|t| t.state().contains(gtk4::gdk::ToplevelState::MINIMIZED))
+    };
     assert_eq!(
         hud.policy.borrow_mut().hide_bar_for_user(true),
         HudWindowCommand::Minimize
     );
     hud.window.minimize();
-    pump_glib_ms(40);
+    let mut observed_minimized = false;
+    for _ in 0..8 {
+        pump_glib_ms(25);
+        if is_hud_minimized() {
+            observed_minimized = true;
+            break;
+        }
+    }
     assert!(!hud.policy.borrow().hud_visible);
     hud.restore_wayland_safe();
-    pump_glib_ms(40);
+    if observed_minimized {
+        let mut cleared_minimized = false;
+        for _ in 0..12 {
+            pump_glib_ms(25);
+            if !is_hud_minimized() {
+                cleared_minimized = true;
+                break;
+            }
+        }
+        assert!(
+            cleared_minimized,
+            "restore_wayland_safe must clear gdk::ToplevelState::MINIMIZED after minimize()"
+        );
+    } else {
+        pump_glib_ms(40);
+    }
     assert!(hud.policy.borrow().hud_visible);
     assert!(hud.window.is_visible());
 

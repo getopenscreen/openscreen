@@ -511,6 +511,35 @@ final class PermissionsAndUpdaterTests: XCTestCase {
     }
 
     @MainActor
+    func testCheckOrJoinInFlightOutcomeDeliversTerminalResultInsteadOfAlreadyChecking() async {
+        let updater = NativeUpdateController()
+        let upToDateJSON = """
+        {
+          "schemaVersion": 1,
+          "version": "0.0.1",
+          "releaseUrl": "https://github.com/getopenscreen/openscreen/releases/tag/v0.0.1",
+          "targets": {}
+        }
+        """.data(using: .utf8)!
+
+        let bgTask = Task { @MainActor in
+            await updater.checkAndPrepareOutcome(
+                endpointOverride: "https://example.invalid/latest-v3.json"
+            ) { _, _ in
+                try await Task.sleep(nanoseconds: 80_000_000)
+                return upToDateJSON
+            }
+        }
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        XCTAssertTrue(updater.isChecking)
+
+        let joinedOutcome = await updater.checkOrJoinInFlightOutcome()
+        let bgOutcome = await bgTask.value
+        XCTAssertEqual(bgOutcome, .upToDate)
+        XCTAssertEqual(joinedOutcome, .upToDate)
+    }
+
+    @MainActor
     func testMenuBarAboutActionInvokesStandaloneHandlerWithoutOpeningEditor() throws {
         let menuBar = MenuBarStatusController()
         var aboutCalls = 0

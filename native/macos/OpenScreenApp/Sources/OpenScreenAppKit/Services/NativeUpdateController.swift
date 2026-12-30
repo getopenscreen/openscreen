@@ -75,6 +75,7 @@ public final class NativeUpdateController: ObservableObject {
 
     private var backgroundTask: Task<Void, Never>?
     private var checkingPanel: NSPanel?
+    private var inFlightCheckContinuations: [CheckedContinuation<ManualUpdateCheckOutcome, Never>] = []
 
     public init() {}
 
@@ -300,8 +301,32 @@ public final class NativeUpdateController: ObservableObject {
     ) async -> ManualUpdateCheckOutcome {
         guard !isChecking else { return .alreadyChecking }
         isChecking = true
-        defer { isChecking = false }
+        let outcome = await runCheckAndPrepareOutcome(endpointOverride: endpointOverride, fetcher: fetcher)
+        isChecking = false
+        let waiters = inFlightCheckContinuations
+        inFlightCheckContinuations.removeAll()
+        for waiter in waiters {
+            waiter.resume(returning: outcome)
+        }
+        return outcome
+    }
 
+    internal func checkOrJoinInFlightOutcome(
+        endpointOverride: String? = nil,
+        fetcher: ((URL, TimeInterval) async throws -> Data)? = nil
+    ) async -> ManualUpdateCheckOutcome {
+        if isChecking {
+            return await withCheckedContinuation { continuation in
+                inFlightCheckContinuations.append(continuation)
+            }
+        }
+        return await checkAndPrepareOutcome(endpointOverride: endpointOverride, fetcher: fetcher)
+    }
+
+    private func runCheckAndPrepareOutcome(
+        endpointOverride: String? = nil,
+        fetcher: ((URL, TimeInterval) async throws -> Data)? = nil
+    ) async -> ManualUpdateCheckOutcome {
         lastCheckFailed = false
         lastCheckError = nil
 
@@ -513,13 +538,7 @@ public final class NativeUpdateController: ObservableObject {
         panel.makeKeyAndOrderFront(nil)
 
         Task { @MainActor in
-            var outcome = await checkAndPrepareOutcome()
-            var waitAttempts = 0
-            while outcome == .alreadyChecking && waitAttempts < 300 && !Task.isCancelled {
-                waitAttempts += 1
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                outcome = await checkAndPrepareOutcome()
-            }
+            let outcome = await checkOrJoinInFlightOutcome()
             if self.checkingPanel === panel {
                 panel.orderOut(nil)
                 self.checkingPanel = nil

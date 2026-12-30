@@ -3161,7 +3161,7 @@ impl HudWindowWidget {
             Rc::new(move |is_restart: bool| {
                 let restore_token = {
                     let mut st = rt_ref.borrow_mut();
-                    if st.capture.is_some() {
+                    if st.capture.is_some() || st.saving_recording {
                         return;
                     }
                     if !is_restart && !st.start_guard.can_start_fresh() {
@@ -4679,7 +4679,7 @@ impl HudWindowWidget {
         }
         {
             let st = self.runtime.borrow();
-            if st.capture.is_some() || !st.start_guard.can_start_fresh() {
+            if st.capture.is_some() || st.saving_recording || !st.start_guard.can_start_fresh() {
                 return false;
             }
         }

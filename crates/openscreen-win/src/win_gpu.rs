@@ -7992,20 +7992,8 @@ impl ZeroCopyGpuPipeline {
                                 },
                             );
                         } else {
-                            self.fill_round(
-                                ctrl.rect,
-                                r_action,
-                                if pressed || hov { &s3_b } else { &s2_b },
-                            );
-                            if pressed {
-                                self.fill_round(ctrl.rect, r_action, &press_wash_b);
-                            }
-                            self.stroke_round(
-                                ctrl.rect,
-                                r_action,
-                                if hov || pressed { &border_hi_b } else { &border_b },
-                                1.0,
-                            );
+                            self.fill_round(ctrl.rect, r_action, &s2_b);
+                            self.stroke_round(ctrl.rect, r_action, &border_b, 1.0);
                         }
                         let fg_col = if ctrl.active { tokens.accent_on } else { tokens.muted };
                         let lbl_w = self.measure_text_width(

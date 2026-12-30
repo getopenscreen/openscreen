@@ -69,9 +69,15 @@
 			"gate": "smoke-core",
 			"watchPaths": [
 				"crates/openscreen-win/src/hud_gpu.rs",
+				"crates/openscreen-win/src/win_gpu.rs",
 				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/src/win_shell/**",
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/**",
-				"native/linux/openscreen-linux/src/desktop.rs"
+				"native/macos/OpenScreenApp/Sources/OpenScreenApp/main.swift",
+				"native/linux/openscreen-linux/src/desktop.rs",
+				"native/linux/openscreen-linux/src/main.rs",
+				"native/linux/openscreen-linux/src/widgets/hud.rs",
+				"native/linux/openscreen-linux/src/widgets/header_bar.rs"
 			],
 			"platforms": [
 				"macos",
@@ -105,6 +111,24 @@
 					"type": "verify",
 					"description": "Verify HUD and Notes windows are excluded from recordings by default",
 					"expect": "Captured display frame contains zero HUD or Notes chrome"
+				},
+				{
+					"id": "hud-tooltip-no-clip",
+					"type": "hover",
+					"description": "Hover long HUD button tooltips (Cursor, Open Studio, Hide) in horizontal and vertical modes",
+					"expect": "Tooltips wrap cleanly inside HUD bounds with zero left/right clipping"
+				},
+				{
+					"id": "hud-taskbar-hide",
+					"type": "click",
+					"description": "Click Hide recording bar and inspect OS Taskbar / Dock, then click Taskbar / Dock icon",
+					"expect": "HUD hides while OpenScreen remains visible in OS Taskbar/Dock (single icon); clicking Taskbar/Dock icon or Tray restores HUD cleanly"
+				},
+				{
+					"id": "hud-tray-about-standalone",
+					"type": "click",
+					"description": "While in HUD mode (Editor closed), right-click tray icon and choose About OpenScreen",
+					"expect": "Standalone About OpenScreen dialog opens in foreground without opening the Editor or closing the HUD"
 				}
 			],
 			"platformExceptions": [
@@ -1711,8 +1735,11 @@
 			"gate": "release-blocker",
 			"watchPaths": [
 				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/src/win_shell/**",
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Services/**",
 				"native/linux/openscreen-linux/src/desktop.rs",
+				"native/linux/openscreen-linux/src/main.rs",
+				"native/linux/openscreen-linux/src/widgets/header_bar.rs",
 				".github/workflows/release-native.yml"
 			],
 			"platforms": [
@@ -1741,6 +1768,12 @@
 					"type": "click",
 					"description": "Click Update button explicitly",
 					"expect": "Downloads, verifies, installs, and relaunches cleanly at rc.(N+1)"
+				},
+				{
+					"id": "upd-manual-check-feedback",
+					"type": "click",
+					"description": "While in HUD mode (and with another window focused), click Check for Updates from Tray / HUD",
+					"expect": "Foreground feedback dialog appears immediately (Checking -> Up to date / Update available / Error without false up-to-date alert) without opening the Editor"
 				}
 			],
 			"platformExceptions": [

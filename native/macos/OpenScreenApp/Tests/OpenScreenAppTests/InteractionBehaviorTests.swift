@@ -948,6 +948,7 @@ final class InteractionBehaviorTests: XCTestCase {
         standalonePopover.isReleasedWhenClosed = false
 
         for panel in [standaloneHud as NSPanel, standalonePopover as NSPanel] {
+            XCTAssertFalse(panel.hidesOnDeactivate)
             XCTAssertTrue(panel.allowsToolTipsWhenApplicationIsInactive)
             XCTAssertFalse(panel.ignoresMouseEvents)
             XCTAssertTrue(panel.canBecomeKey)
@@ -983,6 +984,7 @@ final class InteractionBehaviorTests: XCTestCase {
 
         let livePanel = try XCTUnwrap(hud.panel)
         XCTAssertTrue(hud.isVisible)
+        XCTAssertFalse(livePanel.hidesOnDeactivate)
         XCTAssertTrue(livePanel.allowsToolTipsWhenApplicationIsInactive)
         XCTAssertFalse(livePanel.ignoresMouseEvents)
         XCTAssertLessThanOrEqual(livePanel.frame.height, 64.0)
@@ -992,6 +994,7 @@ final class InteractionBehaviorTests: XCTestCase {
         hud.popoverPanel?.alphaValue = 0
         let livePopover = try XCTUnwrap(hud.popoverPanel)
         XCTAssertEqual(hud.activePopover, .language)
+        XCTAssertFalse(livePopover.hidesOnDeactivate)
         XCTAssertTrue(livePopover.allowsToolTipsWhenApplicationIsInactive)
         XCTAssertFalse(livePopover.ignoresMouseEvents)
         XCTAssertTrue(livePanel.childWindows?.contains(livePopover) == true)
@@ -2485,5 +2488,56 @@ final class InteractionBehaviorTests: XCTestCase {
         )
         let coreJSON = try XCTUnwrap(try controller.currentCoreDocument?.toJSON())
         XCTAssertTrue(coreJSON.contains("Zebra"), "Rebuilt coreDocument must contain overtyped text for live caption rendering")
+    }
+
+    func testFloatingHUDPanelsNeverHideOnDeactivate() throws {
+        _ = NSApplication.shared
+
+        let hudPanel = FloatingHUDPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 668, height: 52),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        hudPanel.isReleasedWhenClosed = false
+        XCTAssertFalse(
+            hudPanel.hidesOnDeactivate,
+            "FloatingHUDPanel must disable hidesOnDeactivate so switching apps never hides the HUD"
+        )
+
+        let popoverPanel = FloatingHUDPopoverPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 280),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        popoverPanel.isReleasedWhenClosed = false
+        XCTAssertFalse(
+            popoverPanel.hidesOnDeactivate,
+            "FloatingHUDPopoverPanel must disable hidesOnDeactivate so switching apps never hides HUD popovers"
+        )
+
+        let configDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("os3-hud-hides-on-deactivate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: configDir) }
+
+        let hud = FloatingHUDController()
+        let capture = NativeScreenCaptureManager()
+        let webcam = WebcamCaptureManager()
+        let i18n = LocalizationManager(locale: "en")
+        let services = AppServicesStore(configDir: configDir, secretStore: InMemorySecretStore())
+
+        hud.show(capture: capture, webcam: webcam, i18n: i18n, services: services)
+        hud.panel?.isReleasedWhenClosed = false
+        hud.panel?.alphaValue = 0
+        defer { hud.hide() }
+
+        XCTAssertFalse(try XCTUnwrap(hud.panel).hidesOnDeactivate)
+
+        hud.togglePopover(.language)
+        hud.popoverPanel?.isReleasedWhenClosed = false
+        hud.popoverPanel?.alphaValue = 0
+        XCTAssertFalse(try XCTUnwrap(hud.popoverPanel).hidesOnDeactivate)
     }
 }

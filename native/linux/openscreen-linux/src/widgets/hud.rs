@@ -37,10 +37,10 @@ use crate::capture::{
     SystemAudioConfig, VideoCaptureConfig, WebcamCaptureConfig, X11Source,
 };
 use crate::desktop::{
-    compute_hud_cursor_display_target, detect_session_kind, move_and_resize_x11_window,
-    move_x11_window, resolve_monitor_for_point, resolve_x11_monitors_and_cursor,
-    DesktopSessionKind, HudWaylandPolicy, HudWindowCommand, LinuxKeystrokeMonitor,
-    LiveKeystrokePillOverlay,
+    compute_hud_cursor_display_target, current_desktop_supports_taskbar_minimize,
+    detect_session_kind, move_and_resize_x11_window, move_x11_window, resolve_monitor_for_point,
+    resolve_x11_monitors_and_cursor, DesktopSessionKind, HudWaylandPolicy, HudWindowCommand,
+    LinuxKeystrokeMonitor, LiveKeystrokePillOverlay,
 };
 use crate::i18n::{
     apply_gtk_locale_direction, locale_display_name, locale_short_code, LocaleCatalog,
@@ -1360,7 +1360,22 @@ impl HudWindowWidget {
                 close_ui();
                 if let Some(w) = win_weak.upgrade() {
                     let cat = LocaleCatalog::load_default(&rt_ref.borrow().locale);
-                    super::header_bar::present_update_check_dialog(&w, &cat, hud_install_channel);
+                    if let Some(app) = w
+                        .application()
+                        .and_then(|a| a.downcast::<adw::Application>().ok())
+                    {
+                        super::header_bar::present_standalone_update_check_window(
+                            &app,
+                            &cat,
+                            hud_install_channel,
+                        );
+                    } else {
+                        super::header_bar::present_update_check_dialog(
+                            &w,
+                            &cat,
+                            hud_install_channel,
+                        );
+                    }
                 }
             });
         }
@@ -2567,12 +2582,26 @@ impl HudWindowWidget {
                     (slot_ref.borrow().clone(), btn_weak.upgrade())
                 {
                     let cat = LocaleCatalog::load_default(&rt_ref.borrow().locale);
-                    super::header_bar::trigger_linux_update_install(
-                        &widget,
-                        &cat,
-                        hud_install_channel,
-                        &prepared,
-                    );
+                    if let Some(app) = widget
+                        .root()
+                        .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                        .and_then(|w| w.application())
+                        .and_then(|a| a.downcast::<adw::Application>().ok())
+                    {
+                        super::header_bar::trigger_standalone_linux_update_install(
+                            &app,
+                            &cat,
+                            hud_install_channel,
+                            &prepared,
+                        );
+                    } else {
+                        super::header_bar::trigger_linux_update_install(
+                            &widget,
+                            &cat,
+                            hud_install_channel,
+                            &prepared,
+                        );
+                    }
                 }
             });
         }
@@ -4007,23 +4036,55 @@ impl HudWindowWidget {
             });
         }
 
-        // Wire Hide (Wayland-safe hide + 1x1 camera shrink)
+        // Wire Hide (minimize on taskbar/dock desktops so the Dash/taskbar icon stays visible,
+        // or Wayland-safe unmap on Hyprland/tiling/headless + 1x1 camera shrink)
         {
             let pol_ref = Rc::clone(&policy);
             let win_ref = window.clone();
             let cam_ref = camera_preview.clone();
+            let close_ui = Rc::clone(&close_device_settings_ui);
+            let close_streams = Rc::clone(&on_device_settings_closed);
             hide_btn.connect_clicked(move |_| {
                 let (cmd, (w, h)) = {
                     let mut p = pol_ref.borrow_mut();
-                    let cmd = p.hide_bar();
+                    let supports_minimize = current_desktop_supports_taskbar_minimize(p.session);
+                    let cmd = p.hide_bar_for_user(supports_minimize);
                     (cmd, p.camera_preview_dimensions())
                 };
-                if cmd == HudWindowCommand::Hide {
-                    win_ref.set_visible(false);
+                match cmd {
+                    HudWindowCommand::Minimize => {
+                        close_ui();
+                        close_streams();
+                        win_ref.minimize();
+                    }
+                    HudWindowCommand::Hide => {
+                        win_ref.set_visible(false);
+                    }
+                    HudWindowCommand::ShowAndPresent => {}
                 }
                 if w > 0 && h > 0 {
                     cam_ref.set_content_width(w);
                     cam_ref.set_content_height(h);
+                }
+            });
+        }
+        // When the user restores a minimized HUD via the GNOME Dash / KDE / X11 taskbar icon,
+        // sync `policy.hud_visible` back to true so subsequent restores never treat it as hidden.
+        {
+            let pol_ref = Rc::clone(&policy);
+            let cam_ref = camera_preview.clone();
+            window.connect_notify_local(Some("is-active"), move |win, _| {
+                if win.is_active() {
+                    let dims = pol_ref.try_borrow_mut().ok().map(|mut p| {
+                        if !p.hud_visible {
+                            let _ = p.show_bar();
+                        }
+                        p.camera_preview_dimensions()
+                    });
+                    if let Some((w, h)) = dims.filter(|&(w, h)| w > 0 && h > 0) {
+                        cam_ref.set_content_width(w);
+                        cam_ref.set_content_height(h);
+                    }
                 }
             });
         }
@@ -4670,7 +4731,13 @@ impl HudWindowWidget {
     }
 
     pub fn restore_wayland_safe(&self) {
-        let cmd = self.policy.borrow_mut().show_bar();
+        let (was_visible, session, cmd) = {
+            let mut pol = self.policy.borrow_mut();
+            let was_visible = pol.hud_visible;
+            let session = pol.session;
+            let cmd = pol.show_bar();
+            (was_visible, session, cmd)
+        };
         if cmd == HudWindowCommand::ShowAndPresent {
             if crate::hyprland::runs_under_hyprland() {
                 let bar_size = measure_hyprland_size(&self.bar_box);
@@ -4683,6 +4750,16 @@ impl HudWindowWidget {
                     .is_some_and(|w| w.is_visible());
                 spawn_hyprland_bar_placement(bar_size, panel_open);
             } else {
+                // On Wayland, `xdg_toplevel` has no `unset_minimized` request and `present()`
+                // from a D-Bus tray click can be held back by focus-stealing prevention while
+                // minimized. Re-mapping guarantees a minimized Wayland HUD comes back cleanly;
+                // on X11 `present()` de-iconifies in place.
+                if matches!(session, DesktopSessionKind::Wayland)
+                    && !was_visible
+                    && self.window.is_visible()
+                {
+                    self.window.set_visible(false);
+                }
                 self.window.set_visible(true);
                 self.window.present();
                 self.move_to_cursor_display(false);

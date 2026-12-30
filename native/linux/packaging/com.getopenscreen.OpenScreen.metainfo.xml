@@ -35,6 +35,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.17" date="2026-12-30">
+      <description>
+        <p>Eliminate purple freeze-hold clip scrub stalls across Windows, Linux, and macOS (pinning static synth-speech screen decode to frame 0, encoding freeze holds and MCP stills with short -g 12 scrub GOPs, propagating camera FPS into stream caches, and deferring intermediate seek-forward presentations), fix Linux GTK4 timeline marker Delete/BackSpace/Escape RefCell borrow panic and sibling HUD/GPU RefMut hazards, upgrade Linux timeline text rendering to PangoCairo for full Persian RTL shaping and Latin/symbol fallback, and replace the nested Linux header locale dropdown with a Wayland-safe inline expandable language selector with persisted locale and Dark/Light theme.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.16" date="2026-12-29">
       <description>
         <p>Add Mix Stereo to Mono downmix before DeepFilterNet3 Voice Enhance and limiter across Windows WASAPI, macOS CoreAudio, Linux PipeWire, and export; selectable LUFS loudness normalization presets (Off, Broadcast -23, Podcast -16, YouTube -14, Loud -12 LUFS) synced across preview, waveforms, Style Presets, MCP, and export; Voice Enhance -15/35/35 attenuation thresholds and 30ms offline export alignment; ACP session/cancel pending and late permission cancellation; Positioned PiP first-class 8-tile layout presets with smooth corner and mode transitions across all 3 OSes; and GPU-accelerated 3D LUT color grading picker (8 curated built-ins, Adobe .cube import/validation, 0-100% intensity, Reset) across D3D11, Metal, and Vulkan.</p>

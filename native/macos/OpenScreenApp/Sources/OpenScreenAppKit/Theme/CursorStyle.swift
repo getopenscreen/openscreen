@@ -189,18 +189,84 @@ public extension View {
 
 // MARK: - Interactive Button Styles (Automatic Pointing Hand When Enabled, Arrow When Disabled)
 
-/// Plain button style with automatic pointing-hand cursor (respecting `@Environment(\.isEnabled)`)
-/// and full-bounds hit-testing on the button's label so icon-only buttons reliably receive clicks,
-/// hover cursors, and `.help(...)` tooltips across their entire frame.
+/// Visual feedback metrics for `OSInteractivePlainButtonStyle` across enabled, hovered,
+/// pressed (`:active`), and Reduce Motion states.
+public struct OSInteractivePlainFeedbackMetrics: Equatable, Sendable {
+    public let opacity: Double
+    public let brightness: Double
+    public let scale: CGFloat
+
+    public static let neutral = OSInteractivePlainFeedbackMetrics(
+        opacity: 1.0,
+        brightness: 0.0,
+        scale: 1.0
+    )
+
+    public static func resolve(
+        isEnabled: Bool,
+        isHovered: Bool,
+        isPressed: Bool,
+        reduceMotion: Bool
+    ) -> OSInteractivePlainFeedbackMetrics {
+        guard isEnabled else {
+            return .neutral
+        }
+        let opacity: Double = isPressed ? 0.78 : 1.0
+        let brightness: Double = isPressed ? -0.05 : (isHovered ? 0.04 : 0.0)
+        let scale: CGFloat = (!reduceMotion && isPressed) ? 0.985 : 1.0
+        return OSInteractivePlainFeedbackMetrics(
+            opacity: opacity,
+            brightness: brightness,
+            scale: scale
+        )
+    }
+}
+
+private struct OSInteractivePlainPressedStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let activeHover = isEnabled && isHovered
+        let metrics = OSInteractivePlainFeedbackMetrics.resolve(
+            isEnabled: isEnabled,
+            isHovered: activeHover,
+            isPressed: configuration.isPressed,
+            reduceMotion: reduceMotion
+        )
+        configuration.label
+            .contentShape(Rectangle())
+            .opacity(metrics.opacity)
+            .brightness(metrics.brightness)
+            .scaleEffect(metrics.scale)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: activeHover)
+            .onHover { hovering in
+                isHovered = isEnabled ? hovering : false
+            }
+            .onChange(of: isEnabled) { enabled in
+                if !enabled {
+                    isHovered = false
+                }
+            }
+            .onDisappear {
+                isHovered = false
+            }
+    }
+}
+
+/// Plain button style with automatic pointing-hand cursor (respecting `@Environment(\.isEnabled)`),
+/// subtle hover/pressed (`:active`) tactile feedback, and full-bounds hit-testing on the button's
+/// label so icon-only buttons reliably receive clicks, hover cursors, and `.help(...)` tooltips.
 public struct OSInteractivePlainButtonStyle: PrimitiveButtonStyle {
     public init() {}
 
     public func makeBody(configuration: Configuration) -> some View {
         Button(role: configuration.role, action: { configuration.trigger() }) {
             configuration.label
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OSInteractivePlainPressedStyle())
         .osInteractiveCursor()
     }
 }

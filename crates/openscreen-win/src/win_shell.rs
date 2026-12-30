@@ -17095,17 +17095,14 @@ unsafe extern "system" fn hud_wnd_proc(
             }
             WM_LBUTTONDOWN => {
                 let (lx, ly) = logical_coords(hwnd, lparam);
-                if let Some((act, rect)) =
-                    ctx.hud.hit_screen(ctx.hud.bounds.x + lx, ctx.hud.bounds.y + ly)
-                {
+                let (sx, sy) = (ctx.hud.bounds.x + lx, ctx.hud.bounds.y + ly);
+                if let Some((act, rect)) = ctx.hud.hit_screen(sx, sy) {
                     ctx.hud.hover_action = Some(act.clone());
                     ctx.hud.hover_rect = Some(rect);
                     ctx.hud.pressed_action = Some(act.clone());
                     ctx.hud_needs_paint = true;
                     execute_hud_action(hwnd, ctx, act.clone());
-                    let post_hit = ctx
-                        .hud
-                        .hit_screen(ctx.hud.bounds.x + lx, ctx.hud.bounds.y + ly);
+                    let post_hit = ctx.hud.hit_screen(sx, sy);
                     if post_hit.as_ref().map(|(a, _)| a) != Some(&act) {
                         ctx.hud.pressed_action = None;
                         ctx.hud.hover_action = post_hit.as_ref().map(|(a, _)| a.clone());

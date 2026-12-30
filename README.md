@@ -4,6 +4,10 @@
 
 # <p align="center">OpenScreen</p>
 
+<p align="center">
+  <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
 <p align="center"><strong>Make a demo video with one sentence in your AI agent:</strong></p>
 
 ```text

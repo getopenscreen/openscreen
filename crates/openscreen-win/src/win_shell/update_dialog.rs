@@ -11,25 +11,29 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
-    EndPaint, FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkMode,
-    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HGDIOBJ,
-    NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    EndPaint, FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RTLREADING, DT_SINGLELINE,
+    DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HGDIOBJ, NULL_BRUSH,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetAncestor, GetClientRect, GetDlgCtrlID, GetDlgItem,
-    GetWindowLongPtrW, IsDialogMessageW, IsWindowVisible, MoveWindow, PostMessageW,
-    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GWLP_USERDATA, HMENU, HTCLIENT,
-    HWND_TOPMOST, IDCANCEL, IDOK, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_DRAWITEM,
-    WM_KEYDOWN, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    GetWindowLongPtrW, GetWindowLongW, IsDialogMessageW, IsWindowVisible, MoveWindow, PostMessageW,
+    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW,
+    SetWindowPos, SetWindowTextW, ShowWindow, CHILDID_SELF, CS_HREDRAW, CS_VREDRAW,
+    EVENT_OBJECT_LIVEREGIONCHANGED, EVENT_OBJECT_NAMECHANGE, GA_ROOT, GWL_EXSTYLE, GWL_STYLE,
+    GWLP_USERDATA, HMENU, HTCLIENT, HWND_TOPMOST, IDCANCEL, IDOK, MSG, OBJID_CLIENT,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED,
+    WM_DRAWITEM, WM_KEYDOWN, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE,
+    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_RTLREADING, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 use super::{
@@ -45,9 +49,14 @@ pub(super) const WM_UPDATE_DIALOG_TRIGGER_RETRY: u32 = WM_APP + 74;
 
 const ID_BTN_PRIMARY: u16 = 3201;
 const ID_BTN_SECONDARY: u16 = 3202;
+const ID_LBL_HEADLINE: u16 = 3203;
+const ID_LBL_BODY: u16 = 3204;
 
 const BS_OWNERDRAW: u32 = 0x0000_000B;
 const BN_CLICKED: u16 = 0;
+const SS_LEFT: u32 = 0x0000_0000;
+const SS_RIGHT: u32 = 0x0000_0002;
+const SS_NOPREFIX: u32 = 0x0000_0080;
 
 const UPDATE_CLIENT_W_DIP: i32 = 460;
 const UPDATE_CLIENT_H_DIP: i32 = 216;
@@ -468,7 +477,15 @@ impl UpdateDialogWindowState {
         self.ui_font = make_font(((12.5 * self.scale).round()) as i32, FW_NORMAL.0 as i32);
         self.ui_semibold_font =
             make_font(((12.5 * self.scale).round()) as i32, FW_SEMIBOLD.0 as i32);
-        for id in [ID_BTN_PRIMARY, ID_BTN_SECONDARY] {
+        if let Ok(ch) = GetDlgItem(hwnd, i32::from(ID_LBL_HEADLINE)) {
+            let _ = SendMessageW(
+                ch,
+                WM_SETFONT,
+                WPARAM(self.headline_font.0 as usize),
+                LPARAM(0),
+            );
+        }
+        for id in [ID_LBL_BODY, ID_BTN_PRIMARY, ID_BTN_SECONDARY] {
             if let Ok(ch) = GetDlgItem(hwnd, i32::from(id)) {
                 let _ = SendMessageW(ch, WM_SETFONT, WPARAM(self.ui_font.0 as usize), LPARAM(0));
             }
@@ -486,7 +503,56 @@ impl UpdateDialogWindowState {
         let _ = InvalidateRect(hwnd, None, true);
     }
 
-    unsafe fn sync_button_names(&self, hwnd: HWND) {
+    unsafe fn sync_button_names(&self, hwnd: HWND, notify_live_change: bool) {
+        let labels = [
+            (ID_LBL_HEADLINE, self.view.headline.as_str()),
+            (ID_LBL_BODY, self.view.body.as_str()),
+        ];
+        for (id, text) in labels {
+            if let Ok(ch) = GetDlgItem(hwnd, i32::from(id)) {
+                let style = GetWindowLongW(ch, GWL_STYLE) as u32;
+                let align_bits = if self.view.rtl { SS_RIGHT } else { SS_LEFT };
+                let desired_style = (style & !0x1F) | align_bits | SS_NOPREFIX;
+                if desired_style != style {
+                    SetWindowLongW(ch, GWL_STYLE, desired_style as i32);
+                }
+                let ex_style = GetWindowLongW(ch, GWL_EXSTYLE) as u32;
+                let desired_ex = if self.view.rtl {
+                    ex_style | WS_EX_RTLREADING.0
+                } else {
+                    ex_style & !WS_EX_RTLREADING.0
+                };
+                if desired_ex != ex_style {
+                    SetWindowLongW(ch, GWL_EXSTYLE, desired_ex as i32);
+                }
+                if desired_style != style || desired_ex != ex_style {
+                    let _ = SetWindowPos(
+                        ch,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+                set_window_text_str(ch, text);
+                if notify_live_change && IsWindowVisible(hwnd).as_bool() {
+                    NotifyWinEvent(
+                        EVENT_OBJECT_NAMECHANGE,
+                        ch,
+                        OBJID_CLIENT.0,
+                        CHILDID_SELF as i32,
+                    );
+                    NotifyWinEvent(
+                        EVENT_OBJECT_LIVEREGIONCHANGED,
+                        ch,
+                        OBJID_CLIENT.0,
+                        CHILDID_SELF as i32,
+                    );
+                }
+            }
+        }
         let buttons = [
             (
                 ID_BTN_PRIMARY,
@@ -521,16 +587,19 @@ impl UpdateDialogWindowState {
     }
 
     unsafe fn sync_from_shared(&mut self, hwnd: HWND) {
+        let prev_headline = self.view.headline.clone();
+        let prev_body = self.view.body.clone();
         if let Ok(guard) = self.shared.lock() {
             self.theme = guard.theme;
             self.locale = guard.locale.clone();
             self.state = guard.state.clone();
         }
         self.view = format_update_dialog_view(&self.state, &self.locale);
+        let text_changed = self.view.headline != prev_headline || self.view.body != prev_body;
         apply_dwm_theme(hwnd, self.theme);
         self.rebuild_brushes();
         set_window_text_str(hwnd, &self.view.window_title);
-        self.sync_button_names(hwnd);
+        self.sync_button_names(hwnd, text_changed);
         self.layout_children(hwnd);
         let focused = GetFocus();
         if !focused.0.is_null()
@@ -550,6 +619,16 @@ impl UpdateDialogWindowState {
         let cw = (crc.right - crc.left).max(self.s(300));
         let pad = self.s(24);
         let iw = (cw - pad * 2).max(self.s(240));
+        let dot_sz = self.s(10);
+        let text_inset = dot_sz + self.s(10);
+        let hl_x = if self.view.rtl { pad } else { pad + text_inset };
+        let hl_w = (iw - text_inset).max(self.s(160));
+        if let Ok(ch) = GetDlgItem(hwnd, i32::from(ID_LBL_HEADLINE)) {
+            let _ = MoveWindow(ch, hl_x, self.s(22), hl_w, self.s(64), true);
+        }
+        if let Ok(ch) = GetDlgItem(hwnd, i32::from(ID_LBL_BODY)) {
+            let _ = MoveWindow(ch, pad, self.s(92), iw, self.s(54), true);
+        }
         let fy = (crc.bottom - self.s(54)).max(self.s(146));
         let fh = self.s(34);
         let gap = self.s(10);
@@ -618,57 +697,6 @@ impl UpdateDialogWindowState {
         let _ = SelectObject(hdc, prev_p);
         let _ = DeleteObject(dot_brush);
         let _ = DeleteObject(dot_pen);
-
-        let rtl_flag = if self.view.rtl {
-            DT_RTLREADING
-        } else {
-            Default::default()
-        };
-        let align = if self.view.rtl { DT_RIGHT } else { DT_LEFT };
-
-        // Headline (wraps cleanly up to 3 lines for long error messages)
-        let prev_font = SelectObject(hdc, HGDIOBJ(self.headline_font.0));
-        let headline_col = if self.view.badge_kind == UpdateBadgeKind::Error {
-            pal.error_fg
-        } else {
-            pal.fg
-        };
-        SetTextColor(hdc, COLORREF(headline_col));
-        let text_inset = dot_sz + self.s(10);
-        let mut hl_rc = RECT {
-            left: if self.view.rtl { pad } else { pad + text_inset },
-            top: self.s(22),
-            right: if self.view.rtl {
-                pad + iw - text_inset
-            } else {
-                pad + iw
-            },
-            bottom: self.s(86),
-        };
-        draw_text_str(
-            hdc,
-            &self.view.headline,
-            &mut hl_rc,
-            align | rtl_flag | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
-        );
-
-        // Detail body
-        let _ = SelectObject(hdc, HGDIOBJ(self.ui_font.0));
-        SetTextColor(hdc, COLORREF(pal.muted));
-        let mut body_rc = RECT {
-            left: pad,
-            top: self.s(92),
-            right: pad + iw,
-            bottom: self.s(146),
-        };
-        draw_text_str(
-            hdc,
-            &self.view.body,
-            &mut body_rc,
-            align | rtl_flag | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
-        );
-
-        let _ = SelectObject(hdc, prev_font);
     }
 
     unsafe fn draw_owner_button(&self, dis: &DRAWITEMSTRUCT) {
@@ -926,6 +954,35 @@ pub(super) fn show_update_dialog(ctx: &mut EditorWindowCtx, initial_state: Updat
         let ui_font = make_font(((12.5 * scale).round()) as i32, FW_NORMAL.0 as i32);
         let ui_semibold_font = make_font(((12.5 * scale).round()) as i32, FW_SEMIBOLD.0 as i32);
 
+        let static_ex = if view.rtl {
+            WS_EX_RTLREADING
+        } else {
+            Default::default()
+        };
+        let static_align = if view.rtl { SS_RIGHT } else { SS_LEFT };
+        for (id, text, font) in [
+            (ID_LBL_HEADLINE, view.headline.as_str(), headline_font),
+            (ID_LBL_BODY, view.body.as_str(), ui_font),
+        ] {
+            let text_w: Vec<u16> = text.encode_utf16().chain([0]).collect();
+            if let Ok(ch) = CreateWindowExW(
+                static_ex,
+                w!("STATIC"),
+                PCWSTR(text_w.as_ptr()),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | static_align | SS_NOPREFIX),
+                0,
+                0,
+                10,
+                10,
+                uh,
+                HMENU(id as usize as *mut c_void),
+                hinst,
+                None,
+            ) {
+                let _ = SendMessageW(ch, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
+            }
+        }
+
         for (id, label) in [
             (ID_BTN_PRIMARY, view.primary_label.as_deref().unwrap_or("")),
             (ID_BTN_SECONDARY, view.secondary_label.as_str()),
@@ -963,7 +1020,7 @@ pub(super) fn show_update_dialog(ctx: &mut EditorWindowCtx, initial_state: Updat
             ui_font,
             ui_semibold_font,
         });
-        st.sync_button_names(uh);
+        st.sync_button_names(uh, false);
         st.layout_children(uh);
         let raw = Box::into_raw(st);
         SetWindowLongPtrW(uh, GWLP_USERDATA, raw as isize);
@@ -1105,6 +1162,29 @@ unsafe extern "system" fn update_dialog_wnd_proc(
                         return LRESULT(1);
                     }
                 }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CTLCOLORSTATIC => {
+            if !ptr.is_null() {
+                let st = &*ptr;
+                let pal = st.palette();
+                let hdc = HDC(wparam.0 as *mut c_void);
+                let ctl_hwnd = HWND(lparam.0 as *mut c_void);
+                let ctl_id = GetDlgCtrlID(ctl_hwnd) as u16;
+                let text_col = if ctl_id == ID_LBL_HEADLINE {
+                    if st.view.badge_kind == UpdateBadgeKind::Error {
+                        pal.error_fg
+                    } else {
+                        pal.fg
+                    }
+                } else {
+                    pal.muted
+                };
+                SetTextColor(hdc, COLORREF(text_col));
+                SetBkColor(hdc, COLORREF(pal.bg));
+                let _ = SetBkMode(hdc, TRANSPARENT);
+                return LRESULT(st.bg_brush.0 as isize);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }

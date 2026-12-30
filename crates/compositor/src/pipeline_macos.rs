@@ -545,8 +545,16 @@ impl Decoder {
     }
 
     /// Presents the frame last promoted by `adopt_peek_without_present`.
+    /// Clears `cur_pts` if presentation fails so the same-frame fast path in `seek_to`
+    /// can never return a stale software surface on retry.
     pub(crate) unsafe fn present_committed(&mut self) -> Result<*mut crate::ffi::AVFrame> {
-        self.present_current()
+        match self.present_current() {
+            Ok(frame) => Ok(frame),
+            Err(err) => {
+                self.cur_pts = None;
+                Err(err)
+            }
+        }
     }
 
     /// Promeut la frame de lookahead (décodée par un `peek_next_time_sec` précédent) au

@@ -93,12 +93,73 @@ fn catalog() -> Rc<LocaleCatalog> {
         static READ: RefCell<Option<(String, Rc<LocaleCatalog>)>> = const { RefCell::new(None) };
     }
     let locale = ACTIVE_TIMELINE_LOCALE.with(|l| l.borrow().clone());
+    let resolved = if locale.is_empty() {
+        LocaleCatalog::from_system_language().locale
+    } else {
+        locale
+    };
     READ.with_borrow_mut(|read| {
-        if read.as_ref().is_none_or(|(of, _)| *of != locale) {
-            *read = Some((locale.clone(), Rc::new(LocaleCatalog::load_default(&locale))));
+        if read.as_ref().is_none_or(|(of, _)| *of != resolved) {
+            *read = Some((resolved.clone(), Rc::new(LocaleCatalog::load_default(&resolved))));
         }
-        read.as_ref().map_or_else(|| Rc::new(LocaleCatalog::load_default(&locale)), |(_, c)| Rc::clone(c))
+        read.as_ref().map_or_else(
+            || Rc::new(LocaleCatalog::load_default(&resolved)),
+            |(_, c)| Rc::clone(c),
+        )
     })
+}
+
+/// Build a Pango layout on `cr` with HarfBuzz BiDi shaping and multi-script font fallback
+/// (replaces Cairo's toy `select_font_face` + `show_text`, which rendered Latin/symbol tofu
+/// and reversed/disconnected Persian glyphs under `LANG=fa_IR.UTF-8`).
+pub(super) fn pango_layout(
+    cr: &gtk4::cairo::Context,
+    family: &str,
+    size_px: f64,
+    bold: bool,
+    text: &str,
+) -> gtk4::pango::Layout {
+    let layout = pangocairo::functions::create_layout(cr);
+    let mut desc = gtk4::pango::FontDescription::new();
+    desc.set_family(family);
+    desc.set_absolute_size(size_px * f64::from(gtk4::pango::SCALE));
+    desc.set_weight(if bold {
+        gtk4::pango::Weight::Bold
+    } else {
+        gtk4::pango::Weight::Normal
+    });
+    layout.set_font_description(Some(&desc));
+    layout.set_text(text);
+    layout
+}
+
+/// Paint shaped Pango text with its top-left corner at `pos`.
+pub(super) fn draw_pango_text_top_left(
+    cr: &gtk4::cairo::Context,
+    family: &str,
+    size_px: f64,
+    bold: bool,
+    pos: (f64, f64),
+    text: &str,
+) {
+    let layout = pango_layout(cr, family, size_px, bold, text);
+    cr.move_to(pos.0, pos.1);
+    pangocairo::functions::show_layout(cr, &layout);
+}
+
+/// Paint shaped Pango text vertically centered on `pos.1`, starting at `pos.0`.
+pub(super) fn draw_pango_text_vcenter(
+    cr: &gtk4::cairo::Context,
+    family: &str,
+    size_px: f64,
+    bold: bool,
+    pos: (f64, f64),
+    text: &str,
+) {
+    let layout = pango_layout(cr, family, size_px, bold, text);
+    let (_, h) = layout.pixel_size();
+    cr.move_to(pos.0, pos.1 - f64::from(h) * 0.5);
+    pangocairo::functions::show_layout(cr, &layout);
 }
 
 fn fit_button_strings(locale: &str) -> (&'static str, &'static str) {
@@ -3387,12 +3448,6 @@ fn draw_timeline_static_lanes_fitted(
     }
 
     // Ruler timestamp labels (`0:00` .. `0:12`, or tenth-second precision when zoomed in)
-    cr.select_font_face(
-        "Monospace",
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Normal,
-    );
-    cr.set_font_size(10.5);
     cr.set_source_rgba(mr, mg, mb, ma * 0.80);
     let sub_second = (model.duration_sec / major_ticks as f64) < 0.9;
     for i in 0..=major_ticks {
@@ -3412,8 +3467,7 @@ fn draw_timeline_static_lanes_fitted(
         } else {
             tx - 14.0
         };
-        cr.move_to(lx, 32.0);
-        let _ = cr.show_text(&lbl);
+        draw_pango_text_vcenter(cr, "Monospace", 10.5, false, (lx, 28.0), &lbl);
     }
 
     // Subtle track lane strips behind Annotations / Speed / Trim / Zoom / Audio
@@ -3435,28 +3489,19 @@ fn draw_timeline_static_lanes_fitted(
         .iter()
         .any(|p| p.lane == TimelineTrackLane::AudioTrack);
     if !has_audio_pill {
-        cr.select_font_face(
-            "Sans",
-            gtk4::cairo::FontSlant::Normal,
-            gtk4::cairo::FontWeight::Normal,
-        );
-        cr.set_font_size(11.5);
         cr.set_source_rgba(mr, mg, mb, ma * 0.72);
-        let prompt = "Audio";
-        if let Ok(ext) = cr.text_extents(prompt) {
-            cr.move_to((width - ext.width()) * 0.5, layout.lane(4.).0 + layout.lane(4.).1 * 0.5 + 2.0);
-            let _ = cr.show_text(prompt);
-        }
+        let prompt = catalog().t_or("settings.audio.title", "Audio");
+        let audio_layout = pango_layout(cr, "Sans", 11.5, false, &prompt);
+        let (pw, ph) = audio_layout.pixel_size();
+        let (lane4_y, lane4_h) = layout.lane(4.);
+        cr.move_to(
+            (width - f64::from(pw)) * 0.5,
+            lane4_y + (lane4_h - f64::from(ph)) * 0.5,
+        );
+        pangocairo::functions::show_layout(cr, &audio_layout);
     }
 
     // Track lanes with gradient pills, icons & crisp labels
-    cr.select_font_face(
-        "Sans",
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Bold,
-    );
-    cr.set_font_size(11.5);
-
     for pill in &model.pills {
         if pill.lane == TimelineTrackLane::Zoom {
             // Soft feathered blue ramp tails on left & right of Zoom pill
@@ -3660,26 +3705,12 @@ fn draw_timeline_static_lanes_fitted(
             } else {
                 cr.set_source_rgba(0.06, 0.08, 0.11, 0.94);
             }
-            cr.select_font_face(
-                "Sans",
-                gtk4::cairo::FontSlant::Normal,
-                gtk4::cairo::FontWeight::Bold,
-            );
-            cr.set_font_size((pill.height * 0.68).clamp(8.5, 11.0));
-            let text_left = pill.x + if is_audio { 28. } else if show_icon { 19. } else { 10. };
-            let baseline = if is_audio {
-                let top = model
-                    .levels
-                    .iter()
-                    .find(|l| volume::pill_of(&l.target) == (pill.id.as_str(), pill.lane))
-                    .map_or(pill.y, |l| l.rect.y);
-                top + 11.
+            let font_px = if is_audio {
+                11.0
             } else {
-                cy + 3.5
+                (pill.height * 0.68).clamp(8.5, 11.0)
             };
-            if is_audio {
-                cr.set_font_size(11.);
-            }
+            let text_left = pill.x + if is_audio { 28. } else if show_icon { 19. } else { 10. };
             let _ = cr.save();
             cr.rectangle(
                 text_left,
@@ -3688,7 +3719,6 @@ fn draw_timeline_static_lanes_fitted(
                 pill.height,
             );
             cr.clip();
-            cr.move_to(text_left, baseline);
             let display_label = if pill.lane == TimelineTrackLane::Layout {
                 let cat = catalog();
                 match pill.label.as_str() {
@@ -3706,7 +3736,23 @@ fn draw_timeline_static_lanes_fitted(
             } else {
                 pill.label.clone()
             };
-            let _ = cr.show_text(&display_label);
+            if is_audio {
+                let top = model
+                    .levels
+                    .iter()
+                    .find(|l| volume::pill_of(&l.target) == (pill.id.as_str(), pill.lane))
+                    .map_or(pill.y, |l| l.rect.y);
+                draw_pango_text_top_left(
+                    cr,
+                    "Sans",
+                    font_px,
+                    true,
+                    (text_left, top + 1.0),
+                    &display_label,
+                );
+            } else {
+                draw_pango_text_vcenter(cr, "Sans", font_px, true, (text_left, cy), &display_label);
+            }
             let _ = cr.restore();
         }
     }
@@ -4416,5 +4462,28 @@ mod zoom_navigator_tests {
             handle_selected_marker_key(&marker_sel, MarkerKeyAction::Delete),
             MarkerKeyOutcome::Ignored
         );
+    }
+
+    #[test]
+    fn timeline_pango_shapes_persian_and_latin_symbols_and_localizes_audio_and_output() {
+        let fa = LocaleCatalog::load_default("fa");
+        sync_locale_from_catalog(&fa);
+        let cat = catalog();
+        assert_eq!(cat.t_or("editor.transport.output", "Output"), "خروجی");
+        assert_eq!(cat.t_or("settings.audio.title", "Audio"), "صدا");
+
+        let surf =
+            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 320, 80).unwrap();
+        let cr = gtk4::cairo::Context::new(&surf).unwrap();
+        for sample in ["کنار هم", "صدا", "OpenScreen ISO Audit", "1.50×", "PiP · Bottom right"] {
+            let layout = pango_layout(&cr, "Sans", 11.0, true, sample);
+            let (w, h) = layout.pixel_size();
+            assert!(w > 0 && h > 0, "Pango layout must measure non-zero for `{sample}`");
+            draw_pango_text_vcenter(&cr, "Sans", 11.0, true, (8.0, 40.0), sample);
+        }
+
+        // Restore English locale for subsequent tests in the same process.
+        let en = LocaleCatalog::load_default("en");
+        sync_locale_from_catalog(&en);
     }
 }

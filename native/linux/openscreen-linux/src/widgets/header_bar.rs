@@ -25,6 +25,7 @@ use crate::theme::{apply_adwaita_theme, apply_interactive_cursors, ThemeMode};
 use crate::ui_state::EditorMode;
 
 type PresetRebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+pub type LocaleMenuButtonRow = (&'static str, gtk4::Label, gtk4::Button);
 
 pub struct HeaderBarCallbacks {
     pub on_mode_change: Rc<dyn Fn(EditorMode)>,
@@ -57,7 +58,9 @@ pub struct HeaderBarWidget {
     pub undo_btn: gtk4::Button,
     pub redo_btn: gtk4::Button,
     pub theme_btn: gtk4::Button,
-    pub locale_dropdown: gtk4::DropDown,
+    pub lang_toggle_btn: gtk4::Button,
+    pub lang_list_revealer: gtk4::Revealer,
+    pub lang_buttons: Rc<Vec<LocaleMenuButtonRow>>,
     pub title_label: gtk4::Label,
     pub dirty_badge: gtk4::Box,
     pub export_btn: gtk4::Button,
@@ -69,6 +72,7 @@ pub struct HeaderBarWidget {
     theme_state: Rc<RefCell<ThemeMode>>,
     theme_label: gtk4::Label,
     theme_icon_box: gtk4::Box,
+    lang_current_label: gtk4::Label,
     presets_btn_label: gtk4::Label,
     current_catalog: Rc<RefCell<LocaleCatalog>>,
 }
@@ -316,40 +320,146 @@ impl HeaderBarWidget {
         }
         wm_menu.append(&theme_btn);
 
-        let locale_labels: Vec<&str> = SUPPORTED_LOCALES
-            .iter()
-            .map(|c| locale_display_name(c))
-            .collect();
-        let locale_dropdown = gtk4::DropDown::from_strings(&locale_labels);
-        if let Some(pos) = SUPPORTED_LOCALES
-            .iter()
-            .position(|&c| c == initial_locale.locale)
-        {
-            locale_dropdown.set_selected(pos as u32);
-        }
-        {
-            let cb = Rc::clone(&callbacks.on_locale_change);
-            locale_dropdown.connect_selected_notify(move |dd| {
-                let idx = dd.selected() as usize;
-                if let Some(&code) = SUPPORTED_LOCALES.get(idx) {
-                    let catalog = LocaleCatalog::load_default(code);
-                    apply_gtk_locale_direction(&catalog);
-                    cb(code.to_string());
-                }
-            });
-        }
-        let loc_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        loc_row.set_margin_start(6);
-        loc_row.set_margin_end(6);
-        loc_row.append(&lucide_image(
+        // Wayland-safe inline expandable language selector inside `wordmark_popover`:
+        // avoids nesting a `gtk4::DropDown` popover inside `wordmark_popover` (which GNOME
+        // Wayland / Mutter refuses to map on click or Space/Return).
+        let lang_toggle_btn = gtk4::Button::new();
+        lang_toggle_btn.add_css_class("flat");
+        let lang_toggle_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        lang_toggle_row.append(&lucide_image(
             VectorIcon::Languages,
             15,
             "#8b95a3",
             "preferences-desktop-locale-symbolic",
         ));
-        locale_dropdown.set_hexpand(true);
-        loc_row.append(&locale_dropdown);
-        wm_menu.append(&loc_row);
+        let lang_current_label = gtk4::Label::new(Some(locale_display_name(&initial_locale.locale)));
+        lang_current_label.set_xalign(0.0);
+        lang_current_label.set_hexpand(true);
+        let lang_chevron_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        lang_chevron_box.append(&lucide_image(
+            VectorIcon::ChevronRight,
+            14,
+            "#8b95a3",
+            "pan-end-symbolic",
+        ));
+        lang_toggle_row.append(&lang_current_label);
+        lang_toggle_row.append(&lang_chevron_box);
+        lang_toggle_btn.set_child(Some(&lang_toggle_row));
+
+        let lang_list_revealer = gtk4::Revealer::new();
+        lang_list_revealer.set_transition_type(gtk4::RevealerTransitionType::SlideDown);
+        lang_list_revealer.set_transition_duration(120);
+        lang_list_revealer.set_reveal_child(false);
+
+        let lang_scroll = gtk4::ScrolledWindow::new();
+        lang_scroll.set_min_content_width(210);
+        lang_scroll.set_min_content_height(200);
+        lang_scroll.set_max_content_height(260);
+        lang_scroll.set_propagate_natural_height(true);
+        lang_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        let lang_list = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        lang_list.set_margin_start(12);
+        lang_list.set_margin_end(4);
+        lang_list.set_margin_top(2);
+        lang_list.set_margin_bottom(4);
+
+        let lang_buttons: Rc<Vec<LocaleMenuButtonRow>> = Rc::new(
+            SUPPORTED_LOCALES
+                .iter()
+                .map(|&code| {
+                    let item = gtk4::Button::new();
+                    item.add_css_class("flat");
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row.set_hexpand(true);
+                    let name_lbl = gtk4::Label::new(Some(locale_display_name(code)));
+                    name_lbl.set_xalign(0.0);
+                    name_lbl.set_hexpand(true);
+                    let check_lbl = gtk4::Label::new(Some(if code == initial_locale.locale {
+                        "✓"
+                    } else {
+                        ""
+                    }));
+                    check_lbl.add_css_class("openscreen-badge-accent");
+                    check_lbl.set_width_chars(2);
+                    if code == initial_locale.locale {
+                        item.add_css_class("openscreen-hud-btn-active");
+                    }
+                    row.append(&name_lbl);
+                    row.append(&check_lbl);
+                    item.set_child(Some(&row));
+                    lang_list.append(&item);
+                    (code, check_lbl, item)
+                })
+                .collect(),
+        );
+        lang_scroll.set_child(Some(&lang_list));
+        lang_list_revealer.set_child(Some(&lang_scroll));
+
+        fn set_lang_chevron(chev: &gtk4::Box, expanded: bool) {
+            while let Some(ch) = chev.first_child() {
+                chev.remove(&ch);
+            }
+            chev.append(&lucide_image(
+                if expanded {
+                    VectorIcon::ChevronDown
+                } else {
+                    VectorIcon::ChevronRight
+                },
+                14,
+                "#8b95a3",
+                if expanded {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                },
+            ));
+        }
+
+        {
+            let rev = lang_list_revealer.clone();
+            let chev = lang_chevron_box.clone();
+            lang_toggle_btn.connect_clicked(move |_| {
+                let open = !rev.reveals_child();
+                rev.set_reveal_child(open);
+                set_lang_chevron(&chev, open);
+            });
+        }
+        {
+            let rev = lang_list_revealer.clone();
+            let chev = lang_chevron_box.clone();
+            wordmark_popover.connect_closed(move |_| {
+                rev.set_reveal_child(false);
+                set_lang_chevron(&chev, false);
+            });
+        }
+        for &(code, _, ref item) in lang_buttons.iter() {
+            let cb = Rc::clone(&callbacks.on_locale_change);
+            let pop = wordmark_popover.clone();
+            let rev = lang_list_revealer.clone();
+            let chev = lang_chevron_box.clone();
+            let cur_lbl = lang_current_label.clone();
+            let btns = Rc::clone(&lang_buttons);
+            item.connect_clicked(move |_| {
+                cur_lbl.set_text(locale_display_name(code));
+                for &(c, ref chk, ref btn) in btns.iter() {
+                    if c == code {
+                        chk.set_text("✓");
+                        btn.add_css_class("openscreen-hud-btn-active");
+                    } else {
+                        chk.set_text("");
+                        btn.remove_css_class("openscreen-hud-btn-active");
+                    }
+                }
+                rev.set_reveal_child(false);
+                set_lang_chevron(&chev, false);
+                let catalog = LocaleCatalog::load_default(code);
+                apply_gtk_locale_direction(&catalog);
+                cb(code.to_string());
+                pop.popdown();
+            });
+        }
+        wm_menu.append(&lang_toggle_btn);
+        wm_menu.append(&lang_list_revealer);
         wm_menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
         let install_channel = openscreen_app::updater::probe_install_channel();
@@ -1242,7 +1352,9 @@ impl HeaderBarWidget {
             undo_btn,
             redo_btn,
             theme_btn,
-            locale_dropdown,
+            lang_toggle_btn,
+            lang_list_revealer,
+            lang_buttons,
             title_label,
             dirty_badge,
             export_btn,
@@ -1254,6 +1366,7 @@ impl HeaderBarWidget {
             theme_state,
             theme_label,
             theme_icon_box,
+            lang_current_label,
             presets_btn_label: pres_btn_lbl,
             current_catalog,
         }
@@ -1299,6 +1412,18 @@ impl HeaderBarWidget {
             "#8b95a3",
             "weather-clear-symbolic",
         ));
+
+        self.lang_current_label
+            .set_text(locale_display_name(&catalog.locale));
+        for &(c, ref chk, ref btn) in self.lang_buttons.iter() {
+            if c == catalog.locale {
+                chk.set_text("✓");
+                btn.add_css_class("openscreen-hud-btn-active");
+            } else {
+                chk.set_text("");
+                btn.remove_css_class("openscreen-hud-btn-active");
+            }
+        }
 
         self.mode_media_btn
             .set_label(&catalog.t("editor.topbar.modes.media"));

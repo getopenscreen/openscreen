@@ -419,6 +419,7 @@ fn gtk4_interactive_behaviors_under_xvfb() {
     check_camera_layout_webcam_crop_preview_state(&app);
     check_restart_keeps_the_take_until_the_next_one_records(&app);
     check_rc15_precut_defect_regressions(&app);
+    check_wordmark_inline_language_selector_and_theme_locale_persist(&app);
 }
 
 fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
@@ -2519,5 +2520,73 @@ fn check_rc15_precut_defect_regressions(app: &adw::Application) {
     assert!(!are_global_shortcuts_suspended());
 
     win.window.close();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn check_wordmark_inline_language_selector_and_theme_locale_persist(app: &adw::Application) {
+    use openscreen_app::settings_store::load_persisted_settings;
+    use openscreen_linux::theme::{apply_adwaita_theme, ThemeMode};
+
+    let root = std::env::temp_dir().join(format!(
+        "openscreen_linux_ui_shell_persist_{}",
+        next_unique_id("ui")
+    ));
+    let _ = std::fs::create_dir_all(&root);
+    let doc = make_two_clip_transcribed_doc();
+
+    // 1. First launch: inline Wayland-safe language menu expands inside wordmark_popover
+    // (no nested DropDown), selects Persian ("fa"), and toggles Light theme.
+    let win1 = OpenScreenAppWindow::build(app, Some(doc.clone()), root.clone());
+    assert!(!win1.header.lang_list_revealer.reveals_child());
+    assert_eq!(win1.header.lang_buttons.len(), 18);
+
+    win1.header.lang_toggle_btn.emit_clicked();
+    pump_glib_ms(40);
+    assert!(
+        win1.header.lang_list_revealer.reveals_child(),
+        "clicking language row must reveal inline 18-locale list without nested DropDown"
+    );
+
+    let fa_btn = win1
+        .header
+        .lang_buttons
+        .iter()
+        .find(|(code, _, _)| *code == "fa")
+        .map(|(_, _, btn)| btn.clone())
+        .expect("Persian locale button present");
+    fa_btn.emit_clicked();
+    pump_glib_ms(60);
+    assert!(!win1.header.lang_list_revealer.reveals_child());
+    assert_eq!(win1.catalog.borrow().locale, "fa");
+    assert_eq!(gtk4::Widget::default_direction(), gtk4::TextDirection::Rtl);
+
+    win1.header.theme_btn.emit_clicked();
+    pump_glib_ms(60);
+    assert_eq!(win1.tokens.borrow().mode, ThemeMode::Light);
+
+    let saved = load_persisted_settings(&root.join("config"));
+    assert_eq!(saved.recording_prefs.ui_locale.as_deref(), Some("fa"));
+    assert_eq!(saved.recording_prefs.ui_theme.as_deref(), Some("light"));
+    win1.window.close();
+    pump_glib_ms(60);
+
+    // 2. Simulated relaunch on the same profile: both Persian (RTL + localized cold-boot
+    // timeline Output badge) and Light theme must be restored automatically.
+    let win2 = OpenScreenAppWindow::build(app, Some(doc), root.clone());
+    assert_eq!(win2.catalog.borrow().locale, "fa");
+    assert_eq!(win2.tokens.borrow().mode, ThemeMode::Light);
+    assert_eq!(gtk4::Widget::default_direction(), gtk4::TextDirection::Rtl);
+    assert_eq!(
+        win2.timeline.clock_output_badge.text().as_str(),
+        "خروجی",
+        "cold-boot Output clock badge must be localized to Persian"
+    );
+
+    // Restore LTR English + Dark defaults so other tests in the process stay unaffected.
+    let en = LocaleCatalog::load_default("en");
+    apply_gtk_locale_direction(&en);
+    let _ = apply_adwaita_theme(ThemeMode::Dark);
+    win2.apply_locale(&en);
+    win2.window.close();
     let _ = std::fs::remove_dir_all(&root);
 }

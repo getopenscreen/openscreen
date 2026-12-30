@@ -7651,6 +7651,13 @@ impl EditorPilotState {
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned()),
                 ui_locale: Some(self.locale.clone()),
+                ui_theme: Some(
+                    match self.theme {
+                        ThemeMode::Light => "light",
+                        ThemeMode::Dark => "dark",
+                    }
+                    .to_string(),
+                ),
             },
             successful_exports: self.successful_exports,
             star_prompt_dismissed: self.star_prompt_dismissed,

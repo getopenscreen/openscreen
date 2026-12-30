@@ -502,20 +502,20 @@ pub(super) fn draw_clip_strip(
         paint_lucide(cr, icon, r.0 + r.2 * 0.5, r.1 + r.3 * 0.5, 12., color);
     }
 
-    // Duration label on left of strip.
+    // Duration label on left of strip (PangoCairo for full font fallback & RTL shaping).
     let label_x = pill.x + 9.;
     let label_room = (end - pill.x - 13.).max(0.);
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    cr.set_font_size(11.);
-    let text_w = cr.text_extents(&pill.label).map_or(0., |e| e.x_advance());
+    let layout = super::pango_layout(cr, "Sans", 11., true, &pill.label);
+    let (pw, ph) = layout.pixel_size();
+    let text_w = f64::from(pw);
     if text_w <= label_room && label_room > 4. {
         if pill.inserted {
             cr.set_source_rgba(0.97, 0.98, 0.99, 1.0);
         } else {
             cr.set_source_rgba(INK.0, INK.1, INK.2, 0.92);
         }
-        cr.move_to(label_x, pill.y + height * 0.5 + 3.8);
-        let _ = cr.show_text(&pill.label);
+        cr.move_to(label_x, pill.y + (height - f64::from(ph)) * 0.5);
+        pangocairo::functions::show_layout(cr, &layout);
     }
 
     // Drag handle dots in center of strip when there is room.
@@ -631,15 +631,13 @@ pub(super) fn draw(
         } else {
             0.
         };
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-        cr.set_font_size(12.);
         cr.set_source_rgba(1., 1., 1., alpha);
-        if let Ok(ext) = cr.text_extents(&button.label) {
-            let tx = r.x + icon_pad + ((r.width - icon_pad) - ext.x_advance()) * 0.5;
-            let ty = r.y + r.height * 0.5 + ext.height() * 0.36;
-            cr.move_to(tx, ty);
-            let _ = cr.show_text(&button.label);
-        }
+        let btn_layout = super::pango_layout(cr, "Sans", 12., true, &button.label);
+        let (bw, bh) = btn_layout.pixel_size();
+        let tx = r.x + icon_pad + ((r.width - icon_pad) - f64::from(bw)) * 0.5;
+        let ty = r.y + (r.height - f64::from(bh)) * 0.5;
+        cr.move_to(tx, ty);
+        pangocairo::functions::show_layout(cr, &btn_layout);
     }
 }
 
@@ -694,9 +692,9 @@ fn icon(cr: &cairo::Context, lane: &LevelLane) {
 
 /// Above the lane, so that neither the pointer nor the line hides it.
 fn readout(cr: &cairo::Context, lane: &LevelLane, x: f64, text: &str) {
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    cr.set_font_size(12.);
-    let width = cr.text_extents(text).map_or(44., |e| e.x_advance()) + 14.;
+    let layout = super::pango_layout(cr, "Sans", 12., true, text);
+    let (pw, ph) = layout.pixel_size();
+    let width = f64::from(pw).max(30.) + 14.;
     let left = (x - width / 2.)
         .min((lane.rect.x + lane.rect.width - width).max(lane.rect.x))
         .max(lane.rect.x.min(x - 4.));
@@ -705,8 +703,8 @@ fn readout(cr: &cairo::Context, lane: &LevelLane, x: f64, text: &str) {
     cr.set_source_rgba(0.129, 0.161, 0.212, 1.0);
     let _ = cr.fill();
     cr.set_source_rgb(1., 1., 1.);
-    cr.move_to(left + 7., top + 14.);
-    let _ = cr.show_text(text);
+    cr.move_to(left + 7., top + (20. - f64::from(ph)) * 0.5);
+    pangocairo::functions::show_layout(cr, &layout);
     cr.new_path();
 }
 

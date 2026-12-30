@@ -550,6 +550,8 @@ pub struct RecordingPrefs {
     pub recordings_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_locale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_theme: Option<String>,
 }
 
 pub const EDITOR_WINDOW_FILE: &str = "editor-window.json";
@@ -643,6 +645,7 @@ impl Default for RecordingPrefs {
             countdown_sec: 0,
             recordings_dir: None,
             ui_locale: None,
+            ui_theme: None,
         }
     }
 }
@@ -719,6 +722,8 @@ struct PersistedRecordingSettings {
     star_prompt_dismissed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ui_locale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_theme: Option<String>,
     #[serde(default)]
     transport_clock: openscreen_core::audio_live::TransportClockMode,
     #[serde(default)]
@@ -926,6 +931,7 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
                 countdown_sec: parsed.rec_countdown_sec,
                 recordings_dir: parsed.recordings_dir,
                 ui_locale: parsed.ui_locale,
+                ui_theme: parsed.ui_theme,
             };
             out.successful_exports = parsed.successful_exports;
             out.star_prompt_dismissed = parsed.star_prompt_dismissed;
@@ -1004,6 +1010,7 @@ pub fn save_persisted_settings(
             successful_exports: settings.successful_exports,
             star_prompt_dismissed: settings.star_prompt_dismissed,
             ui_locale: settings.recording_prefs.ui_locale.clone(),
+            ui_theme: settings.recording_prefs.ui_theme.clone(),
             transport_clock: settings.transport_clock,
             export_credit: settings.export_credit,
         })?,
@@ -5966,6 +5973,7 @@ mod tests {
                 countdown_sec: 3,
                 recordings_dir: Some("D:\\Captures".into()),
                 ui_locale: Some("fr".into()),
+                ui_theme: Some("light".into()),
             },
             ..Default::default()
         };

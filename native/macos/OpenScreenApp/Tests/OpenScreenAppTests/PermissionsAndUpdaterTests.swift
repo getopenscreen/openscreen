@@ -557,9 +557,16 @@ final class PermissionsAndUpdaterTests: XCTestCase {
                 return upToDateJSON
             }
         }
-        while updater.inFlightCheckWaiterCount == 0 {
+        var joinYields = 0
+        while updater.inFlightCheckWaiterCount == 0 && joinYields < 200 {
+            joinYields += 1
             await Task.yield()
         }
+        XCTAssertEqual(
+            updater.inFlightCheckWaiterCount,
+            1,
+            "Timed out waiting for checkOrJoinInFlightOutcome to join the in-flight check"
+        )
 
         releaseFetch?.resume()
         releaseFetch = nil

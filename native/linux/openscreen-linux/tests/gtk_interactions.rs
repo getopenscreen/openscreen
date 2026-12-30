@@ -2525,6 +2525,7 @@ fn check_rc15_precut_defect_regressions(app: &adw::Application) {
 
 fn check_wordmark_inline_language_selector_and_theme_locale_persist(app: &adw::Application) {
     use openscreen_app::settings_store::load_persisted_settings;
+    use openscreen_linux::i18n::apply_gtk_locale_direction;
     use openscreen_linux::theme::{apply_adwaita_theme, ThemeMode};
 
     let root = std::env::temp_dir().join(format!(

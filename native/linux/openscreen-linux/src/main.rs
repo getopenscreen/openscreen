@@ -46,9 +46,10 @@ use openscreen_linux::i18n::LocaleCatalog;
 use openscreen_linux::theme::{apply_adwaita_theme, ThemeMode, ThemeTokensGtkExt};
 use openscreen_linux::widgets::app::OpenScreenAppWindow;
 use openscreen_linux::widgets::header_bar::{
-    present_about_dialog, present_standalone_about_window, present_standalone_update_check_window,
+    present_about_dialog, present_standalone_about_window,
+    present_standalone_diagnostics_saved_window, present_standalone_update_check_window,
     present_update_check_dialog, take_updated_app, trigger_linux_update_install,
-    trigger_standalone_linux_update_install,
+    trigger_standalone_linux_update_install, UpdateQuitGuard,
 };
 use openscreen_linux::widgets::hud::{HudOptions, HudWindowWidget};
 
@@ -806,18 +807,29 @@ fn main() -> glib::ExitCode {
                                     .map(|h| h.current_locale())
                                     .unwrap_or_else(|| "en".to_string());
                                 let cat = LocaleCatalog::load_default(&locale);
+                                let quit_guard: Option<UpdateQuitGuard> = hud_opt.clone().map(|h| {
+                                    Rc::new(move |proceed: Rc<dyn Fn()>| {
+                                        let parent = h
+                                            .window
+                                            .is_visible()
+                                            .then(|| h.window.clone().upcast::<gtk4::Widget>());
+                                        h.guard_recording_quit(parent.as_ref(), proceed);
+                                    }) as UpdateQuitGuard
+                                });
                                 if let Some(prep) = prepared {
                                     trigger_standalone_linux_update_install(
                                         &app_ref,
                                         &cat,
                                         install_channel,
                                         &prep,
+                                        quit_guard,
                                     );
                                 } else if !install_channel.platform_owns_updates() {
                                     present_standalone_update_check_window(
                                         &app_ref,
                                         &cat,
                                         install_channel,
+                                        quit_guard,
                                     );
                                 }
                             }
@@ -836,10 +848,20 @@ fn main() -> glib::ExitCode {
                                     .map(|h| h.current_locale())
                                     .unwrap_or_else(|| "en".to_string());
                                 let cat = LocaleCatalog::load_default(&locale);
+                                let quit_guard: Option<UpdateQuitGuard> = hud_opt.clone().map(|h| {
+                                    Rc::new(move |proceed: Rc<dyn Fn()>| {
+                                        let parent = h
+                                            .window
+                                            .is_visible()
+                                            .then(|| h.window.clone().upcast::<gtk4::Widget>());
+                                        h.guard_recording_quit(parent.as_ref(), proceed);
+                                    }) as UpdateQuitGuard
+                                });
                                 present_standalone_update_check_window(
                                     &app_ref,
                                     &cat,
                                     install_channel,
+                                    quit_guard,
                                 );
                             }
                         }
@@ -860,18 +882,35 @@ fn main() -> glib::ExitCode {
                                     .unwrap_or_else(|| "en".to_string());
                                 let cat = LocaleCatalog::load_default(&locale);
                                 let cfg_diag = cfg_dir.clone();
-                                let hud_notice =
-                                    hud_opt.as_ref().map(|h| h.status_notice.clone());
+                                let app_diag = app_ref.clone();
+                                let cat_diag = cat.clone();
+                                let hud_for_diag = hud_opt.clone();
                                 present_standalone_about_window(
                                     &app_ref,
                                     &cat,
                                     Some(Rc::new(move || {
                                         let out_zip = save_hud_diagnostics_zip(&cfg_diag);
-                                        if let Some(ref notice) = hud_notice {
-                                            notice.set_text(&format!(
-                                                "Diagnostics saved: {}",
-                                                out_zip.display()
-                                            ));
+                                        let hud_visible_on_screen =
+                                            hud_for_diag.as_ref().is_some_and(|h| {
+                                                h.policy.borrow().hud_visible
+                                                    && h.window.is_visible()
+                                            });
+                                        if hud_visible_on_screen {
+                                            if let Some(ref h) = hud_for_diag {
+                                                h.status_notice.set_text(&format!(
+                                                    "Diagnostics saved: {}",
+                                                    out_zip.display()
+                                                ));
+                                                h.status_notice.set_visible(true);
+                                            }
+                                        } else {
+                                            // Keep the HUD hidden, but surface the saved archive
+                                            // path and Show-in-Folder button in a standalone card.
+                                            present_standalone_diagnostics_saved_window(
+                                                &app_diag,
+                                                &cat_diag,
+                                                &out_zip,
+                                            );
                                         }
                                     })),
                                 );

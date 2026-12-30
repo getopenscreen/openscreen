@@ -1457,6 +1457,11 @@ fn trigger_preset_rebuild(slot: &PresetRebuildSlot) {
 pub const STANDALONE_ABOUT_WINDOW_NAME: &str = "openscreen-standalone-about";
 pub const STANDALONE_UPDATE_CHECK_WINDOW_NAME: &str = "openscreen-standalone-update-check";
 pub const STANDALONE_UPDATE_INSTALL_WINDOW_NAME: &str = "openscreen-standalone-update-install";
+pub const STANDALONE_DIAGNOSTICS_WINDOW_NAME: &str = "openscreen-standalone-diagnostics";
+
+/// Optional quit guard invoked before applying an update and quitting (e.g. to run the active
+/// recording Save/Discard confirmation + sidecar finalization path before exiting).
+pub type UpdateQuitGuard = Rc<dyn Fn(Rc<dyn Fn()>)>;
 
 fn build_standalone_dialog_window(
     app: &adw::Application,
@@ -1644,6 +1649,87 @@ pub fn present_standalone_about_window(
     window
 }
 
+/// Show a standalone confirmation window after saving diagnostics while the HUD is hidden so
+/// the user sees the saved archive path and can reveal it in their file manager without
+/// forcibly unhiding the HUD.
+pub fn present_standalone_diagnostics_saved_window(
+    app: &adw::Application,
+    catalog: &LocaleCatalog,
+    zip_path: &std::path::Path,
+) -> gtk4::Window {
+    if let Some(existing) =
+        find_visible_standalone_window(app, STANDALONE_DIAGNOSTICS_WINDOW_NAME)
+    {
+        existing.close();
+    }
+    let is_fr = catalog.locale.starts_with("fr");
+    let title = catalog.t_or("common.actions.saveDiagnostics", "Save Diagnostics");
+    let window = build_standalone_dialog_window(app, &title, STANDALONE_DIAGNOSTICS_WINDOW_NAME);
+
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    card.set_margin_top(22);
+    card.set_margin_bottom(20);
+    card.set_margin_start(22);
+    card.set_margin_end(22);
+
+    let heading = gtk4::Label::new(Some(if is_fr {
+        "Diagnostics enregistrés"
+    } else {
+        "Diagnostics Saved"
+    }));
+    heading.add_css_class("title-3");
+    heading.set_halign(gtk4::Align::Start);
+    card.append(&heading);
+
+    let path_lbl = gtk4::Label::new(Some(&zip_path.display().to_string()));
+    path_lbl.add_css_class("openscreen-muted");
+    path_lbl.set_xalign(0.0);
+    path_lbl.set_wrap(true);
+    path_lbl.set_selectable(true);
+    card.append(&path_lbl);
+
+    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    actions.set_halign(gtk4::Align::End);
+
+    let reveal_btn = gtk4::Button::with_label(&catalog.t_or(
+        "common.actions.showInFolder",
+        if is_fr {
+            "Afficher dans le dossier"
+        } else {
+            "Show in Folder"
+        },
+    ));
+    reveal_btn.add_css_class("openscreen-seg-btn");
+    {
+        let target = zip_path.to_path_buf();
+        reveal_btn.connect_clicked(move |_| {
+            let p = target.clone();
+            std::thread::spawn(move || {
+                let _ = openscreen_app::file_actions::reveal_in_folder(&p);
+            });
+        });
+    }
+    actions.append(&reveal_btn);
+
+    let close_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.close", "Close"));
+    close_btn.add_css_class("openscreen-seg-btn");
+    {
+        let win_weak = window.downgrade();
+        close_btn.connect_clicked(move |_| {
+            if let Some(w) = win_weak.upgrade() {
+                w.close();
+            }
+        });
+    }
+    actions.append(&close_btn);
+    card.append(&actions);
+
+    apply_interactive_cursors(&card);
+    window.set_child(Some(&card));
+    window.present();
+    window
+}
+
 fn open_external_url(url: &str) {
     let _ = std::process::Command::new("xdg-open")
         .arg(url)
@@ -1819,6 +1905,7 @@ pub fn trigger_standalone_linux_update_install(
     catalog: &LocaleCatalog,
     channel: InstallChannel,
     prepared: &openscreen_app::updater::PreparedUpdate,
+    quit_guard: Option<UpdateQuitGuard>,
 ) {
     let is_fr = catalog.locale.starts_with("fr");
     let (Some(staged), Some(sha256)) = (
@@ -1850,9 +1937,19 @@ pub fn trigger_standalone_linux_update_install(
             }
         }
     });
+    // Recheck active recording state when installation is confirmed so recordings started
+    // after the non-modal confirmation opened route through the normal Save/Discard guard
+    // and sidecar finalization before replacing the AppImage or quitting.
+    let guarded_apply: Rc<dyn Fn()> = if let Some(guard) = quit_guard {
+        Rc::new(move || {
+            guard(Rc::clone(&apply_now));
+        })
+    } else {
+        apply_now
+    };
 
     if std::env::var("OPENSCREEN_UPDATE_SKIP_CONFIRM").as_deref() == Ok("1") {
-        apply_now();
+        guarded_apply();
         return;
     }
 
@@ -1875,15 +1972,49 @@ pub fn trigger_standalone_linux_update_install(
             w.close();
         }
     });
-    let card = build_update_install_card(catalog, &version, on_close, apply_now);
+    let card = build_update_install_card(catalog, &version, on_close, guarded_apply);
     window.set_child(Some(&card));
     window.present();
 }
 
+#[derive(Clone)]
 struct UpdateCheckCardParts {
     card: gtk4::Box,
     status_lbl: gtk4::Label,
     link_box: gtk4::Box,
+}
+
+struct UpdateCheckPollTracking {
+    in_flight: Rc<Cell<bool>>,
+    generation: Rc<Cell<u64>>,
+    expected_gen: u64,
+}
+
+struct StandaloneUpdateCheckSlot {
+    window: gtk4::glib::WeakRef<gtk4::Window>,
+    parts: UpdateCheckCardParts,
+    on_close: Rc<dyn Fn()>,
+    in_flight: Rc<Cell<bool>>,
+    generation: Rc<Cell<u64>>,
+}
+
+thread_local! {
+    static STANDALONE_UPDATE_CHECK_SLOT: RefCell<Option<StandaloneUpdateCheckSlot>> =
+        const { RefCell::new(None) };
+}
+
+fn checking_updates_label(is_fr: bool) -> &'static str {
+    if is_fr {
+        "Recherche de mises à jour…"
+    } else {
+        "Checking for updates…"
+    }
+}
+
+fn clear_widget_children(container: &gtk4::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
 }
 
 fn build_update_check_card(
@@ -1904,11 +2035,7 @@ fn build_update_check_card(
     title.set_halign(gtk4::Align::Start);
     card.append(&title);
 
-    let status_lbl = gtk4::Label::new(Some(if is_fr {
-        "Recherche de mises à jour…"
-    } else {
-        "Checking for updates…"
-    }));
+    let status_lbl = gtk4::Label::new(Some(checking_updates_label(is_fr)));
     status_lbl.add_css_class("openscreen-muted");
     status_lbl.set_xalign(0.0);
     status_lbl.set_wrap(true);
@@ -1956,6 +2083,7 @@ fn start_update_check_poll(
     install_channel: InstallChannel,
     on_close: Rc<dyn Fn()>,
     on_install: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)>,
+    tracking: Option<UpdateCheckPollTracking>,
 ) {
     let is_fr = catalog.locale.starts_with("fr");
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1973,12 +2101,26 @@ fn start_update_check_poll(
     let status_weak = parts.status_lbl.downgrade();
     let link_box_weak = parts.link_box.downgrade();
     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+        if tracking
+            .as_ref()
+            .is_some_and(|tr| tr.generation.get() != tr.expected_gen)
+        {
+            return gtk4::glib::ControlFlow::Break;
+        }
         if status_weak.upgrade().is_none() {
+            if let Some(ref tr) = tracking {
+                tr.in_flight.set(false);
+            }
             return gtk4::glib::ControlFlow::Break;
         }
         match rx.try_recv() {
             Ok(res) => {
+                if let Some(ref tr) = tracking {
+                    tr.in_flight.set(false);
+                }
                 if let (Some(lbl), Some(lbox)) = (status_weak.upgrade(), link_box_weak.upgrade()) {
+                    clear_widget_children(&lbox);
+                    lbox.set_visible(false);
                     match res {
                         Ok(Some(prepared)) => {
                             let is_ready = install_channel == InstallChannel::AppImage
@@ -2035,7 +2177,12 @@ fn start_update_check_poll(
                 gtk4::glib::ControlFlow::Break
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if let Some(ref tr) = tracking {
+                    tr.in_flight.set(false);
+                }
+                gtk4::glib::ControlFlow::Break
+            }
         }
     });
 }
@@ -2068,7 +2215,14 @@ pub fn present_update_check_dialog(
                 open_external_url(&prepared.release_url);
             }
         });
-    start_update_check_poll(&parts, catalog, install_channel, on_close, on_install);
+    start_update_check_poll(
+        &parts,
+        catalog,
+        install_channel,
+        on_close,
+        on_install,
+        None,
+    );
 
     dialog.set_child(Some(&parts.card));
     dialog.present(Some(anchor));
@@ -2104,14 +2258,82 @@ pub fn present_standalone_update_check_window(
     app: &adw::Application,
     catalog: &LocaleCatalog,
     install_channel: InstallChannel,
+    quit_guard: Option<UpdateQuitGuard>,
 ) -> gtk4::Window {
+    let is_fr = catalog.locale.starts_with("fr");
     if let Some(existing) =
         find_visible_standalone_window(app, STANDALONE_UPDATE_CHECK_WINDOW_NAME)
     {
-        existing.present();
-        return existing;
+        let existing_slot = STANDALONE_UPDATE_CHECK_SLOT.with(|cell| {
+            let borrow = cell.borrow();
+            let slot = borrow.as_ref()?;
+            let tracked_win = slot.window.upgrade()?;
+            if tracked_win != existing {
+                return None;
+            }
+            Some((
+                slot.parts.clone(),
+                Rc::clone(&slot.on_close),
+                Rc::clone(&slot.in_flight),
+                Rc::clone(&slot.generation),
+            ))
+        });
+
+        if let Some((parts, on_close, in_flight, generation)) = existing_slot {
+            if in_flight.get() {
+                existing.present();
+                return existing;
+            }
+            // Previous check reached a terminal result (up-to-date, error, or available):
+            // reset the card and start a fresh check instead of leaving stale feedback on screen.
+            let next_gen = generation.get().wrapping_add(1);
+            generation.set(next_gen);
+            in_flight.set(true);
+            parts.status_lbl.set_text(checking_updates_label(is_fr));
+            clear_widget_children(&parts.link_box);
+            parts.link_box.set_visible(false);
+            let app_clone = app.clone();
+            let cat_clone = catalog.clone();
+            let on_install: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)> =
+                Rc::new(move |prepared| {
+                    trigger_standalone_linux_update_install(
+                        &app_clone,
+                        &cat_clone,
+                        install_channel,
+                        &prepared,
+                        quit_guard.clone(),
+                    );
+                });
+            start_update_check_poll(
+                &parts,
+                catalog,
+                install_channel,
+                on_close,
+                on_install,
+                Some(UpdateCheckPollTracking {
+                    in_flight,
+                    generation,
+                    expected_gen: next_gen,
+                }),
+            );
+            existing.present();
+            return existing;
+        }
+        // Fallback if an untracked standalone check window was open: close it and create a fresh one.
+        existing.close();
     }
     let (window, parts, on_close) = build_standalone_update_check_window_parts(app, catalog);
+    let in_flight = Rc::new(Cell::new(true));
+    let generation = Rc::new(Cell::new(1u64));
+    STANDALONE_UPDATE_CHECK_SLOT.with(|cell| {
+        *cell.borrow_mut() = Some(StandaloneUpdateCheckSlot {
+            window: window.downgrade(),
+            parts: parts.clone(),
+            on_close: Rc::clone(&on_close),
+            in_flight: Rc::clone(&in_flight),
+            generation: Rc::clone(&generation),
+        });
+    });
     let app_clone = app.clone();
     let cat_clone = catalog.clone();
     let on_install: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)> =
@@ -2121,9 +2343,21 @@ pub fn present_standalone_update_check_window(
                 &cat_clone,
                 install_channel,
                 &prepared,
+                quit_guard.clone(),
             );
         });
-    start_update_check_poll(&parts, catalog, install_channel, on_close, on_install);
+    start_update_check_poll(
+        &parts,
+        catalog,
+        install_channel,
+        on_close,
+        on_install,
+        Some(UpdateCheckPollTracking {
+            in_flight,
+            generation,
+            expected_gen: 1,
+        }),
+    );
     window.present();
     window
 }

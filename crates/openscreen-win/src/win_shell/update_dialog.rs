@@ -11,24 +11,25 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
-    EndPaint, FillRect, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    EndPaint, FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_SINGLELINE,
+    DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HGDIOBJ,
+    NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetAncestor, GetClientRect, GetDlgCtrlID, GetDlgItem,
-    GetWindowLongPtrW, IsWindowVisible, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, CS_HREDRAW,
-    CS_VREDRAW, GA_ROOT, GWLP_USERDATA, HMENU, HTCLIENT, HWND_TOPMOST, SWP_NOACTIVATE, SW_HIDE,
-    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DRAWITEM, WM_KEYDOWN,
-    WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
-    WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
+    GetWindowLongPtrW, IsDialogMessageW, IsWindowVisible, MoveWindow, PostMessageW,
+    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GWLP_USERDATA, HMENU, HTCLIENT,
+    HWND_TOPMOST, IDCANCEL, IDOK, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_DRAWITEM,
+    WM_KEYDOWN, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WNDCLASSEXW,
+    WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use super::{
@@ -67,6 +68,11 @@ pub(crate) enum UpdateDialogState {
         current_version: String,
         new_version: String,
         release_url: String,
+    },
+    InstallBlocked {
+        current_version: String,
+        new_version: String,
+        reason: String,
     },
     Failed {
         error: String,
@@ -283,6 +289,53 @@ pub(crate) fn format_update_dialog_view(
                 rtl,
             }
         }
+        UpdateDialogState::InstallBlocked {
+            current_version,
+            new_version,
+            reason,
+        } => {
+            let body = if !new_version.is_empty() {
+                if fr {
+                    format!(
+                        "La mise à jour v{new_version} (version actuelle v{current_version}) est prête. Terminez l'action en cours puis réessayez."
+                    )
+                } else if fa {
+                    format!(
+                        "به‌روزرسانی v{new_version} (نسخهٔ فعلی v{current_version}) آماده است. پس از رفع مانع دوباره تلاش کنید."
+                    )
+                } else {
+                    format!(
+                        "Update v{new_version} (current v{current_version}) is ready. Finish up and click Restart & Install again."
+                    )
+                }
+            } else if fr {
+                "Terminez l'action en cours puis cliquez à nouveau sur Redémarrer et installer."
+                    .to_string()
+            } else if fa {
+                "پس از رفع مانع دوباره روی نصب و راه‌اندازی دوباره کلیک کنید.".to_string()
+            } else {
+                "Finish up and click Restart & Install again.".to_string()
+            };
+            let primary_label = if fr {
+                "Redémarrer et installer".to_string()
+            } else if en {
+                "Restart & Install".to_string()
+            } else {
+                bundle
+                    .get("common.actions.restartNow", "Restart & Install")
+                    .to_string()
+            };
+            UpdateDialogView {
+                window_title,
+                headline: reason.clone(),
+                body,
+                primary_action: Some(UpdateDialogPrimaryAction::RestartAndInstall),
+                primary_label: Some(primary_label),
+                secondary_label: later_label,
+                badge_kind: UpdateBadgeKind::Error,
+                rtl,
+            }
+        }
         UpdateDialogState::Failed { error } => {
             let headline = if fr {
                 format!("Recherche de mises à jour impossible : {error}")
@@ -405,6 +458,68 @@ impl UpdateDialogWindowState {
         self.bg_brush = CreateSolidBrush(COLORREF(self.palette().bg));
     }
 
+    unsafe fn rebuild_fonts(&mut self, hwnd: HWND) {
+        for font in [self.headline_font, self.ui_font, self.ui_semibold_font] {
+            if !font.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(font.0));
+            }
+        }
+        self.headline_font = make_font(((14.0 * self.scale).round()) as i32, FW_SEMIBOLD.0 as i32);
+        self.ui_font = make_font(((12.5 * self.scale).round()) as i32, FW_NORMAL.0 as i32);
+        self.ui_semibold_font =
+            make_font(((12.5 * self.scale).round()) as i32, FW_SEMIBOLD.0 as i32);
+        for id in [ID_BTN_PRIMARY, ID_BTN_SECONDARY] {
+            if let Ok(ch) = GetDlgItem(hwnd, i32::from(id)) {
+                let _ = SendMessageW(ch, WM_SETFONT, WPARAM(self.ui_font.0 as usize), LPARAM(0));
+            }
+        }
+    }
+
+    unsafe fn update_scale(&mut self, hwnd: HWND, new_scale: f32) {
+        let clamped = new_scale.max(1.0);
+        if (self.scale - clamped).abs() < 0.01 {
+            return;
+        }
+        self.scale = clamped;
+        self.rebuild_fonts(hwnd);
+        self.layout_children(hwnd);
+        let _ = InvalidateRect(hwnd, None, true);
+    }
+
+    unsafe fn sync_button_names(&self, hwnd: HWND) {
+        let buttons = [
+            (
+                ID_BTN_PRIMARY,
+                self.view.primary_label.as_deref().unwrap_or(""),
+            ),
+            (ID_BTN_SECONDARY, self.view.secondary_label.as_str()),
+        ];
+        for (id, label) in buttons {
+            if let Ok(ch) = GetDlgItem(hwnd, i32::from(id)) {
+                set_window_text_str(ch, label);
+            }
+        }
+    }
+
+    unsafe fn focus_visible_button(&self, hwnd: HWND) {
+        let preferred = if self.view.primary_action.is_some() {
+            ID_BTN_PRIMARY
+        } else {
+            ID_BTN_SECONDARY
+        };
+        if let Ok(btn) = GetDlgItem(hwnd, i32::from(preferred)) {
+            if IsWindowVisible(btn).as_bool() {
+                let _ = SetFocus(btn);
+                return;
+            }
+        }
+        if let Ok(btn) = GetDlgItem(hwnd, i32::from(ID_BTN_SECONDARY)) {
+            let _ = SetFocus(btn);
+        } else {
+            let _ = SetFocus(hwnd);
+        }
+    }
+
     unsafe fn sync_from_shared(&mut self, hwnd: HWND) {
         if let Ok(guard) = self.shared.lock() {
             self.theme = guard.theme;
@@ -415,7 +530,15 @@ impl UpdateDialogWindowState {
         apply_dwm_theme(hwnd, self.theme);
         self.rebuild_brushes();
         set_window_text_str(hwnd, &self.view.window_title);
+        self.sync_button_names(hwnd);
         self.layout_children(hwnd);
+        let focused = GetFocus();
+        if !focused.0.is_null()
+            && (focused == hwnd
+                || (GetAncestor(focused, GA_ROOT) == hwnd && !IsWindowVisible(focused).as_bool()))
+        {
+            self.focus_visible_button(hwnd);
+        }
         let _ = InvalidateRect(hwnd, None, true);
     }
 
@@ -552,6 +675,7 @@ impl UpdateDialogWindowState {
         let pal = self.palette();
         let id = dis.CtlID as u16;
         let pressed = (dis.itemState.0 & ODS_SELECTED.0) != 0;
+        let focused = (dis.itemState.0 & ODS_FOCUS.0) != 0;
         let is_primary =
             id == ID_BTN_PRIMARY || (id == ID_BTN_SECONDARY && self.view.primary_action.is_none());
         let label = match id {
@@ -577,6 +701,21 @@ impl UpdateDialogWindowState {
         let hdc = dis.hDC;
         let _ = FillRect(hdc, &dis.rcItem, self.bg_brush);
         draw_rounded_rect(hdc, dis.rcItem, self.s(8), fill_col, border_col);
+        if focused {
+            let inset = self.s(3).max(2);
+            let focus_rc = RECT {
+                left: dis.rcItem.left + inset,
+                top: dis.rcItem.top + inset,
+                right: dis.rcItem.right - inset,
+                bottom: dis.rcItem.bottom - inset,
+            };
+            let focus_col = if is_primary {
+                pal.accent_fg
+            } else {
+                pal.accent_bg
+            };
+            draw_focus_ring(hdc, focus_rc, self.s(6).max(3), focus_col);
+        }
 
         let font = if is_primary {
             self.ui_semibold_font
@@ -655,6 +794,19 @@ unsafe fn draw_rounded_rect(hdc: HDC, rc: RECT, radius: i32, fill_col: u32, bord
     let _ = DeleteObject(border_pen);
 }
 
+unsafe fn draw_focus_ring(hdc: HDC, rc: RECT, radius: i32, color: u32) {
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return;
+    }
+    let pen = CreatePen(PS_SOLID, 2, COLORREF(color));
+    let prev_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    let prev_pen = SelectObject(hdc, HGDIOBJ(pen.0));
+    let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    let _ = SelectObject(hdc, prev_brush);
+    let _ = SelectObject(hdc, prev_pen);
+    let _ = DeleteObject(pen);
+}
+
 unsafe fn draw_text_str(
     hdc: HDC,
     text: &str,
@@ -716,12 +868,18 @@ pub(super) fn show_update_dialog(ctx: &mut EditorWindowCtx, initial_state: Updat
         centered_window_rect(UPDATE_CLIENT_W_DIP, UPDATE_CLIENT_H_DIP, style, ex_style);
 
     if let Some(uh) = ctx.update_dialog_hwnd {
+        let target_dpi = (scale * 96.0).round().max(96.0) as usize;
         unsafe {
-            let _ = SendMessageW(uh, WM_UPDATE_DIALOG_REFRESH, WPARAM(0), LPARAM(0));
+            let _ = SendMessageW(uh, WM_UPDATE_DIALOG_REFRESH, WPARAM(target_dpi), LPARAM(0));
             let _ = SetWindowPos(uh, HWND_TOPMOST, x, y, win_w, win_h, SWP_NOACTIVATE);
             let _ = ShowWindow(uh, SW_SHOW);
             let _ = SetForegroundWindow(uh);
-            let _ = SetFocus(uh);
+            let ptr = GetWindowLongPtrW(uh, GWLP_USERDATA) as *const UpdateDialogWindowState;
+            if !ptr.is_null() {
+                (*ptr).focus_visible_button(uh);
+            } else {
+                let _ = SetFocus(uh);
+            }
         }
         return;
     }
@@ -768,12 +926,16 @@ pub(super) fn show_update_dialog(ctx: &mut EditorWindowCtx, initial_state: Updat
         let ui_font = make_font(((12.5 * scale).round()) as i32, FW_NORMAL.0 as i32);
         let ui_semibold_font = make_font(((12.5 * scale).round()) as i32, FW_SEMIBOLD.0 as i32);
 
-        for id in [ID_BTN_PRIMARY, ID_BTN_SECONDARY] {
+        for (id, label) in [
+            (ID_BTN_PRIMARY, view.primary_label.as_deref().unwrap_or("")),
+            (ID_BTN_SECONDARY, view.secondary_label.as_str()),
+        ] {
+            let label_w: Vec<u16> = label.encode_utf16().chain([0]).collect();
             if let Ok(ch) = CreateWindowExW(
                 Default::default(),
                 w!("BUTTON"),
-                w!(""),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_OWNERDRAW),
+                PCWSTR(label_w.as_ptr()),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
                 0,
                 0,
                 10,
@@ -801,6 +963,7 @@ pub(super) fn show_update_dialog(ctx: &mut EditorWindowCtx, initial_state: Updat
             ui_font,
             ui_semibold_font,
         });
+        st.sync_button_names(uh);
         st.layout_children(uh);
         let raw = Box::into_raw(st);
         SetWindowLongPtrW(uh, GWLP_USERDATA, raw as isize);
@@ -808,7 +971,15 @@ pub(super) fn show_update_dialog(ctx: &mut EditorWindowCtx, initial_state: Updat
         ctx.update_dialog_hwnd = Some(uh);
         let _ = ShowWindow(uh, SW_SHOW);
         let _ = SetForegroundWindow(uh);
-        let _ = SetFocus(uh);
+        (*raw).focus_visible_button(uh);
+    }
+}
+
+pub(super) fn hide_update_dialog(ctx: &EditorWindowCtx) {
+    if let Some(uh) = ctx.update_dialog_hwnd {
+        unsafe {
+            let _ = ShowWindow(uh, SW_HIDE);
+        }
     }
 }
 
@@ -867,6 +1038,24 @@ pub(super) fn handle_escape_if_targeted(ctx: &EditorWindowCtx, msg_hwnd: HWND) -
     false
 }
 
+/// Route standard Win32 dialog keyboard navigation (`Tab`, `Shift+Tab`, `Space`, `Enter`)
+/// when the Check-for-Updates window or one of its child buttons has focus.
+pub(super) fn handle_dialog_message_if_targeted(ctx: &EditorWindowCtx, msg: &MSG) -> bool {
+    let Some(uh) = ctx.update_dialog_hwnd else {
+        return false;
+    };
+    unsafe {
+        if !IsWindowVisible(uh).as_bool() {
+            return false;
+        }
+        let root = GetAncestor(msg.hwnd, GA_ROOT);
+        if msg.hwnd == uh || root == uh {
+            return IsDialogMessageW(uh, msg).as_bool();
+        }
+    }
+    false
+}
+
 unsafe extern "system" fn update_dialog_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -879,7 +1068,30 @@ unsafe extern "system" fn update_dialog_wnd_proc(
         WM_UPDATE_DIALOG_REFRESH => {
             if !ptr.is_null() {
                 let st = &mut *ptr;
+                if wparam.0 >= 96 {
+                    st.update_scale(hwnd, (wparam.0 as f32) / 96.0);
+                }
                 st.sync_from_shared(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if !ptr.is_null() {
+                let st = &mut *ptr;
+                let new_dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
+                st.update_scale(hwnd, (new_dpi as f32) / 96.0);
+                if lparam.0 != 0 {
+                    let suggested = &*(lparam.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
             }
             LRESULT(0)
         }
@@ -930,15 +1142,26 @@ unsafe extern "system" fn update_dialog_wnd_proc(
         WM_COMMAND => {
             if !ptr.is_null() {
                 let st = &mut *ptr;
-                let ctl_id = (wparam.0 & 0xFFFF) as u16;
+                let mut ctl_id = (wparam.0 & 0xFFFF) as u16;
                 let notify = ((wparam.0 >> 16) & 0xFFFF) as u16;
-                if notify != BN_CLICKED {
+                if ctl_id == IDCANCEL.0 as u16 {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    return LRESULT(0);
+                }
+                if ctl_id == IDOK.0 as u16 {
+                    let focused = GetFocus();
+                    if !focused.0.is_null() && GetAncestor(focused, GA_ROOT) == hwnd {
+                        ctl_id = GetDlgCtrlID(focused) as u16;
+                    }
+                } else if notify != BN_CLICKED {
                     return LRESULT(0);
                 }
                 match ctl_id {
                     ID_BTN_PRIMARY => match st.view.primary_action {
                         Some(UpdateDialogPrimaryAction::RestartAndInstall) => {
-                            let _ = ShowWindow(hwnd, SW_HIDE);
+                            // Keep dialog visible until the main window confirms readiness;
+                            // if recording/unsaved-changes blocks install, the dialog updates
+                            // in-place with the rejection reason instead of vanishing silently.
                             let _ = PostMessageW(
                                 st.editor_hwnd,
                                 WM_UPDATE_DIALOG_TRIGGER_INSTALL,
@@ -1091,5 +1314,25 @@ mod tests {
         );
         assert!(fa.rtl);
         assert_eq!(fa.headline, "در حال بررسی به‌روزرسانی…");
+
+        let blocked = format_update_dialog_view(
+            &UpdateDialogState::InstallBlocked {
+                current_version: "3.0.0-rc.17".into(),
+                new_version: "3.0.0-rc.18".into(),
+                reason: "Stop recording before installing the update.".into(),
+            },
+            "en",
+        );
+        assert_eq!(
+            blocked.headline,
+            "Stop recording before installing the update."
+        );
+        assert_eq!(blocked.badge_kind, UpdateBadgeKind::Error);
+        assert_eq!(
+            blocked.primary_action,
+            Some(UpdateDialogPrimaryAction::RestartAndInstall)
+        );
+        assert_eq!(blocked.primary_label.as_deref(), Some("Restart & Install"));
+        assert_eq!(blocked.secondary_label, "Later");
     }
 }

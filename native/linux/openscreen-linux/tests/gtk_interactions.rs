@@ -2600,7 +2600,8 @@ fn check_standalone_about_and_update_windows_in_hud_mode(app: &adw::Application)
     use openscreen_linux::desktop::HudWindowCommand;
     use openscreen_linux::widgets::header_bar::{
         build_standalone_about_window, build_standalone_update_check_window,
-        present_standalone_about_window, STANDALONE_ABOUT_WINDOW_NAME,
+        present_standalone_about_window, present_standalone_diagnostics_saved_window,
+        STANDALONE_ABOUT_WINDOW_NAME, STANDALONE_DIAGNOSTICS_WINDOW_NAME,
         STANDALONE_UPDATE_CHECK_WINDOW_NAME,
     };
 
@@ -2772,11 +2773,35 @@ fn check_standalone_about_and_update_windows_in_hud_mode(app: &adw::Application)
     esc_about.close();
     assert!(!hud.window.is_visible());
 
-    // 3. `restore_wayland_safe` restores a HUD that was hidden via `hide_bar_for_user(true)`.
+    // 3. Standalone diagnostics-saved confirmation surfaces the ZIP path while keeping HUD hidden.
+    let diag_zip = std::path::Path::new("/tmp/openscreen-diagnostics-test.zip");
+    let diag_win = present_standalone_diagnostics_saved_window(app, &en, diag_zip);
+    pump_glib_ms(40);
+    assert_eq!(diag_win.widget_name(), STANDALONE_DIAGNOSTICS_WINDOW_NAME);
+    assert!(diag_win.is_visible());
+    assert!(
+        !hud.window.is_visible(),
+        "standalone diagnostics confirmation must keep a hidden HUD hidden"
+    );
+    let mut diag_widgets = Vec::new();
+    collect_widgets(&diag_win, &mut diag_widgets);
+    assert!(diag_widgets.iter().any(|w| {
+        w.downcast_ref::<gtk4::Label>()
+            .is_some_and(|l| l.text().contains("openscreen-diagnostics-test.zip"))
+    }));
+    diag_win.close();
+    pump_glib_ms(40);
+
+    // 4. `restore_wayland_safe` restores an actually minimized HUD cleanly (`unminimize()` + present).
+    hud.window.set_visible(true);
+    hud.window.present();
+    pump_glib_ms(40);
     assert_eq!(
         hud.policy.borrow_mut().hide_bar_for_user(true),
         HudWindowCommand::Minimize
     );
+    hud.window.minimize();
+    pump_glib_ms(40);
     assert!(!hud.policy.borrow().hud_visible);
     hud.restore_wayland_safe();
     pump_glib_ms(40);

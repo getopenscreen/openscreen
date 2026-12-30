@@ -496,6 +496,21 @@ final class PermissionsAndUpdaterTests: XCTestCase {
     }
 
     @MainActor
+    func testManualCheckingPanelBuildsLocalizedNonBlockingDialog() {
+        let updater = NativeUpdateController()
+        let enPanel = updater.makeManualCheckingPanel(i18n: LocalizationManager(locale: "en"))
+        XCTAssertEqual(enPanel.title, "Check for Updates")
+        XCTAssertEqual(enPanel.level, .floating)
+        XCTAssertFalse(enPanel.hidesOnDeactivate)
+
+        let frPanel = updater.makeManualCheckingPanel(i18n: LocalizationManager(locale: "fr"))
+        XCTAssertEqual(frPanel.title, "Rechercher des mises à jour")
+
+        let faPanel = updater.makeManualCheckingPanel(i18n: LocalizationManager(locale: "fa"))
+        XCTAssertEqual(faPanel.title, "بررسی به‌روزرسانی‌ها")
+    }
+
+    @MainActor
     func testMenuBarAboutActionInvokesStandaloneHandlerWithoutOpeningEditor() throws {
         let menuBar = MenuBarStatusController()
         var aboutCalls = 0

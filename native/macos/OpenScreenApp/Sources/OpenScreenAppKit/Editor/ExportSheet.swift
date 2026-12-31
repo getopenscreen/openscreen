@@ -538,6 +538,7 @@ public final class NativeExportCoordinator: ObservableObject {
     @Published public var shareErrorMessage: String?
     @Published public var shareOAuthMissing: Bool = false
     @Published public var copyFeedbackTag: String?
+    @Published public var copyClipboardSucceeded: Bool = true
 
     private let userDefaults: UserDefaults
     private var exportTask: Task<Void, Never>?
@@ -545,6 +546,7 @@ public final class NativeExportCoordinator: ObservableObject {
     private var exportStartTime: CFTimeInterval = 0
     private var sharePollTask: Task<Void, Never>?
     private var activeShareJob: OpenScreenShareJob?
+    private weak var activeShareServices: AppServicesStore?
 
     public init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
@@ -665,11 +667,40 @@ public final class NativeExportCoordinator: ObservableObject {
         progress = 0.0
     }
 
-    public func cancelShareUpload() {
-        activeShareJob?.cancel()
+    private func cancelAndDrainShareJob() {
+        let job = activeShareJob
+        let services = activeShareServices
         activeShareJob = nil
+        activeShareServices = nil
         sharePollTask?.cancel()
         sharePollTask = nil
+        guard let job else { return }
+        job.cancel()
+        guard let services else { return }
+        // Drain the cancelled job to its terminal snapshot off the main actor so any OAuth
+        // token additions/refreshes/deletions performed before cancellation persist to Keychain
+        // without touching dismissed UI or the clipboard.
+        Task.detached(priority: .utility) {
+            for _ in 0..<250 {
+                guard let snap = try? job.poll() else { break }
+                if snap.phase == .done || snap.phase == .error {
+                    if !snap.updatedVault.isEmpty || !snap.deletedVaultKeys.isEmpty {
+                        await MainActor.run {
+                            services.applyShareVaultDelta(
+                                updatedVault: snap.updatedVault,
+                                deletedVaultKeys: snap.deletedVaultKeys
+                            )
+                        }
+                    }
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+        }
+    }
+
+    public func cancelShareUpload() {
+        cancelAndDrainShareJob()
         sharePhase = .idle
         shareUploadedBytes = 0
         shareTotalBytes = 0
@@ -683,10 +714,7 @@ public final class NativeExportCoordinator: ObservableObject {
         activeRender = nil
         exportTask?.cancel()
         exportTask = nil
-        activeShareJob?.cancel()
-        activeShareJob = nil
-        sharePollTask?.cancel()
-        sharePollTask = nil
+        cancelAndDrainShareJob()
         isExporting = false
         sharePhase = .idle
         progressSnapshot.reset()
@@ -757,7 +785,9 @@ public final class NativeExportCoordinator: ObservableObject {
 
             switch destination {
             case .copyClipboard:
-                if NativeFileActions.copyFileObject(cached.url, isFr: isFr, services: services) {
+                let ok = NativeFileActions.copyFileObject(cached.url, isFr: isFr, services: services)
+                copyClipboardSucceeded = ok
+                if ok {
                     flashCopyFeedback("copyVideo")
                 }
             case .googleDrive:
@@ -820,7 +850,9 @@ public final class NativeExportCoordinator: ObservableObject {
             case .localFile:
                 break
             case .copyClipboard:
-                if NativeFileActions.copyFileObject(renderedURL, isFr: isFr, services: services) {
+                let ok = NativeFileActions.copyFileObject(renderedURL, isFr: isFr, services: services)
+                self.copyClipboardSucceeded = ok
+                if ok {
                     self.flashCopyFeedback("copyVideo")
                 }
             case .googleDrive:
@@ -850,10 +882,7 @@ public final class NativeExportCoordinator: ObservableObject {
         services: AppServicesStore,
         i18n: LocalizationManager
     ) {
-        activeShareJob?.cancel()
-        activeShareJob = nil
-        sharePollTask?.cancel()
-        sharePollTask = nil
+        cancelAndDrainShareJob()
 
         let isFr = i18n.currentLocale.hasPrefix("fr")
         let titleRaw = controller.document.project.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -886,6 +915,7 @@ public final class NativeExportCoordinator: ObservableObject {
                 request: request
             )
             activeShareJob = job
+            activeShareServices = services
 
             sharePollTask = Task { @MainActor [weak self, weak services] in
                 while !Task.isCancelled {
@@ -926,6 +956,7 @@ public final class NativeExportCoordinator: ObservableObject {
                                 self.shareOAuthMissing = snap.oauthMissing ?? false
                             }
                             self.activeShareJob = nil
+                            self.activeShareServices = nil
                             self.sharePollTask = nil
                             return
                         }
@@ -934,6 +965,7 @@ public final class NativeExportCoordinator: ObservableObject {
                         self.sharePhase = .error
                         self.shareErrorMessage = error.localizedDescription
                         self.activeShareJob = nil
+                        self.activeShareServices = nil
                         self.sharePollTask = nil
                         return
                     }
@@ -2078,20 +2110,25 @@ public struct ExportSheetView: View {
 
     private func copyClipboardResultCard(url: URL, palette p: ResolvedThemePalette, isFr: Bool) -> some View {
         let copied = coordinator.copyFeedbackTag == "copyVideo"
+        let copyOk = coordinator.copyClipboardSucceeded
         let shortMeta = shortDurationAndSizeMeta()
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(p.brand)
+                    Image(systemName: copyOk ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(copyOk ? p.brand : p.danger)
                     Text(
-                        isFr
-                            ? "Prêt à coller (⌘V) dans Slack, Discord, Mail, GitHub…"
-                            : "Ready to paste (⌘V) into Slack, Discord, Mail, GitHub…"
+                        copyOk
+                            ? (isFr
+                                ? "Prêt à coller (⌘V) dans Slack, Discord, Mail, GitHub…"
+                                : "Ready to paste (⌘V) into Slack, Discord, Mail, GitHub…")
+                            : (isFr
+                                ? "Fichier prêt — copie dans le presse-papiers échouée, cliquez sur Copier à nouveau"
+                                : "File ready — clipboard copy failed, click Copy again")
                     )
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(p.brand)
+                    .foregroundStyle(copyOk ? p.brand : p.danger)
                 }
                 Spacer()
                 Text(shortMeta)
@@ -2107,7 +2144,9 @@ public struct ExportSheetView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    if NativeFileActions.copyFileObject(url, isFr: isFr, services: services) {
+                    let ok = NativeFileActions.copyFileObject(url, isFr: isFr, services: services)
+                    coordinator.copyClipboardSucceeded = ok
+                    if ok {
                         coordinator.flashCopyFeedback("copyVideo")
                     }
                 } label: {

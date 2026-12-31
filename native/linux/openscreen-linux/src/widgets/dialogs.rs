@@ -1401,9 +1401,25 @@ pub fn build_export_dialog_with_sharing(
     {
         let lp = Rc::clone(&last_exported_path);
         let btn_w = copy_again_btn.downgrade();
+        let title_w = copy_done_title.downgrade();
+        let sub_w = copy_done_sub.downgrade();
         copy_again_btn.connect_clicked(move |_| {
             if let Some(ref p) = *lp.borrow() {
                 if copy_file_to_clipboard(p) {
+                    if let Some(t) = title_w.upgrade() {
+                        t.set_text(if fr {
+                            "Vidéo copiée dans le presse-papiers"
+                        } else {
+                            "Video copied to clipboard"
+                        });
+                    }
+                    if let Some(s) = sub_w.upgrade() {
+                        s.set_text(if fr {
+                            "Prêt à coller (Ctrl+V) dans Slack, Discord, Mail, GitHub…"
+                        } else {
+                            "Ready to paste (Ctrl+V) into Slack, Discord, Mail, GitHub…"
+                        });
+                    }
                     if let Some(b) = btn_w.upgrade() {
                         b.set_label(copy_again_copied);
                     }
@@ -1953,6 +1969,8 @@ pub fn build_export_dialog_with_sharing(
         let ov_close = overlay_close_btn.clone();
         let ov_cancel = overlay_cancel_btn.clone();
         let ov_done = overlay_done_btn.clone();
+        let copy_title_l = copy_done_title.clone();
+        let copy_sub_l = copy_done_sub.clone();
         let meta_l = copy_meta_lbl.clone();
         let path_l = copy_done_path_lbl.clone();
         let lp_ref = Rc::clone(&last_exported_path);
@@ -1962,8 +1980,31 @@ pub fn build_export_dialog_with_sharing(
         );
         let done_lbl = done_close_label_str.clone();
         Rc::new(move |path: PathBuf, video_duration_s: f64| {
-            let _ = copy_file_to_clipboard(&path);
+            let copied_ok = copy_file_to_clipboard(&path);
             *lp_ref.borrow_mut() = Some(path.clone());
+            if copied_ok {
+                copy_title_l.set_text(if fr {
+                    "Vidéo copiée dans le presse-papiers"
+                } else {
+                    "Video copied to clipboard"
+                });
+                copy_sub_l.set_text(if fr {
+                    "Prêt à coller (Ctrl+V) dans Slack, Discord, Mail, GitHub…"
+                } else {
+                    "Ready to paste (Ctrl+V) into Slack, Discord, Mail, GitHub…"
+                });
+            } else {
+                copy_title_l.set_text(if fr {
+                    "Copie dans le presse-papiers impossible"
+                } else {
+                    "Clipboard copy failed"
+                });
+                copy_sub_l.set_text(if fr {
+                    "Fichier prêt, mais le presse-papiers n'est pas disponible — cliquez sur Copier à nouveau."
+                } else {
+                    "File is ready, but the clipboard is unavailable — click Copy again."
+                });
+            }
             let file_size = std::fs::metadata(&path).ok().map(|m| m.len());
             let hms = format_hms(video_duration_s);
             let meta = match file_size.filter(|&sz| sz > 0) {
@@ -2493,20 +2534,19 @@ pub fn build_export_dialog_with_sharing(
                             if let Some(ref hook) = hook_poll {
                                 hook(false);
                             }
+                            if !outcome.cancelled {
+                                st_poll.borrow_mut().record_completed_render(
+                                    fingerprint.clone(),
+                                    out_path_c.clone(),
+                                    outcome.video_duration_s,
+                                    outcome.wall_s,
+                                );
+                            }
                             if outcome.cancelled || exp_cancel_p.load(Ordering::Acquire) {
                                 scrim_p.set_visible(false);
                                 refresh_p();
                             } else {
-                                {
-                                    let mut st = st_poll.borrow_mut();
-                                    st.progress_pct = 100;
-                                    st.record_completed_render(
-                                        fingerprint.clone(),
-                                        out_path_c.clone(),
-                                        outcome.video_duration_s,
-                                        outcome.wall_s,
-                                    );
-                                }
+                                st_poll.borrow_mut().progress_pct = 100;
                                 match dest {
                                     ExportDestination::LocalFile => {
                                         show_local_p(
@@ -4205,9 +4245,9 @@ pub fn build_ai_settings_dialog(
     title_lbl.add_css_class("title-2");
     title_lbl.set_xalign(0.0);
     let sub_lbl = gtk4::Label::new(Some(if fr {
-        "Agents IA, transcription, voix, partage et raccourcis. Vos identifiants restent chiffrés sur cet ordinateur."
+        "Agents IA, transcription, voix, partage et raccourcis. Vos identifiants restent enregistrés localement sur cet ordinateur."
     } else {
-        "AI harnesses, transcription, voice, sharing, and hotkeys. Credentials stay stored securely on this computer."
+        "AI harnesses, transcription, voice, sharing, and hotkeys. Credentials stay stored locally on this computer."
     }));
     sub_lbl.add_css_class("openscreen-muted");
     sub_lbl.set_wrap(true);
@@ -6655,9 +6695,9 @@ pub fn build_ai_settings_dialog(
                 svc_l.set_visible(true);
 
                 priv_l.set_text(if fr {
-                    "Les jetons OAuth restent stockés exclusivement dans Linux Secret Service (aucun serveur OpenScreen). Dissocier révoque uniquement l'accès d'OpenScreen sans vous déconnecter de Google dans votre navigateur."
+                    "Les jetons OAuth sont stockés dans Linux Secret Service (avec un fichier local protégé 0600 si Secret Service est indisponible — aucun serveur OpenScreen). Dissocier supprime immédiatement les jetons locaux et demande la révocation chez Google sans vous déconnecter du navigateur."
                 } else {
-                    "OAuth tokens stay strictly in Linux Secret Service (zero OpenScreen servers). Unlinking removes OpenScreen's access only — it never signs you out of Google in your browser."
+                    "OAuth tokens are stored in Linux Secret Service (falling back to a user-only local file when Secret Service is unavailable — zero OpenScreen servers). Unlinking removes local tokens immediately and requests revocation without signing you out of Google in your browser."
                 });
             } else {
                 badge_l.set_text(if fr { "Non lié" } else { "Not linked" });
@@ -6679,9 +6719,9 @@ pub fn build_ai_settings_dialog(
                     svc_l.set_visible(false);
                 }
                 priv_l.set_text(if fr {
-                    "La connexion s'effectue automatiquement la première fois que vous partagez depuis Exporter et partager. Les jetons OAuth restent dans Linux Secret Service (aucun serveur OpenScreen)."
+                    "La connexion s'effectue automatiquement la première fois que vous partagez depuis Exporter et partager. Les jetons OAuth utilisent Linux Secret Service (ou un fichier local protégé 0600 si Secret Service est indisponible — aucun serveur OpenScreen)."
                 } else {
-                    "Sign-in happens automatically the first time you share from Export & Share. OAuth tokens stay strictly in Linux Secret Service (zero OpenScreen servers)."
+                    "Sign-in happens automatically the first time you share from Export & Share. OAuth tokens use Linux Secret Service (falling back to a user-only local file when Secret Service is unavailable — zero OpenScreen servers)."
                 });
             }
 
@@ -6699,9 +6739,9 @@ pub fn build_ai_settings_dialog(
             let _ = unlink_and_revoke_google_account_async(v_ref.as_ref());
             refresh();
             fb_l.set_text(if fr {
-                "Compte Google dissocié d'OpenScreen et jetons révoqués."
+                "Compte Google dissocié localement d'OpenScreen ; révocation distante demandée."
             } else {
-                "Google account unlinked from OpenScreen and tokens revoked."
+                "Google account unlinked locally from OpenScreen; remote revocation requested."
             });
         });
     }

@@ -221,7 +221,9 @@ impl ZeroCopyGpuPipeline {
                                         }
                                     }
                                     openscreen_app::sharing::ExportDestination::CopyClipboard => {
-                                        if is_gif {
+                                        if state.export_copy_failed {
+                                            if fr { "Copie dans le presse-papiers impossible" } else { "Clipboard copy failed" }
+                                        } else if is_gif {
                                             if fr { "GIF copié dans le presse-papiers" } else { "GIF copied to clipboard" }
                                         } else if fr {
                                             "Vidéo copiée dans le presse-papiers"
@@ -1013,12 +1015,23 @@ impl ZeroCopyGpuPipeline {
                         }
                     }
                     openscreen_app::sharing::ExportDestination::CopyClipboard => {
-                        let bg = self.make_brush(tokens.brand.with_alpha(0.11))?;
-                        let brd = self.make_brush(tokens.brand.with_alpha(0.55))?;
+                        let accent = if state.export_copy_failed {
+                            tokens.danger
+                        } else {
+                            tokens.brand
+                        };
+                        let bg = self.make_brush(accent.with_alpha(0.11))?;
+                        let brd = self.make_brush(accent.with_alpha(0.55))?;
                         self.fill_round(card, 10.0, &bg);
                         self.stroke_round(card, 10.0, &brd, 1.0);
 
-                        let hdr = if fr {
+                        let hdr = if state.export_copy_failed {
+                            if fr {
+                                "Fichier prêt — impossible d'accéder au presse-papiers, cliquez sur Copier à nouveau"
+                            } else {
+                                "File ready — clipboard busy, click Copy again"
+                            }
+                        } else if fr {
                             "✓ Prêt à coller (Ctrl+V) dans Slack, Discord, Mail, GitHub…"
                         } else {
                             "✓ Ready to paste (Ctrl+V) into Slack, Discord, Mail, GitHub…"
@@ -1035,7 +1048,7 @@ impl ZeroCopyGpuPipeline {
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
                             TextAlignKind::Natural,
-                            tokens.brand,
+                            accent,
                             &state.locale,
                         )?;
                         self.draw_text(

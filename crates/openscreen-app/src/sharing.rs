@@ -19,6 +19,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -926,9 +927,46 @@ pub fn save_provider_tokens(
     save_tokens_to_ns(store, provider.vault_namespace(), tokens)
 }
 
+/// Serializes vault disconnect/purge operations against in-flight token refreshes so a refresh
+/// response arriving after an explicit unlink on the same store can never resurrect deleted
+/// credentials.
+static GOOGLE_VAULT_LOCK: Mutex<()> = Mutex::new(());
+
+fn save_refreshed_provider_tokens_checked(
+    store: &dyn SecretStore,
+    provider: ShareProvider,
+    tokens: &GoogleOAuthTokens,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let _guard = GOOGLE_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel.load(Ordering::Acquire) {
+        bail!("Sharing cancelled");
+    }
+    // If the user unlinked this store while the refresh request was in flight, the prior
+    // credentials have been purged under GOOGLE_VAULT_LOCK; refuse to resurrect them.
+    if load_provider_tokens(store, provider)?.is_none() {
+        bail!("Google account was unlinked while refreshing credentials");
+    }
+    save_provider_tokens(store, provider, tokens)
+}
+
+fn save_fresh_oauth_provider_tokens_checked(
+    store: &dyn SecretStore,
+    provider: ShareProvider,
+    tokens: &GoogleOAuthTokens,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let _guard = GOOGLE_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel.load(Ordering::Acquire) {
+        bail!("Sharing cancelled");
+    }
+    save_provider_tokens(store, provider, tokens)
+}
+
 /// Purge a single provider's vault keys (and strip its scope from any legacy key entry
 /// so stale revoked legacy credentials cannot be re-read on subsequent uploads).
 pub fn disconnect_provider_account(store: &dyn SecretStore, provider: ShareProvider) -> Result<()> {
+    let _guard = GOOGLE_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     delete_ns(store, provider.vault_namespace());
     if let Ok(Some(mut legacy)) = load_tokens_from_ns(store, LEGACY_VAULT_NS) {
         if legacy.scopes.remove(provider.required_scope()) {
@@ -955,6 +993,7 @@ pub fn save_google_tokens(store: &dyn SecretStore, tokens: &GoogleOAuthTokens) -
 
 /// Purge all local Google sharing vault entries across Drive, YouTube, and legacy namespaces.
 pub fn disconnect_google_account(store: &dyn SecretStore) -> Result<()> {
+    let _guard = GOOGLE_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for key in ALL_GOOGLE_SHARE_VAULT_KEYS {
         let _ = store.delete_secret(key);
     }
@@ -1359,13 +1398,23 @@ pub fn ensure_google_access_token(
                 return Ok(tokens.access_token.clone());
             }
             if tokens.refresh_token.is_some() {
-                if let RefreshTokenResult::Refreshed(refreshed) =
-                    refresh_google_access_token_classified(endpoints, client, tokens)
-                {
-                    if refreshed.scopes.contains(required) {
-                        save_provider_tokens(store, provider, &refreshed)?;
-                        return Ok(refreshed.access_token);
+                match refresh_google_access_token_classified(endpoints, client, tokens) {
+                    RefreshTokenResult::Refreshed(refreshed) => {
+                        if refreshed.scopes.contains(required) {
+                            save_refreshed_provider_tokens_checked(
+                                store,
+                                provider,
+                                &refreshed,
+                                cancel,
+                            )?;
+                            return Ok(refreshed.access_token);
+                        }
                     }
+                    RefreshTokenResult::Transient(err) => {
+                        // Propagate temporary network/5xx errors without launching a browser sign-in.
+                        return Err(err);
+                    }
+                    RefreshTokenResult::AuthInvalid => {}
                 }
             }
         }
@@ -1393,7 +1442,7 @@ pub fn ensure_google_access_token(
     if fresh.refresh_token.is_none() {
         fresh.refresh_token = existing.and_then(|t| t.refresh_token);
     }
-    save_provider_tokens(store, provider, &fresh)?;
+    save_fresh_oauth_provider_tokens_checked(store, provider, &fresh, cancel)?;
     Ok(fresh.access_token)
 }
 
@@ -1471,6 +1520,7 @@ fn initiate_with_401_recovery(
     store: &dyn SecretStore,
     provider: ShareProvider,
     mut access_token: String,
+    cancel: &AtomicBool,
     mut try_init: impl FnMut(&str) -> Result<UploadInitOutcome>,
 ) -> Result<(String, String)> {
     match try_init(&access_token)? {
@@ -1481,7 +1531,12 @@ fn initiate_with_401_recovery(
                     match refresh_google_access_token_classified(endpoints, client, &existing) {
                         RefreshTokenResult::Refreshed(refreshed) => {
                             if refreshed.scopes.contains(provider.required_scope()) {
-                                save_provider_tokens(store, provider, &refreshed)?;
+                                save_refreshed_provider_tokens_checked(
+                                    store,
+                                    provider,
+                                    &refreshed,
+                                    cancel,
+                                )?;
                                 access_token = refreshed.access_token;
                                 if let UploadInitOutcome::SessionUri(uri) = try_init(&access_token)? {
                                     return Ok((access_token, uri));
@@ -1541,6 +1596,7 @@ fn upload_to_google_drive(
         store,
         ShareProvider::GoogleDrive,
         access_token,
+        cancel,
         |tok| {
             let auth_hdr = format!("Bearer {tok}");
             let init = http_exchange(
@@ -1686,6 +1742,7 @@ fn upload_to_youtube_unlisted(
         store,
         ShareProvider::YouTubeUnlisted,
         access_token,
+        cancel,
         |tok| {
             let auth_hdr = format!("Bearer {tok}");
             let init = http_exchange(
@@ -1728,10 +1785,6 @@ fn upload_to_youtube_unlisted(
         cancel,
         on_progress,
     )?;
-
-    if cancel.load(Ordering::Acquire) {
-        bail!("Upload cancelled");
-    }
 
     on_progress(ShareProgress::Finalizing);
     let val: serde_json::Value = serde_json::from_slice(&final_resp.body)
@@ -1802,12 +1855,14 @@ fn upload_file_resumable_chunks_with_chunk_size(
     on_progress: &mut impl FnMut(ShareProgress),
 ) -> Result<HttpResponse> {
     const MAX_ZERO_PROGRESS_308_RETRIES: u32 = 5;
+    const MAX_TRANSIENT_RECOVERY_ATTEMPTS: u32 = 3;
 
     let mut file = File::open(file_path)
         .with_context(|| format!("Failed to open {} for upload", file_path.display()))?;
     let mut buf = vec![0u8; chunk_size.max(1)];
     let mut offset: u64 = 0;
     let mut zero_progress_retries: u32 = 0;
+    let mut transient_recovery_attempts: u32 = 0;
 
     on_progress(ShareProgress::Uploading {
         uploaded_bytes: 0,
@@ -1835,7 +1890,7 @@ fn upload_file_resumable_chunks_with_chunk_size(
         let submitted_end = offset + (filled as u64);
         let end = submitted_end - 1;
         let range_hdr = format!("bytes {offset}-{end}/{total_bytes}");
-        let resp = http_exchange(
+        let exchange_res = http_exchange(
             "PUT",
             session_uri,
             &[
@@ -1844,7 +1899,52 @@ fn upload_file_resumable_chunks_with_chunk_size(
             ],
             Some(&buf[..filled]),
             Duration::from_secs(180),
-        )?;
+        );
+
+        let is_recoverable_failure = match &exchange_res {
+            Err(_) => true,
+            Ok(resp) => matches!(resp.status, 500 | 502 | 503 | 504),
+        };
+        if is_recoverable_failure {
+            if cancel.load(Ordering::Acquire) {
+                bail!("Upload cancelled");
+            }
+            if transient_recovery_attempts < MAX_TRANSIENT_RECOVERY_ATTEMPTS {
+                transient_recovery_attempts += 1;
+                let backoff_ms = 100u64 << (transient_recovery_attempts - 1);
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+                let status_range = format!("bytes */{total_bytes}");
+                if let Ok(status_resp) = http_exchange(
+                    "PUT",
+                    session_uri,
+                    &[("Content-Range", status_range.as_str())],
+                    None,
+                    Duration::from_secs(30),
+                ) {
+                    if (200..300).contains(&status_resp.status) {
+                        on_progress(ShareProgress::Uploading {
+                            uploaded_bytes: total_bytes,
+                            total_bytes,
+                        });
+                        return Ok(status_resp);
+                    }
+                    if status_resp.status == 308 {
+                        offset = parse_acknowledged_range_next_offset(status_resp.range.as_deref())
+                            .map(|n| n.min(total_bytes))
+                            .unwrap_or(0);
+                        on_progress(ShareProgress::Uploading {
+                            uploaded_bytes: offset,
+                            total_bytes,
+                        });
+                        continue;
+                    }
+                }
+                continue;
+            }
+        }
+
+        let resp = exchange_res?;
+        transient_recovery_attempts = 0;
 
         if (200..300).contains(&resp.status) {
             offset = submitted_end;
@@ -1997,11 +2097,17 @@ pub fn open_url_in_system_browser(url: &str) -> Result<()> {
 fn read_http_request_line(stream: &mut TcpStream, timeout: Duration) -> String {
     const MAX_LINE_BYTES: usize = 8192;
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(timeout));
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::with_capacity(512);
     let mut chunk = [0u8; 512];
     while buf.len() < MAX_LINE_BYTES {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        let _ = stream.set_read_timeout(Some(remaining));
         let max_read = (MAX_LINE_BYTES - buf.len()).min(chunk.len());
         match stream.read(&mut chunk[..max_read]) {
             Ok(0) => break,
@@ -3776,6 +3882,84 @@ mod tests {
         assert!(
             is_provider_connected(&store, ShareProvider::GoogleDrive),
             "transient 5xx from token endpoint must NOT delete valid refresh tokens"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resumable_upload_recovers_after_503_via_status_query() {
+        let payload: Vec<u8> = (b'A'..=b'Z').cycle().take(800).collect();
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-503-recover-test-{}",
+            openscreen_core::store::next_unique_id("r")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("recover.mp4");
+        fs::write(&file_path, &payload).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_ranges = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sr = Arc::clone(&seen_ranges);
+
+        // 1) Chunk 0-399 -> 308 Range: bytes=0-399
+        // 2) Chunk 400-799 -> 503 Service Unavailable (interrupted after server received up to 599)
+        // 3) Recovery probe `Content-Range: bytes */800` -> 308 Range: bytes=0-599
+        // 4) Resumed chunk 600-799 -> 200 OK
+        let srv = std::thread::spawn(move || {
+            for step in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (head, _) = read_http_request(&mut stream);
+                let cr = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-range") {
+                            Some(v.trim().to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default();
+                sr.lock().unwrap().push(cr);
+                let resp = match step {
+                    0 => "HTTP/1.1 308 Resume Incomplete\r\nRange: bytes=0-399\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                    1 => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                    2 => "HTTP/1.1 308 Resume Incomplete\r\nRange: bytes=0-599\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                    _ => {
+                        let b = r#"{"id":"drv_503_recovered"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    }
+                };
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let resp = upload_file_resumable_chunks_with_chunk_size(
+            &format!("http://{addr}/put/recover"),
+            &file_path,
+            "video/mp4",
+            payload.len() as u64,
+            400,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        srv.join().unwrap();
+
+        assert_eq!(resp.status, 200);
+        assert_eq!(
+            *seen_ranges.lock().unwrap(),
+            vec![
+                "bytes 0-399/800",
+                "bytes 400-799/800",
+                "bytes */800",
+                "bytes 600-799/800",
+            ]
         );
         let _ = fs::remove_dir_all(&dir);
     }

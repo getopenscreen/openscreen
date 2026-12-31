@@ -432,14 +432,16 @@ final class EditorModalTests: XCTestCase {
             deletedVaultKeys: [],
             to: store,
             expectedUnlinkGeneration: jobA.unlinkGeneration,
-            jobOrder: jobA.jobOrder
+            jobOrder: jobA.jobOrder,
+            provider: .googleDrive
         )
         services.applyShareVaultDelta(
             updatedVault: [key: "tok-B"],
             deletedVaultKeys: [],
             to: store,
             expectedUnlinkGeneration: jobB.unlinkGeneration,
-            jobOrder: jobB.jobOrder
+            jobOrder: jobB.jobOrder,
+            provider: .googleDrive
         )
         XCTAssertEqual(try store.getSecret(account: key), "tok-B")
 
@@ -451,16 +453,41 @@ final class EditorModalTests: XCTestCase {
             deletedVaultKeys: [],
             to: store,
             expectedUnlinkGeneration: jobD.unlinkGeneration,
-            jobOrder: jobD.jobOrder
+            jobOrder: jobD.jobOrder,
+            provider: .googleDrive
         )
         services.applyShareVaultDelta(
             updatedVault: [key: "tok-C-stale"],
             deletedVaultKeys: [],
             to: store,
             expectedUnlinkGeneration: jobC.unlinkGeneration,
-            jobOrder: jobC.jobOrder
+            jobOrder: jobC.jobOrder,
+            provider: .googleDrive
         )
         XCTAssertEqual(try store.getSecret(account: key), "tok-D")
+
+        // Cross-provider isolation: YouTube job completing first must NOT discard Drive job's tokens.
+        let ytKey = "openscreen.share.google.youtube.access_token"
+        let driveE = services.beginShareJobSession()
+        let ytF = services.beginShareJobSession()
+        services.applyShareVaultDelta(
+            updatedVault: [ytKey: "tok-YT"],
+            deletedVaultKeys: [],
+            to: store,
+            expectedUnlinkGeneration: ytF.unlinkGeneration,
+            jobOrder: ytF.jobOrder,
+            provider: .youtubeUnlisted
+        )
+        services.applyShareVaultDelta(
+            updatedVault: [key: "tok-Drive-E"],
+            deletedVaultKeys: [],
+            to: store,
+            expectedUnlinkGeneration: driveE.unlinkGeneration,
+            jobOrder: driveE.jobOrder,
+            provider: .googleDrive
+        )
+        XCTAssertEqual(try store.getSecret(account: ytKey), "tok-YT")
+        XCTAssertEqual(try store.getSecret(account: key), "tok-Drive-E")
 
         // Unlink invalidation: revoke bumps unlinkGeneration so any pre-unlink job cannot restore tokens.
         let jobBeforeUnlink = services.beginShareJobSession()
@@ -471,7 +498,8 @@ final class EditorModalTests: XCTestCase {
             deletedVaultKeys: [],
             to: store,
             expectedUnlinkGeneration: jobBeforeUnlink.unlinkGeneration,
-            jobOrder: jobBeforeUnlink.jobOrder
+            jobOrder: jobBeforeUnlink.jobOrder,
+            provider: .googleDrive
         )
         XCTAssertNil(try store.getSecret(account: key))
     }

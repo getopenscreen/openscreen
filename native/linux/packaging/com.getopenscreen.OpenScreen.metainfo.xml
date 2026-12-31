@@ -35,6 +35,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.20" date="2026-12-31">
+      <description>
+        <p>Add zero-server native Google Drive and YouTube Unlisted sharing across Windows, macOS, and Linux with OS credential vault storage, Brand Account scope isolation, resumable upload recovery (401 token refresh, 308 range resume, 503 session resume), MP4 +faststart web-playback optimization, unified Export &amp; Share dialog and Settings Sharing tab with custom OAuth JSON import, updated Privacy Policy and Terms legal links, and full cross-platform parity contracts.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.19" date="2026-12-31">
       <description>
         <p>Flatten Windows primary CTAs (Export and Start Recording) without offset glow or specular rims and unify dark accent ink; soften header and floating Dark-mode borders; center Windows frameless caption buttons into balanced 40x30 rounded pills with crisp rounded hover/press fills and exact geometric glyph centering; fix instant hover repaints across adjacent Windows Editor buttons and add tactile pressed (:active) feedback across Windows, macOS, and Linux.</p>

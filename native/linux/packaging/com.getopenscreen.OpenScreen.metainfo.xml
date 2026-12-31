@@ -35,6 +35,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.19" date="2026-12-31">
+      <description>
+        <p>Flatten Windows primary CTAs (Export and Start Recording) without offset glow or specular rims and unify dark accent ink; soften header and floating Dark-mode borders; center Windows frameless caption buttons into balanced 40x30 rounded pills with crisp rounded hover/press fills and exact geometric glyph centering; fix instant hover repaints across adjacent Windows Editor buttons and add tactile pressed (:active) feedback across Windows, macOS, and Linux.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.18" date="2026-12-30">
       <description>
         <p>Wrap long Windows HUD tooltips inside HUD bounds in both horizontal and vertical modes with zero clipping; preserve a single OS Taskbar/Dock icon when hiding or minimizing the HUD across Windows, macOS, and Linux (with Wayland/X11 unminimize cleanup and macOS startup Dock registration + HUD persistence on deactivate); open standalone foreground About OpenScreen and Diagnostics confirmation windows from the tray without launching the Editor or unhiding the HUD; and present immediate foreground Check for Updates feedback dialogs (Checking to Up to date, Ready/Available, Blocked, or Error without false up-to-date alerts) with active-recording quit guards and keyboard/screen-reader accessibility across all three operating systems.</p>

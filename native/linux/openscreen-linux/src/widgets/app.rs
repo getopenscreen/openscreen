@@ -63,9 +63,9 @@ use crate::ui_state::{
 use crate::video_player::AsyncVideoDecodeWorker;
 use crate::widgets::chat_panel::{ChatPanelDeps, ChatStripPanelWidget};
 use crate::widgets::dialogs::{
-    build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog_with_options,
+    build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog_with_sharing,
     build_recordings_manager_dialog, build_shortcuts_dialog, build_whisper_download_opt_in_dialog,
-    gdk_key_to_keycode, AiSettingsDialogDeps, AiSettingsTab, EditClipDialogDeps,
+    gdk_key_to_keycode, AiSettingsDialogDeps, AiSettingsTab, EditClipDialogDeps, ExportDialogDeps,
     RecordingsDialogDeps,
 };
 use crate::widgets::header_bar::{HeaderBarCallbacks, HeaderBarWidget};
@@ -623,6 +623,7 @@ pub struct OpenScreenAppWindow {
     pub mode_stack: gtk4::Stack,
     pub shortcuts: Rc<RefCell<ShortcutMap>>,
     pub settings: Rc<RefCell<PersistedNativeSettings>>,
+    pub vault: Rc<LinuxSecretServiceStore>,
     pub mcp_runtime: Rc<RefCell<McpRuntimeController>>,
     pub audio_worker: Rc<LiveAudioWorker>,
     pub compositor_worker: Rc<AsyncCompositorWorker>,
@@ -3173,6 +3174,7 @@ impl OpenScreenAppWindow {
                 on_export: {
                     let doc_ref = Rc::clone(&doc);
                     let exp_ref = Rc::clone(&export_state);
+                    let vault_ref = Rc::clone(&vault);
                     let settings_ref = Rc::clone(&settings);
                     let cfg_dir = config_dir.clone();
                     let comp_ref = Rc::clone(&compositor_worker);
@@ -3189,22 +3191,25 @@ impl OpenScreenAppWindow {
                             prev.close();
                         }
                         exp_ref.borrow_mut().export_credit = settings_ref.borrow().export_credit;
-                        let dlg = build_export_dialog_with_options(
-                            Rc::clone(&doc_ref),
-                            Rc::clone(&exp_ref),
+                        let dlg = build_export_dialog_with_sharing(
+                            ExportDialogDeps {
+                                doc: Rc::clone(&doc_ref),
+                                export_state: Rc::clone(&exp_ref),
+                                vault: Rc::clone(&vault_ref),
+                                on_export_active: Some(Rc::clone(&export_hook)),
+                                on_export_credit_changed: Some({
+                                    let s_cb = Rc::clone(&settings_ref);
+                                    let comp_cb = Rc::clone(&comp_ref);
+                                    let clk_cb = Rc::clone(&start_clk);
+                                    Rc::new(move |enabled| {
+                                        s_cb.borrow_mut().export_credit = enabled;
+                                        comp_cb.set_export_credit(enabled);
+                                        clk_cb();
+                                    })
+                                }),
+                                config_dir: cfg_dir.clone(),
+                            },
                             &cat_ref.borrow(),
-                            Some(Rc::clone(&export_hook)),
-                            Some({
-                                let s_cb = Rc::clone(&settings_ref);
-                                let comp_cb = Rc::clone(&comp_ref);
-                                let clk_cb = Rc::clone(&start_clk);
-                                Rc::new(move |enabled| {
-                                    s_cb.borrow_mut().export_credit = enabled;
-                                    comp_cb.set_export_credit(enabled);
-                                    clk_cb();
-                                })
-                            }),
-                            cfg_dir.clone(),
                         );
                         present_responsive_dialog(&dlg, &parent);
                         *ad_ref.borrow_mut() = Some(dlg);
@@ -3336,6 +3341,7 @@ impl OpenScreenAppWindow {
             let sec_ref = Rc::clone(&timeline_sec);
             let sc_ref = Rc::clone(&shortcuts);
             let open_cb = Rc::clone(&do_open_project);
+            let prefs_cb = Rc::clone(&open_preferences);
             let insp_ref = Rc::clone(&inspector);
             let doc_ref = Rc::clone(&doc);
             let hist_ref = Rc::clone(&history);
@@ -3351,6 +3357,10 @@ impl OpenScreenAppWindow {
                 }
                 if ctrl_down && (keyval == gdk::Key::o || keyval == gdk::Key::O) {
                     open_cb();
+                    return gtk4::glib::Propagation::Stop;
+                }
+                if ctrl_down && !shift_down && !alt_down && keyval == gdk::Key::comma {
+                    prefs_cb();
                     return gtk4::glib::Propagation::Stop;
                 }
                 // Let text inputs own normal typing, Space, Backspace, and their own Ctrl+Z
@@ -3719,6 +3729,7 @@ impl OpenScreenAppWindow {
             mode_stack,
             shortcuts,
             settings,
+            vault,
             mcp_runtime,
             audio_worker,
             compositor_worker,
@@ -4048,8 +4059,8 @@ fn build_wordmark_overlay_card() -> gtk4::Box {
     add_item(&inner, VectorIcon::HardDrive, "Manage recordings", None);
     add_item(&inner, VectorIcon::Save, "Save project", None);
     inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    add_item(&inner, VectorIcon::Settings, "Settings…", Some("Ctrl+,"));
     add_item(&inner, VectorIcon::Keyboard, "Keyboard Shortcuts", None);
-    add_item(&inner, VectorIcon::Sparkles, "AI settings", None);
     add_item(&inner, VectorIcon::Moon, "Switch to dark theme", None);
     add_item(
         &inner,

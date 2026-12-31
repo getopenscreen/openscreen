@@ -343,6 +343,7 @@ mod tests {
             output_path: "demo.gif".into(),
             progress_pct: 0,
             exporting: false,
+            ..ExportDialogState::default()
         };
         let gif_plan = gif_state.build_core_export_plan(&doc).unwrap();
         assert!(gif_plan.ffmpeg_args.contains(&"gif".to_string()));

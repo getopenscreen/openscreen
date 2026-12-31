@@ -469,8 +469,18 @@ fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
         );
     }
 
-    // 3. AI Settings dialog exposes the 4 canonical tabs (ACP Harness, MCP, Transcription,
-    //    Voice, Lip-Sync & Translation) and the `settings-acp-harness` container.
+    // 3. Promoted TopBar Settings gear button & unified 6-tab Settings dialog (ACP Harness, MCP,
+    //    Transcription, Voice, Lip-Sync & Translation, Sharing, Hotkeys).
+    assert_eq!(win.header.prefs_btn.widget_name(), "topbar-settings-btn");
+    assert!(
+        win.header.prefs_btn.get_visible(),
+        "Promoted TopBar Settings button must be visible"
+    );
+    assert_eq!(
+        win.header.prefs_btn.tooltip_text().as_deref(),
+        Some("Settings (Ctrl+,)")
+    );
+
     let vault = Rc::new(LinuxSecretServiceStore::new(
         "openscreen-gtk-acp-test",
         root.join("vault.json"),
@@ -493,20 +503,35 @@ fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
         },
         &catalog,
     );
-    let child = ai_dlg.child().expect("AiSettingsDialog child");
+    assert_eq!(ai_dlg.title().as_str(), "Settings");
+    let child = ai_dlg.child().expect("SettingsDialog child");
     let mut dlg_widgets = Vec::new();
     collect_widgets(&child, &mut dlg_widgets);
     assert!(
         dlg_widgets
             .iter()
             .any(|w| w.widget_name() == "settings-acp-harness"),
-        "AiSettingsDialog must expose `settings-acp-harness`"
+        "SettingsDialog must expose `settings-acp-harness`"
+    );
+    assert!(
+        dlg_widgets
+            .iter()
+            .any(|w| w.widget_name() == "settings-sharing-tab"),
+        "SettingsDialog must expose `settings-sharing-tab`"
+    );
+    let unlink_btn = dlg_widgets
+        .iter()
+        .find(|w| w.widget_name() == "settings-sharing-unlink-btn")
+        .expect("SettingsDialog must expose `settings-sharing-unlink-btn`");
+    assert!(
+        !unlink_btn.get_visible(),
+        "Unlink Google button must stay hidden when no Google account is linked"
     );
     assert!(
         dlg_widgets
             .iter()
             .any(|w| w.widget_name() == "dlg.settings.hotkeys"),
-        "AiSettingsDialog must expose `dlg.settings.hotkeys`"
+        "SettingsDialog must expose `dlg.settings.hotkeys`"
     );
     let tab_labels: Vec<String> = dlg_widgets
         .iter()
@@ -520,14 +545,85 @@ fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
         "MCP",
         "Transcription",
         "Voice, Lip-Sync & Translation",
+        "Sharing",
         "Hotkeys",
     ] {
         assert!(
             tab_labels.iter().any(|l| l == expected_tab),
-            "AiSettingsDialog missing canonical tab `{expected_tab}`; got: {tab_labels:?}"
+            "SettingsDialog missing canonical tab `{expected_tab}`; got: {tab_labels:?}"
         );
     }
     finish_unpresented_dialog(ai_dlg);
+
+    // 3b. Linked Google Drive account -> Settings Sharing tab shows Unlink button; clicking it
+    //     purges the vault synchronously and hides the Unlink button immediately.
+    {
+        use openscreen_app::sharing::{
+            is_provider_connected, save_provider_tokens, GoogleOAuthTokens, ShareProvider,
+            GOOGLE_DRIVE_SCOPE,
+        };
+        use openscreen_linux::widgets::dialogs::AiSettingsTab;
+        use std::collections::BTreeSet;
+
+        let mut scopes = BTreeSet::new();
+        scopes.insert(GOOGLE_DRIVE_SCOPE.to_string());
+        save_provider_tokens(
+            vault.as_ref(),
+            ShareProvider::GoogleDrive,
+            &GoogleOAuthTokens {
+                access_token: "test-drive-acc".into(),
+                refresh_token: None,
+                expires_at_epoch_sec: 4_000_000_000,
+                scopes,
+            },
+        )
+        .unwrap();
+        assert!(is_provider_connected(
+            vault.as_ref(),
+            ShareProvider::GoogleDrive
+        ));
+
+        let sharing_dlg = build_ai_settings_dialog(
+            AiSettingsDialogDeps {
+                vault: Rc::clone(&vault),
+                settings: Rc::clone(&settings),
+                legacy_bundle: Rc::new(RefCell::new(LinuxPreferencesBundle::default())),
+                mcp_runtime: Rc::new(RefCell::new(McpRuntimeController::new(root.clone()))),
+                doc: Rc::clone(&win.doc),
+                shortcuts: Rc::clone(&win.shortcuts),
+                config_dir: cfg.clone(),
+                on_doc_changed: Rc::new(|| {}),
+                on_ai_settings_changed: Rc::new(|| {}),
+                initial_tab: AiSettingsTab::Sharing,
+            },
+            &catalog,
+        );
+        let sharing_child = sharing_dlg.child().expect("Settings Sharing child");
+        let mut sharing_widgets = Vec::new();
+        collect_widgets(&sharing_child, &mut sharing_widgets);
+        let unlink_btn = sharing_widgets
+            .iter()
+            .find_map(|w| {
+                (w.widget_name() == "settings-sharing-unlink-btn")
+                    .then(|| w.downcast_ref::<gtk4::Button>().cloned())
+                    .flatten()
+            })
+            .expect("Unlink Google button in Settings -> Sharing");
+        assert!(
+            unlink_btn.get_visible(),
+            "Unlink Google button must be visible when Google Drive is linked"
+        );
+        unlink_btn.emit_clicked();
+        assert!(
+            !is_provider_connected(vault.as_ref(), ShareProvider::GoogleDrive),
+            "Clicking Unlink Google must purge vault immediately"
+        );
+        assert!(
+            !unlink_btn.get_visible(),
+            "Unlink Google button must hide immediately after unlinking"
+        );
+        finish_unpresented_dialog(sharing_dlg);
+    }
 
     // 4. Clean disconnect & shutdown are idempotent with zero panics or leaks.
     win.chat.disconnect();
@@ -2362,26 +2458,69 @@ fn check_rc15_precut_defect_regressions(app: &adw::Application) {
         Some("Import audio file")
     );
 
-    // Defect #6 (Export dialog output path Entry unclipped at 1320x790).
-    let export_dlg = build_export_dialog(
-        Rc::clone(&win.doc),
-        Rc::new(RefCell::new(ExportDialogState::default())),
-        &en,
-    );
+    // Option C v5 Export & Share dialog: responsive sizing, direct footer actions, smart-cache
+    // live invalidation, and zero legacy X share controls.
+    std::fs::create_dir_all(&root).unwrap();
+    let cached_file = root.join("cached_render.mp4");
+    std::fs::write(&cached_file, b"mock-mp4").unwrap();
+    let exp_state = Rc::new(RefCell::new(ExportDialogState::default()));
+    {
+        let fp = exp_state.borrow().current_render_fingerprint(&win.doc.borrow());
+        exp_state
+            .borrow_mut()
+            .record_completed_render(fp, cached_file.clone(), 10.0, 1.2);
+    }
+    let export_dlg = build_export_dialog(Rc::clone(&win.doc), Rc::clone(&exp_state), &en);
     assert!(
         export_dlg.content_height() >= 600 && export_dlg.content_height() <= 624,
-        "Export dialog content_height ({}) should give output path full room while fitting 1024x680",
+        "Export & Share dialog content_height ({}) must fit 1024x680 cleanly",
         export_dlg.content_height()
     );
     let mut exp_widgets = Vec::new();
     collect_widgets(&export_dlg.child().unwrap(), &mut exp_widgets);
-    let dest_entry = exp_widgets
-        .iter()
-        .find_map(|w| w.downcast_ref::<gtk4::Entry>().cloned())
-        .expect("Export dialog must contain output path Entry");
+    for required_name in [
+        "export-copy-action-btn",
+        "export-drive-action-btn",
+        "export-copy-video-btn",
+        "export-copy-path-btn",
+        "export-smart-cache-banner",
+    ] {
+        assert!(
+            exp_widgets.iter().any(|w| w.widget_name() == required_name),
+            "Export & Share dialog missing required widget `{required_name}`"
+        );
+    }
     assert!(
-        dest_entry.height_request() >= 36 && !dest_entry.vexpands(),
-        "Export output path Entry must have explicit >=36px height and non-expanding vertical layout"
+        !exp_widgets
+            .iter()
+            .any(|w| w.widget_name() == "export-share-on-x-btn"),
+        "Export & Share dialog must never contain legacy X share button"
+    );
+    let cache_banner = exp_widgets
+        .iter()
+        .find(|w| w.widget_name() == "export-smart-cache-banner")
+        .unwrap();
+    assert!(
+        cache_banner.get_visible(),
+        "Smart-cache banner must be visible when cached render matches current settings"
+    );
+    let credit_sw = exp_widgets
+        .iter()
+        .find_map(|w| {
+            (w.widget_name() == "export-made-with-credit-switch")
+                .then(|| w.downcast_ref::<gtk4::Switch>().cloned())
+                .flatten()
+        })
+        .expect("Made with OpenScreen credit switch");
+    credit_sw.set_active(true);
+    assert!(
+        !cache_banner.get_visible(),
+        "Toggling Made with OpenScreen credit must immediately invalidate smart-cache banner"
+    );
+    credit_sw.set_active(false);
+    assert!(
+        cache_banner.get_visible(),
+        "Restoring matching settings must re-enable smart-cache banner"
     );
     finish_unpresented_dialog(export_dlg);
 

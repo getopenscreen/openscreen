@@ -454,6 +454,22 @@ pub const LOUDNESS_TARGET_LUFS: f64 = -16.0;
 /// room noise (a microphone left open over a silent demo) would otherwise come out as loud
 /// hiss; a voice quieter than −28 LUFS lands below the target instead.
 pub const LOUDNESS_MAX_BOOST_DB: f64 = 12.0;
+/// Most the normalisation will lower a file. A brief over-range spike in float audio can
+/// otherwise read as extreme integrated loudness and attenuate the whole recording far
+/// below audibility. 18 dB leaves headroom for a hot source targeting the -23 LUFS
+/// broadcast preset, while still flooring the cut.
+pub const LOUDNESS_MAX_ATTENUATION_DB: f64 = 18.0;
+
+/// A sample safe to feed the K-weighting filter: over-range float audio clips at
+/// 0 dBFS, as an ordinary player clips it, and a non-finite sample becomes silence
+/// instead of poisoning the IIR filter state for the rest of the file.
+fn sanitised_sample(sample: f32) -> f64 {
+    if sample.is_finite() {
+        f64::from(sample.clamp(-1.0, 1.0))
+    } else {
+        0.0
+    }
+}
 
 /// ITU-R BS.1770-4 K-weighting at 48 kHz — the pre-filter's high shelf, then the RLB
 /// high-pass — as `[b0, b1, b2, a1, a2]`.
@@ -495,7 +511,7 @@ impl LoudnessMeter {
     #[inline]
     fn push_stereo_sample(&mut self, left: f32, right: f32) {
         let mut energy = 0.0f64;
-        for (sample, state) in [f64::from(left), f64::from(right)]
+        for (sample, state) in [sanitised_sample(left), sanitised_sample(right)]
             .into_iter()
             .zip(self.state.iter_mut())
         {
@@ -523,7 +539,7 @@ impl LoudnessMeter {
             let mut energy = 0.0f64;
             for (channel, state) in self.state.iter_mut().enumerate() {
                 let sample = pcm.get(channel).and_then(|plane| plane.get(index));
-                let mut x = f64::from(sample.copied().unwrap_or(0.0));
+                let mut x = sanitised_sample(sample.copied().unwrap_or(0.0));
                 for (c, z) in K_WEIGHTING.iter().zip(state.iter_mut()) {
                     let y = c[0] * x + z[0];
                     z[0] = c[1] * x - c[3] * y + z[1];
@@ -615,7 +631,7 @@ fn loudness_gain_for(loudness: Option<f64>) -> f32 {
 /// A preset changes only the target level, not the source measurement or boost cap.
 pub fn loudness_gain_for_target(loudness: Option<f64>, target_lufs: f64) -> f32 {
     loudness.map_or(0.0, |lufs| {
-        (target_lufs - lufs).min(LOUDNESS_MAX_BOOST_DB) as f32
+        (target_lufs - lufs).clamp(-LOUDNESS_MAX_ATTENUATION_DB, LOUDNESS_MAX_BOOST_DB) as f32
     })
 }
 
@@ -3537,6 +3553,38 @@ mod tests {
         // A room-noise recording at −50 LUFS is raised 12 dB, not 34.
         assert_eq!(loudness_gain_for(Some(-50.0)), LOUDNESS_MAX_BOOST_DB as f32);
         assert_eq!(loudness_gain_for(None), 0.0);
+        // An extreme reading is cut 18 dB, not 24: the attenuation has a floor too,
+        // with headroom for a hot source targeting the -23 LUFS broadcast preset.
+        assert_eq!(
+            loudness_gain_for(Some(8.0)),
+            -(LOUDNESS_MAX_ATTENUATION_DB as f32)
+        );
+        assert_eq!(
+            loudness_gain_for_target(Some(-5.0), -23.0),
+            -(LOUDNESS_MAX_ATTENUATION_DB as f32)
+        );
+    }
+
+    #[test]
+    fn an_over_range_or_non_finite_spike_does_not_dominate_the_whole_file() {
+        // A normal take with a 20 ms burst of extreme float samples in one channel,
+        // as in issue #1890, plus non-finite samples: the burst clips at 0 dBFS and
+        // the non-finite samples read as silence, so the measured loudness stays
+        // near the take's own level instead of poisoning the filter.
+        let mut pcm = tone_segments(&[(-23.0, 10.0)]);
+        let start = 48000 * 5;
+        for sample in &mut pcm[0][start..start + 960] {
+            *sample = 433.49;
+        }
+        pcm[1][start] = f32::NAN;
+        pcm[1][start + 1] = f32::INFINITY;
+        let measured = loudness_of(&pcm).expect("the take has a loudness");
+        assert!(measured.is_finite());
+        assert!(
+            measured < -16.0,
+            "spike pushed loudness to {measured:.2} LUFS"
+        );
+        assert!(loudness_gain_for(Some(measured)) > -18.0);
     }
 
     #[test]

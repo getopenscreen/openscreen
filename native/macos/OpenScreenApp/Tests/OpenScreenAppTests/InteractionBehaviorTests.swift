@@ -2715,6 +2715,11 @@ final class InteractionBehaviorTests: XCTestCase {
                 XCTAssertLessThanOrEqual(geom.x, enc.maxX + 0.5, "\(item.text) / \(item.word)")
                 return geom.x
             }
+            // Shaping can repeat intermediate positions, but the word must advance overall.
+            let start = try XCTUnwrap(xs.first)
+            let end = try XCTUnwrap(xs.last)
+            let advance = item.expectRTL ? start - end : end - start
+            XCTAssertGreaterThan(advance, 0.01, "Word \(item.word) must advance in its reading direction: \(xs)")
             for i in 1..<xs.count {
                 if item.expectRTL {
                     XCTAssertLessThanOrEqual(xs[i], xs[i - 1] + 0.01, "RTL word \(item.word) must progress right-to-left: \(xs)")

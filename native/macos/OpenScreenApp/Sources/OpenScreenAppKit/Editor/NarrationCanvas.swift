@@ -416,15 +416,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
 
         let paraStyle = trimmedSub.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         let baseDir = paraStyle?.baseWritingDirection ?? .natural
-        let lineIsRTL: Bool
-        switch baseDir {
-        case .rightToLeft:
-            lineIsRTL = true
-        case .leftToRight:
-            lineIsRTL = false
-        default:
-            lineIsRTL = (paraStyle?.alignment == .right)
-        }
+        let lineIsRTL = baseDir == .rightToLeft || (baseDir != .leftToRight && paraStyle?.alignment == .right)
         let trailingWS = lineIsRTL ? CGFloat(CTLineGetTrailingWhitespaceWidth(ctLine)) : 0
         let lineStartX = origin.x + lineUsed.minX + container.lineFragmentPadding + trailingWS
 
@@ -459,22 +451,17 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         var bSec: CGFloat = 0
         let aPri = CTLineGetOffsetForStringIndex(ctLine, clusterStart, &aSec)
         let bPri = CTLineGetOffsetForStringIndex(ctLine, clusterEnd, &bSec)
-        let ax: CGFloat
-        let bx: CGFloat
-        if clusterStart == runRange.location && clusterEnd == NSMaxRange(runRange) {
+        let startsRun = clusterStart == runRange.location
+        let endsRun = clusterEnd == NSMaxRange(runRange)
+        var ax = aPri
+        var bx = bPri
+        if startsRun && endsRun {
             ax = runIsRTL ? max(aPri, aSec) : min(aPri, aSec)
             bx = runIsRTL ? min(bPri, bSec) : max(bPri, bSec)
-        } else if clusterStart == runRange.location {
-            let inner = bPri
-            ax = abs(aPri - inner) <= abs(aSec - inner) ? aPri : aSec
-            bx = inner
-        } else if clusterEnd == NSMaxRange(runRange) {
-            let inner = aPri
-            ax = inner
-            bx = abs(bPri - inner) <= abs(bSec - inner) ? bPri : bSec
-        } else {
-            ax = aPri
-            bx = bPri
+        } else if startsRun {
+            ax = abs(aPri - bPri) <= abs(aSec - bPri) ? aPri : aSec
+        } else if endsRun {
+            bx = abs(bPri - aPri) <= abs(bSec - aPri) ? bPri : bSec
         }
         return (lineStartX + ax + (bx - ax) * subFrac, line)
     }

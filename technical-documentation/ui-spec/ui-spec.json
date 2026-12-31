@@ -1679,7 +1679,7 @@
     {
       "id": "modals",
       "title": "Modals & Secondary Windows",
-      "description": "Export & Share dialog, Settings (5 tabs), Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.",
+      "description": "Export & Share dialog, Settings (6 tabs), Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.",
       "controls": [
         {
           "id": "dlg.export.mp4_options",

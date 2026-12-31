@@ -440,7 +440,7 @@ pub fn canonical_ui_spec() -> UiSpecDocument {
         UiSurfaceSpec {
             id: "modals".into(),
             title: "Modals & Secondary Windows".into(),
-            description: "Export & Share dialog, Settings (5 tabs), Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.".into(),
+            description: "Export & Share dialog, Settings (6 tabs), Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.".into(),
             controls: vec![
                 ctrl("dlg.export.mp4_options", "Export", "MP4 quality (720p/1080p/Source) + FPS (24/30/60)", None, Dropdown, All, &[Always], &["720p", "1080p", "Source"], None),
                 ctrl("dlg.export.gif_options", "Export", "GIF size + canonical FPS (15/20/25/30) + Loop", None, Dropdown, All, &[Always], &["15", "20", "25", "30"], Some("Must use identical 15/20/25/30 FPS on all 3 OSes")),

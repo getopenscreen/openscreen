@@ -1728,19 +1728,43 @@ public final class AppServicesStore: ObservableObject {
         defer { shareRevoking = false }
 
         let vault = readShareVaultSnapshot(from: target)
+        // Purge local Keychain credentials immediately BEFORE awaiting remote revocation so
+        // quitting or offline errors never leave credentials behind.
+        var deleteErrors: [Error] = []
+        for key in OpenScreenShareVaultKeys.all {
+            do {
+                try target.deleteSecret(account: key)
+            } catch {
+                deleteErrors.append(error)
+            }
+        }
+        refreshShareStatus(from: target)
+        credentialsRevision &+= 1
+
         let result = await Task.detached(priority: .userInitiated) {
             try? OpenScreenAppServices.shareRevoke(vault: vault)
         }.value
 
-        let keysToDelete = result?.deletedVaultKeys ?? OpenScreenShareVaultKeys.all
-        for key in Set(keysToDelete).union(OpenScreenShareVaultKeys.all) {
-            try? target.deleteSecret(account: key)
+        if let extraKeys = result?.deletedVaultKeys {
+            for key in Set(extraKeys).subtracting(OpenScreenShareVaultKeys.all) {
+                do {
+                    try target.deleteSecret(account: key)
+                } catch {
+                    deleteErrors.append(error)
+                }
+            }
+            refreshShareStatus(from: target)
+            credentialsRevision &+= 1
         }
-        refreshShareStatus(from: target)
-        credentialsRevision &+= 1
-        lastStatusMessage = isFr
-            ? "Liaison Google supprimée d’OpenScreen"
-            : "Google account unlinked from OpenScreen"
+        if let firstErr = deleteErrors.first {
+            lastStatusMessage = isFr
+                ? "Impossible de supprimer certains identifiants du trousseau : \(firstErr.localizedDescription)"
+                : "Could not remove some credentials from Keychain: \(firstErr.localizedDescription)"
+        } else {
+            lastStatusMessage = isFr
+                ? "Liaison Google supprimée d’OpenScreen"
+                : "Google account unlinked from OpenScreen"
+        }
         return result
     }
 

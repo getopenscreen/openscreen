@@ -1874,7 +1874,13 @@ fn copy_file_to_windows_clipboard(path: &Path) -> Result<()> {
     let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Strip extended-length `\\?\` prefix so Explorer/Slack/Chromium accept the path cleanly.
     let raw = abs.to_string_lossy();
-    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let clean: std::borrow::Cow<'_, str> = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(format!(r"\\{unc}"))
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(stripped)
+    } else {
+        std::borrow::Cow::Borrowed(raw.as_ref())
+    };
     let mut wide: Vec<u16> = clean.encode_utf16().collect();
     wide.push(0); // path NUL terminator
     wide.push(0); // double-NUL end of file list
@@ -4405,9 +4411,14 @@ impl Win32PilotSession {
                 {
                     self.ctx.export_ctrl = None;
                 }
+                let was_cancel_pending = self.ctx.state.export_cancel_pending;
                 self.ctx.state.export_running = false;
                 self.ctx.state.export_cancel_pending = false;
-                self.ctx.state.export_phase = ExportPhase::Done;
+                self.ctx.state.export_phase = if was_cancel_pending {
+                    ExportPhase::Idle
+                } else {
+                    ExportPhase::Done
+                };
                 self.ctx.state.export_pending_destination = None;
                 self.ctx.state.dialog_scroll_y = 0.0;
                 self.ctx.state.focused_input = None;
@@ -4424,21 +4435,35 @@ impl Win32PilotSession {
                 if let Some(out_p) = job.last_output_path.take() {
                     self.ctx.state.export_last_output_path = Some(out_p);
                 }
-                self.ctx.state.successful_exports =
-                    self.ctx.state.successful_exports.saturating_add(1);
-                self.ctx.state.export_star_prompt_visible =
-                    crate::settings_store::offers_star_prompt(
-                        self.ctx.state.successful_exports,
-                        self.ctx.state.star_prompt_dismissed,
-                        self.ctx.capture.is_some(),
-                    );
-                persist_after_export = true;
+                if !was_cancel_pending {
+                    self.ctx.state.successful_exports =
+                        self.ctx.state.successful_exports.saturating_add(1);
+                    self.ctx.state.export_star_prompt_visible =
+                        crate::settings_store::offers_star_prompt(
+                            self.ctx.state.successful_exports,
+                            self.ctx.state.star_prompt_dismissed,
+                            self.ctx.capture.is_some(),
+                        );
+                    persist_after_export = true;
+                }
                 finish_export_pause = true;
-                if completed_dest != openscreen_app::sharing::ExportDestination::LocalFile {
+                if !was_cancel_pending
+                    && completed_dest != openscreen_app::sharing::ExportDestination::LocalFile
+                {
                     chain_after_export = Some(completed_dest);
                 }
-                self.ctx.state.status_banner = Some(done_msg.clone());
-                self.ctx.state.export_status_text = Some(done_msg);
+                if was_cancel_pending {
+                    self.ctx.state.status_banner = Some(
+                        self.ctx
+                            .state
+                            .tr("editor.exportDialog.cancelled", "Export cancelled")
+                            .to_string(),
+                    );
+                    self.ctx.state.export_status_text = None;
+                } else {
+                    self.ctx.state.status_banner = Some(done_msg.clone());
+                    self.ctx.state.export_status_text = Some(done_msg);
+                }
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             } else if job.running {

@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use openscreen_core::ai_http::{parse_http_url, ParsedHttpUrl};
+use openscreen_core::audio_live::project_doc_raw_to_programme_sec;
 use openscreen_core::document::AxcutDocument;
 use openscreen_core::markers::project_timeline_markers;
 use openscreen_core::secrets::{SecretStore, SecretString};
@@ -128,6 +129,7 @@ pub fn is_youtube_share_enabled() -> bool {
 #[serde(rename_all = "kebab-case")]
 pub enum ShareProvider {
     GoogleDrive,
+    #[serde(rename = "youtube-unlisted", alias = "you-tube-unlisted")]
     YouTubeUnlisted,
 }
 
@@ -547,7 +549,9 @@ pub fn build_youtube_description(doc: &AxcutDocument) -> String {
             if label.is_empty() {
                 return None;
             }
-            let sec = m.raw_sec.max(0.0).round() as u64;
+            let sec = project_doc_raw_to_programme_sec(doc, m.raw_sec)
+                .max(0.0)
+                .round() as u64;
             Some((sec, format_chapter_timestamp(sec), label))
         })
         .collect();
@@ -1128,12 +1132,8 @@ pub fn run_google_oauth_loopback(
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req.lines().next().unwrap_or("");
-                match parse_oauth_callback_request_line(first_line) {
+                let first_line = read_http_request_line(&mut stream, Duration::from_secs(5));
+                match parse_oauth_callback_request_line(&first_line) {
                     OAuthCallbackResult::Ignore => {
                         let _ = stream.write_all(
                             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1223,16 +1223,20 @@ fn exchange_google_auth_code(
     parse_google_token_response(&resp, requested_scopes, None)
 }
 
-fn refresh_google_access_token(
+enum RefreshTokenResult {
+    Refreshed(GoogleOAuthTokens),
+    AuthInvalid,
+    Transient(anyhow::Error),
+}
+
+fn refresh_google_access_token_classified(
     endpoints: &ShareEndpoints,
     client: &GoogleOAuthClientConfig,
     existing: &GoogleOAuthTokens,
-) -> Result<GoogleOAuthTokens> {
-    let refresh_token = existing
-        .refresh_token
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("No Google refresh token available"))?;
+) -> RefreshTokenResult {
+    let Some(refresh_token) = existing.refresh_token.as_deref().filter(|s| !s.is_empty()) else {
+        return RefreshTokenResult::AuthInvalid;
+    };
     let mut pairs: Vec<(&str, &str)> = vec![
         ("client_id", client.client_id.as_str()),
         ("refresh_token", refresh_token),
@@ -1242,7 +1246,7 @@ fn refresh_google_access_token(
         pairs.push(("client_secret", secret.as_str()));
     }
     let body = encode_form_urlencoded(&pairs);
-    let resp = http_exchange(
+    let resp = match http_exchange(
         "POST",
         &endpoints.google_token_url,
         &[
@@ -1251,9 +1255,25 @@ fn refresh_google_access_token(
         ],
         Some(&body),
         Duration::from_secs(30),
-    )?;
+    ) {
+        Ok(r) => r,
+        Err(err) => return RefreshTokenResult::Transient(err),
+    };
+    if matches!(resp.status, 400 | 401 | 403) {
+        return RefreshTokenResult::AuthInvalid;
+    }
+    if !(200..300).contains(&resp.status) {
+        let snippet = truncate_error(&String::from_utf8_lossy(&resp.body));
+        return RefreshTokenResult::Transient(anyhow::anyhow!(
+            "Temporary Google token endpoint error (HTTP {}): {snippet}",
+            resp.status
+        ));
+    }
     let scope_vec: Vec<String> = existing.scopes.iter().cloned().collect();
-    parse_google_token_response(&resp, &scope_vec, Some(existing))
+    match parse_google_token_response(&resp, &scope_vec, Some(existing)) {
+        Ok(tokens) => RefreshTokenResult::Refreshed(tokens),
+        Err(err) => RefreshTokenResult::Transient(err),
+    }
 }
 
 fn parse_google_token_response(
@@ -1289,17 +1309,23 @@ fn parse_google_token_response(
         .get("expires_in")
         .and_then(|v| v.as_u64())
         .unwrap_or(3600);
-    let mut scopes: BTreeSet<String> = prior
-        .map(|p| p.scopes.clone())
-        .unwrap_or_default();
-    if let Some(scope_str) = val.get("scope").and_then(|v| v.as_str()) {
-        for s in scope_str.split_whitespace() {
-            scopes.insert(s.to_string());
+    // Treat an explicit `scope` field in the token response as authoritative so a user declining
+    // a permission is never falsely recorded as having granted it. Fall back to prior/requested
+    // scopes only when the response omits `scope`.
+    let scopes: BTreeSet<String> = match val.get("scope").and_then(|v| v.as_str()) {
+        Some(scope_str) => scope_str
+            .split_whitespace()
+            .map(ToOwned::to_owned)
+            .collect(),
+        None => {
+            let mut inherited: BTreeSet<String> =
+                prior.map(|p| p.scopes.clone()).unwrap_or_default();
+            for s in fallback_scopes {
+                inherited.insert(s.clone());
+            }
+            inherited
         }
-    }
-    for s in fallback_scopes {
-        scopes.insert(s.clone());
-    }
+    };
     Ok(GoogleOAuthTokens {
         access_token,
         refresh_token,
@@ -1333,9 +1359,13 @@ pub fn ensure_google_access_token(
                 return Ok(tokens.access_token.clone());
             }
             if tokens.refresh_token.is_some() {
-                if let Ok(refreshed) = refresh_google_access_token(endpoints, client, tokens) {
-                    save_provider_tokens(store, provider, &refreshed)?;
-                    return Ok(refreshed.access_token);
+                if let RefreshTokenResult::Refreshed(refreshed) =
+                    refresh_google_access_token_classified(endpoints, client, tokens)
+                {
+                    if refreshed.scopes.contains(required) {
+                        save_provider_tokens(store, provider, &refreshed)?;
+                        return Ok(refreshed.access_token);
+                    }
                 }
             }
         }
@@ -1354,6 +1384,12 @@ pub fn ensure_google_access_token(
         cancel,
         Duration::from_secs(180),
     )?;
+    if !fresh.scopes.contains(required) {
+        let name = provider.display_name(false);
+        bail!(
+            "Google sign-in completed without granting the required {name} upload permission ({required}). Please try again and approve the requested permission."
+        );
+    }
     if fresh.refresh_token.is_none() {
         fresh.refresh_token = existing.and_then(|t| t.refresh_token);
     }
@@ -1442,12 +1478,21 @@ fn initiate_with_401_recovery(
         UploadInitOutcome::Unauthorized => {
             if let Ok(Some(existing)) = load_provider_tokens(store, provider) {
                 if existing.refresh_token.is_some() {
-                    if let Ok(refreshed) = refresh_google_access_token(endpoints, client, &existing) {
-                        save_provider_tokens(store, provider, &refreshed)?;
-                        access_token = refreshed.access_token;
-                        if let UploadInitOutcome::SessionUri(uri) = try_init(&access_token)? {
-                            return Ok((access_token, uri));
+                    match refresh_google_access_token_classified(endpoints, client, &existing) {
+                        RefreshTokenResult::Refreshed(refreshed) => {
+                            if refreshed.scopes.contains(provider.required_scope()) {
+                                save_provider_tokens(store, provider, &refreshed)?;
+                                access_token = refreshed.access_token;
+                                if let UploadInitOutcome::SessionUri(uri) = try_init(&access_token)? {
+                                    return Ok((access_token, uri));
+                                }
+                            }
                         }
+                        RefreshTokenResult::Transient(err) => {
+                            // Do NOT delete stored credentials during transient network/5xx outages.
+                            return Err(err);
+                        }
+                        RefreshTokenResult::AuthInvalid => {}
                     }
                 }
             }
@@ -1539,6 +1584,10 @@ fn upload_to_google_drive(
         on_progress,
     )?;
 
+    if cancel.load(Ordering::Acquire) {
+        bail!("Upload cancelled before enabling link sharing (private file uploaded to Drive)");
+    }
+
     let val: serde_json::Value = serde_json::from_slice(&final_resp.body)
         .context("Invalid JSON returned by Google Drive after upload")?;
     let file_id = val
@@ -1548,6 +1597,9 @@ fn upload_to_google_drive(
         .ok_or_else(|| anyhow::anyhow!("Google Drive response missing file id"))?
         .to_string();
 
+    if cancel.load(Ordering::Acquire) {
+        bail!("Upload cancelled before enabling link sharing (private file uploaded to Drive)");
+    }
     on_progress(ShareProgress::Finalizing);
     let auth_hdr = format!("Bearer {active_token}");
     let perm_url = format!("{}/{}/permissions", endpoints.drive_files_base_url, file_id);
@@ -1677,6 +1729,10 @@ fn upload_to_youtube_unlisted(
         on_progress,
     )?;
 
+    if cancel.load(Ordering::Acquire) {
+        bail!("Upload cancelled");
+    }
+
     on_progress(ShareProgress::Finalizing);
     let val: serde_json::Value = serde_json::from_slice(&final_resp.body)
         .context("Invalid JSON returned by YouTube after upload")?;
@@ -1697,6 +1753,26 @@ fn upload_to_youtube_unlisted(
     })
 }
 
+fn parse_acknowledged_range_next_offset(range_hdr: Option<&str>) -> Option<u64> {
+    let raw = range_hdr?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    // Google returns `Range: bytes=0-<last_byte>` (occasionally `bytes 0-<last_byte>`).
+    let spec = raw
+        .strip_prefix("bytes=")
+        .or_else(|| raw.strip_prefix("BYTES="))
+        .or_else(|| raw.strip_prefix("bytes "))
+        .or_else(|| raw.strip_prefix("BYTES "))
+        .unwrap_or(raw)
+        .trim();
+    let last_segment = spec.rsplit(',').next()?.trim();
+    let range_part = last_segment.split('/').next()?.trim();
+    let (_start, end_str) = range_part.split_once('-')?;
+    let last_byte: u64 = end_str.trim().parse().ok()?;
+    last_byte.checked_add(1)
+}
+
 fn upload_file_resumable_chunks(
     session_uri: &str,
     file_path: &Path,
@@ -1705,10 +1781,33 @@ fn upload_file_resumable_chunks(
     cancel: &AtomicBool,
     on_progress: &mut impl FnMut(ShareProgress),
 ) -> Result<HttpResponse> {
+    upload_file_resumable_chunks_with_chunk_size(
+        session_uri,
+        file_path,
+        mime_type,
+        total_bytes,
+        RESUMABLE_CHUNK_BYTES,
+        cancel,
+        on_progress,
+    )
+}
+
+fn upload_file_resumable_chunks_with_chunk_size(
+    session_uri: &str,
+    file_path: &Path,
+    mime_type: &str,
+    total_bytes: u64,
+    chunk_size: usize,
+    cancel: &AtomicBool,
+    on_progress: &mut impl FnMut(ShareProgress),
+) -> Result<HttpResponse> {
+    const MAX_ZERO_PROGRESS_308_RETRIES: u32 = 5;
+
     let mut file = File::open(file_path)
         .with_context(|| format!("Failed to open {} for upload", file_path.display()))?;
-    let mut buf = vec![0u8; RESUMABLE_CHUNK_BYTES];
+    let mut buf = vec![0u8; chunk_size.max(1)];
     let mut offset: u64 = 0;
+    let mut zero_progress_retries: u32 = 0;
 
     on_progress(ShareProgress::Uploading {
         uploaded_bytes: 0,
@@ -1733,7 +1832,8 @@ fn upload_file_resumable_chunks(
         if filled == 0 {
             bail!("Unexpected EOF while reading upload file");
         }
-        let end = offset + (filled as u64) - 1;
+        let submitted_end = offset + (filled as u64);
+        let end = submitted_end - 1;
         let range_hdr = format!("bytes {offset}-{end}/{total_bytes}");
         let resp = http_exchange(
             "PUT",
@@ -1746,17 +1846,36 @@ fn upload_file_resumable_chunks(
             Duration::from_secs(180),
         )?;
 
-        offset += filled as u64;
-        on_progress(ShareProgress::Uploading {
-            uploaded_bytes: offset,
-            total_bytes,
-        });
-
         if (200..300).contains(&resp.status) {
+            offset = submitted_end;
+            on_progress(ShareProgress::Uploading {
+                uploaded_bytes: offset,
+                total_bytes,
+            });
             return Ok(resp);
         }
-        if resp.status == 308 && offset < total_bytes {
-            continue;
+        if resp.status == 308 {
+            let ack_next = parse_acknowledged_range_next_offset(resp.range.as_deref())
+                .map(|n| n.clamp(offset, submitted_end))
+                .unwrap_or(offset);
+            if ack_next > offset {
+                offset = ack_next;
+                zero_progress_retries = 0;
+            } else {
+                zero_progress_retries += 1;
+                if zero_progress_retries > MAX_ZERO_PROGRESS_308_RETRIES {
+                    bail!(
+                        "Resumable upload stalled: server acknowledged no progress after {MAX_ZERO_PROGRESS_308_RETRIES} retries"
+                    );
+                }
+            }
+            on_progress(ShareProgress::Uploading {
+                uploaded_bytes: offset,
+                total_bytes,
+            });
+            if offset < total_bytes {
+                continue;
+            }
         }
         bail!(
             "Upload chunk failed (HTTP {}): {}",
@@ -1870,10 +1989,52 @@ pub fn open_url_in_system_browser(url: &str) -> Result<()> {
 // Minimal zero-Tokio HTTP/HTTPS transport returning status + Location + body
 // ---------------------------------------------------------------------------
 
+/// Read a complete HTTP request line from an accepted loopback OAuth callback socket.
+///
+/// Explicitly switches the accepted stream to blocking mode (since Windows and macOS inherit the
+/// listener's nonblocking mode on accepted sockets), applies a bounded read timeout, retries
+/// `Interrupted`/`WouldBlock` until the deadline, and accumulates bytes up to 8 KiB until `\n`.
+fn read_http_request_line(stream: &mut TcpStream, timeout: Duration) -> String {
+    const MAX_LINE_BYTES: usize = 8192;
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(timeout));
+    let deadline = Instant::now() + timeout;
+    let mut buf = Vec::with_capacity(512);
+    let mut chunk = [0u8; 512];
+    while buf.len() < MAX_LINE_BYTES {
+        let max_read = (MAX_LINE_BYTES - buf.len()).min(chunk.len());
+        match stream.read(&mut chunk[..max_read]) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.contains(&b'\n') {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    text.lines().next().unwrap_or("").trim_end_matches('\r').to_string()
+}
+
 #[derive(Debug, Clone)]
 struct HttpResponse {
     status: u16,
     location: Option<String>,
+    range: Option<String>,
     body: Vec<u8>,
 }
 
@@ -1919,12 +2080,15 @@ fn validate_http_request_target(method: &str, url: &ParsedHttpUrl) -> Result<()>
     Ok(())
 }
 
-/// Parse status code and `Location` header strictly from the **LAST** HTTP response header block
-/// (handling `HTTP/1.1 100 Continue` or proxy `200 Connection established` preambles cleanly).
-pub(crate) fn parse_last_http_headers(hdr_text: &str) -> (u16, Option<String>) {
+/// Parse status code, `Location`, and `Range` headers strictly from the **LAST** HTTP response
+/// header block (handling `HTTP/1.1 100 Continue` or proxy `200 Connection established` preambles
+/// cleanly).
+pub(crate) fn parse_last_http_headers_full(
+    hdr_text: &str,
+) -> (u16, Option<String>, Option<String>) {
     let lines: Vec<&str> = hdr_text.lines().collect();
     let Some(last_idx) = lines.iter().rposition(|l| l.starts_with("HTTP/")) else {
-        return (0, None);
+        return (0, None, None);
     };
     let status = lines[last_idx]
         .split_whitespace()
@@ -1932,20 +2096,31 @@ pub(crate) fn parse_last_http_headers(hdr_text: &str) -> (u16, Option<String>) {
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(0);
     let mut location = None;
+    let mut range = None;
     for line in lines[last_idx + 1..]
         .iter()
         .take_while(|l| !l.trim().is_empty())
     {
         if let Some((name, val)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("location") {
-                let v = val.trim();
-                if !v.is_empty() {
-                    location = Some(v.to_string());
-                    break;
-                }
+            let trimmed_name = name.trim();
+            let v = val.trim();
+            if v.is_empty() {
+                continue;
+            }
+            if location.is_none() && trimmed_name.eq_ignore_ascii_case("location") {
+                location = Some(v.to_string());
+            } else if range.is_none() && trimmed_name.eq_ignore_ascii_case("range") {
+                range = Some(v.to_string());
             }
         }
     }
+    (status, location, range)
+}
+
+/// Parse status code and `Location` header strictly from the **LAST** HTTP response header block.
+#[cfg(test)]
+pub(crate) fn parse_last_http_headers(hdr_text: &str) -> (u16, Option<String>) {
+    let (status, location, _range) = parse_last_http_headers_full(hdr_text);
     (status, location)
 }
 
@@ -2009,24 +2184,25 @@ fn http_exchange_plain(
 
     // Advance past any informational 1xx header block (e.g. `100 Continue`).
     let mut cursor = 0usize;
-    let (status, location, body_start) = loop {
+    let (status, location, range, body_start) = loop {
         let Some(rel_split) = raw[cursor..].windows(4).position(|w| w == b"\r\n\r\n") else {
             bail!("malformed HTTP response from {addr}");
         };
         let split = cursor + rel_split;
         let head = String::from_utf8_lossy(&raw[cursor..split]);
-        let (st, loc) = parse_last_http_headers(&head);
+        let (st, loc, rng) = parse_last_http_headers_full(&head);
         let next_start = split + 4;
         if (100..200).contains(&st) && raw[next_start..].starts_with(b"HTTP/") {
             cursor = next_start;
             continue;
         }
-        break (st, loc, next_start);
+        break (st, loc, rng, next_start);
     };
     let resp_body = raw[body_start..].to_vec();
     Ok(HttpResponse {
         status,
         location,
+        range,
         body: resp_body,
     })
 }
@@ -2051,6 +2227,7 @@ fn http_exchange_winhttp(
     const WINHTTP_ADDREQ_FLAG_ADD: u32 = 0x2000_0000;
     const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
     const WINHTTP_QUERY_LOCATION: u32 = 33;
+    const WINHTTP_QUERY_CUSTOM: u32 = 65535;
     const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
     const WINHTTP_OPTION_DISABLE_FEATURE: u32 = 63;
     const WINHTTP_DISABLE_REDIRECTS: u32 = 0x0000_0002;
@@ -2271,6 +2448,30 @@ fn http_exchange_winhttp(
         None
     };
 
+    let mut range_buf = vec![0u16; 256];
+    let mut range_bytes = (range_buf.len() * 2) as u32;
+    let range_name_w = to_wide("Range");
+    let range = if unsafe {
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_CUSTOM,
+            range_name_w.as_ptr(),
+            range_buf.as_mut_ptr().cast(),
+            &mut range_bytes,
+            ptr::null_mut(),
+        )
+    } != 0
+    {
+        let chars = (range_bytes as usize) / 2;
+        let s = String::from_utf16_lossy(&range_buf[..chars])
+            .trim_end_matches('\0')
+            .trim()
+            .to_string();
+        if s.is_empty() { None } else { Some(s) }
+    } else {
+        None
+    };
+
     let mut resp_body = Vec::new();
     let mut chunk = [0u8; 16_384];
     loop {
@@ -2292,6 +2493,7 @@ fn http_exchange_winhttp(
     Ok(HttpResponse {
         status: status_code as u16,
         location,
+        range,
         body: resp_body,
     })
 }
@@ -2316,6 +2518,7 @@ fn http_exchange_curl(
     let temp_dir = std::env::temp_dir();
     let id = openscreen_core::store::next_unique_id("os-share-http");
     let hdr_path = temp_dir.join(format!("{id}.hdr"));
+    let req_hdr_path = temp_dir.join(format!("{id}.reqhdr"));
 
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
@@ -2323,7 +2526,33 @@ fn http_exchange_curl(
             let _ = fs::remove_file(&self.0);
         }
     }
-    let _cleanup = Cleanup(hdr_path.clone());
+    let _cleanup_resp_hdr = Cleanup(hdr_path.clone());
+    let _cleanup_req_hdr = Cleanup(req_hdr_path.clone());
+
+    // Keep sensitive headers (such as `Authorization: Bearer ...`) out of `curl` process
+    // arguments (CWE-214) by writing them to an owner-only (0600) temporary header file.
+    if !headers.is_empty() {
+        #[cfg(unix)]
+        let mut f = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&req_hdr_path)
+                .context("Failed creating private header file for curl")?
+        };
+        #[cfg(not(unix))]
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&req_hdr_path)
+            .context("Failed creating private header file for curl")?;
+        for (k, v) in headers {
+            writeln!(f, "{k}: {v}").context("Failed writing curl request headers")?;
+        }
+        f.flush().context("Failed flushing curl request headers")?;
+    }
 
     let mut cmd = std::process::Command::new("curl");
     cmd.args([
@@ -2338,8 +2567,8 @@ fn http_exchange_curl(
     ])
     .arg(&hdr_path);
 
-    for (k, v) in headers {
-        cmd.arg("-H").arg(format!("{k}: {v}"));
+    if !headers.is_empty() {
+        cmd.arg("-H").arg(format!("@{}", req_hdr_path.display()));
     }
 
     if body.is_some() {
@@ -2384,11 +2613,12 @@ fn http_exchange_curl(
     }
 
     let hdr_text = fs::read_to_string(&hdr_path).unwrap_or_default();
-    let (status, location) = parse_last_http_headers(&hdr_text);
+    let (status, location, range) = parse_last_http_headers_full(&hdr_text);
 
     Ok(HttpResponse {
         status,
         location,
+        range,
         body: output.stdout,
     })
 }
@@ -3230,5 +3460,323 @@ mod tests {
         assert!(bodies.iter().any(|b| b == "token=ref-drive"));
         assert!(bodies.iter().any(|b| b == "token=ref-yt"));
         assert!(bodies.iter().any(|b| b == "token=acc-legacy"));
+    }
+
+    #[test]
+    fn share_provider_serde_matches_id_and_accepts_legacy_youtube_alias() {
+        for provider in [ShareProvider::GoogleDrive, ShareProvider::YouTubeUnlisted] {
+            let val = serde_json::to_value(provider).unwrap();
+            assert_eq!(val.as_str(), Some(provider.id()));
+            let round_trip: ShareProvider = serde_json::from_value(val).unwrap();
+            assert_eq!(round_trip, provider);
+        }
+        let legacy: ShareProvider = serde_json::from_str("\"you-tube-unlisted\"").unwrap();
+        assert_eq!(legacy, ShareProvider::YouTubeUnlisted);
+    }
+
+    #[test]
+    fn oauth_callback_request_line_handles_nonblocking_listener_and_fragmented_reads() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let client = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(b"GET /oauth2/callback?code=frag_code").unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+            s.write_all(b"&state=frag_state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .unwrap();
+            s.flush().unwrap();
+        });
+
+        let mut accepted = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("accept failed: {e}"),
+            }
+        };
+        let line = read_http_request_line(&mut accepted, Duration::from_secs(2));
+        client.join().unwrap();
+
+        assert_eq!(
+            parse_oauth_callback_request_line(&line),
+            OAuthCallbackResult::Code {
+                code: "frag_code".to_string(),
+                state: "frag_state".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn resumable_upload_308_partial_range_resumes_from_server_acknowledged_offset() {
+        let payload: Vec<u8> = (b'a'..=b'z').cycle().take(1000).collect();
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-308-range-test-{}",
+            openscreen_core::store::next_unique_id("r")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("partial.mp4");
+        fs::write(&file_path, &payload).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let received_ranges = Arc::new(Mutex::new(Vec::<String>::new()));
+        let assembled = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let rr = Arc::clone(&received_ranges);
+        let asm = Arc::clone(&assembled);
+
+        // Chunk size is 400 bytes across 1000 bytes total:
+        // 1) Client sends 0-399 -> Server acknowledges only 0-149 (308 Range: bytes=0-149)
+        // 2) Client MUST resume at 150-549 -> Server acknowledges 0-549 (308 Range: bytes=0-549)
+        // 3) Client sends 550-949 -> Server returns 308 without Range once (zero progress), retry sends 550-949 -> Server acknowledges 0-949
+        // 4) Client sends 950-999 -> Server returns 200 OK
+        let srv = std::thread::spawn(move || {
+            for step in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (head, body) = read_http_request(&mut stream);
+                let content_range = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-range") {
+                            Some(v.trim().to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default();
+                rr.lock().unwrap().push(content_range);
+                let raw_body = body.into_bytes();
+                let resp = match step {
+                    0 => {
+                        asm.lock().unwrap().extend_from_slice(&raw_body[..150]);
+                        "HTTP/1.1 308 Resume Incomplete\r\nRange: bytes=0-149\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    }
+                    1 => {
+                        asm.lock().unwrap().extend_from_slice(&raw_body);
+                        "HTTP/1.1 308 Resume Incomplete\r\nRange: bytes=0-549\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    }
+                    2 => {
+                        "HTTP/1.1 308 Resume Incomplete\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    }
+                    3 => {
+                        asm.lock().unwrap().extend_from_slice(&raw_body);
+                        "HTTP/1.1 308 Resume Incomplete\r\nRange: bytes=0-949\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    }
+                    _ => {
+                        asm.lock().unwrap().extend_from_slice(&raw_body);
+                        let b = r#"{"id":"drv_partial_ok"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    }
+                };
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let mut progress_offsets = Vec::new();
+        let resp = upload_file_resumable_chunks_with_chunk_size(
+            &format!("http://{addr}/put/session"),
+            &file_path,
+            "video/mp4",
+            payload.len() as u64,
+            400,
+            &AtomicBool::new(false),
+            &mut |p| {
+                if let ShareProgress::Uploading { uploaded_bytes, .. } = p {
+                    progress_offsets.push(uploaded_bytes);
+                }
+            },
+        )
+        .unwrap();
+        srv.join().unwrap();
+
+        assert_eq!(resp.status, 200);
+        assert_eq!(
+            *received_ranges.lock().unwrap(),
+            vec![
+                "bytes 0-399/1000",
+                "bytes 150-549/1000",
+                "bytes 550-949/1000",
+                "bytes 550-949/1000",
+                "bytes 950-999/1000",
+            ]
+        );
+        assert_eq!(progress_offsets, vec![0, 150, 550, 550, 950, 1000]);
+        assert_eq!(*assembled.lock().unwrap(), payload);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drive_upload_cancellation_during_final_chunk_skips_public_permissions() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let base_srv = base.clone();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_srv = Arc::clone(&cancel);
+        let saw_permissions = Arc::new(AtomicBool::new(false));
+        let saw_perm_srv = Arc::clone(&saw_permissions);
+
+        let srv = std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(false);
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (head, _) = read_http_request(&mut stream);
+                let first = head.lines().next().unwrap_or("");
+                let resp = if first.starts_with("POST /upload/drive") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nLocation: {base_srv}/put/cancel-test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else if first.starts_with("PUT /put/cancel-test") {
+                    // Simulate user clicking Cancel while final chunk is in flight.
+                    cancel_srv.store(true, Ordering::Release);
+                    let b = r#"{"id":"drv_cancelled"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if first.contains("/permissions") {
+                    saw_perm_srv.store(true, Ordering::Release);
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_string()
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-cancel-perm-test-{}",
+            openscreen_core::store::next_unique_id("c")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(GOOGLE_OAUTH_CLIENT_FILE),
+            r#"{"installed":{"client_id":"cid","client_secret":"csec"}}"#,
+        )
+        .unwrap();
+        let video_path = dir.join("clip.mp4");
+        fs::write(&video_path, vec![0x33u8; 512]).unwrap();
+
+        let store = InMemorySecretStore::new();
+        save_provider_tokens(
+            &store,
+            ShareProvider::GoogleDrive,
+            &GoogleOAuthTokens {
+                access_token: "drive-acc".into(),
+                refresh_token: Some("drive-ref".into()),
+                expires_at_epoch_sec: 9_999_999_999,
+                scopes: BTreeSet::from([GOOGLE_DRIVE_SCOPE.to_string()]),
+            },
+        )
+        .unwrap();
+
+        let endpoints = ShareEndpoints::from_loopback_base_url(&base).unwrap();
+        let req = ShareRequest::for_file(ShareProvider::GoogleDrive, video_path, "Clip", "");
+        let err = publish_export(
+            &dir,
+            &store,
+            &req,
+            &endpoints,
+            |_| panic!("should not launch browser"),
+            &cancel,
+            |_| {},
+        )
+        .unwrap_err();
+        srv.join().unwrap();
+        assert!(format!("{err:#}").contains("Upload cancelled"), "err={err:#}");
+        assert!(
+            !saw_permissions.load(Ordering::Acquire),
+            "POST /permissions must NEVER run when cancellation arrives during final chunk"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_transient_5xx_preserves_provider_credentials() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = server.accept().unwrap();
+                let (head, _) = read_http_request(&mut stream);
+                let first = head.lines().next().unwrap_or("");
+                let resp = if first.starts_with("POST /upload/drive") {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else if first.starts_with("POST /token") {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-5xx-preserve-test-{}",
+            openscreen_core::store::next_unique_id("r")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(GOOGLE_OAUTH_CLIENT_FILE),
+            r#"{"installed":{"client_id":"cid","client_secret":"csec"}}"#,
+        )
+        .unwrap();
+        let video_path = dir.join("clip.mp4");
+        fs::write(&video_path, vec![0x44u8; 256]).unwrap();
+
+        let store = InMemorySecretStore::new();
+        save_provider_tokens(
+            &store,
+            ShareProvider::GoogleDrive,
+            &GoogleOAuthTokens {
+                access_token: "acc-transient".into(),
+                refresh_token: Some("valid-ref-keep-me".into()),
+                expires_at_epoch_sec: 9_999_999_999,
+                scopes: BTreeSet::from([GOOGLE_DRIVE_SCOPE.to_string()]),
+            },
+        )
+        .unwrap();
+
+        let endpoints = ShareEndpoints::from_loopback_base_url(&base).unwrap();
+        let req = ShareRequest::for_file(ShareProvider::GoogleDrive, video_path, "Clip", "");
+        let err = publish_export(
+            &dir,
+            &store,
+            &req,
+            &endpoints,
+            |_| panic!("should not open browser"),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap_err();
+        srv.join().unwrap();
+        assert!(format!("{err:#}").contains("503"), "err={err:#}");
+        assert!(
+            is_provider_connected(&store, ShareProvider::GoogleDrive),
+            "transient 5xx from token endpoint must NOT delete valid refresh tokens"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

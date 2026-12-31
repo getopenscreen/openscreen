@@ -989,7 +989,8 @@ public final class NativeExportCoordinator: ObservableObject {
             gifLoop: gifLoop,
             includeCredit: includeCredit
         )
-        lastRenderFingerprint = effectiveFingerprint
+        // Commit `lastRenderFingerprint` ONLY after the render succeeds (beside `lastCachedURL`)
+        // so a failed or cancelled export never pairs a new fingerprint with a previous file.
 
         let dims: (width: UInt32, height: UInt32) = {
             if format == .gif {
@@ -2038,15 +2039,21 @@ public struct ExportSheetView: View {
                                 panel.allowsMultipleSelection = false
                                 panel.canChooseDirectories = false
                                 NSApp.activate(ignoringOtherApps: true)
-                                if panel.runModal() == .OK, let jsonURL = panel.url,
-                                   (try? services.importGoogleOAuthJSON(from: jsonURL)) != nil {
-                                    coordinator.startShareUpload(
-                                        provider: provider,
-                                        fileURL: fileURL,
-                                        controller: controller,
-                                        services: services,
-                                        i18n: i18n
-                                    )
+                                if panel.runModal() == .OK, let jsonURL = panel.url {
+                                    do {
+                                        _ = try services.importGoogleOAuthJSON(from: jsonURL)
+                                        coordinator.startShareUpload(
+                                            provider: provider,
+                                            fileURL: fileURL,
+                                            controller: controller,
+                                            services: services,
+                                            i18n: i18n
+                                        )
+                                    } catch {
+                                        coordinator.shareErrorMessage = isFr
+                                            ? "JSON OAuth Google invalide : \(error.localizedDescription)"
+                                            : "Invalid Google OAuth JSON: \(error.localizedDescription)"
+                                    }
                                 }
                             } label: {
                                 Text(isFr ? "Importer JSON OAuth…" : "Import OAuth JSON…")

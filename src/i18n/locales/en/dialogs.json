@@ -96,6 +96,10 @@
 		"folderUnavailable": "Can't reach the recordings folder {{path}}. Reconnect its drive, or choose another folder in Record mode.",
 		"captureInterrupted": "The screen capture stopped unexpectedly after {{duration}}. The part recorded until then was saved.",
 		"captureLost": "The screen capture stopped unexpectedly, and nothing usable was recorded.",
-		"audioLost": "Some of the audio could not be recorded, so the recording was saved without it."
+		"audioLost": "Some of the audio could not be recorded, so the recording was saved without it.",
+		"restartTitle": "Restart and delete this recording?",
+		"restartDetail": "Everything recorded so far will be deleted, and a new recording will start. This can't be undone.",
+		"restartConfirm": "Yes, restart",
+		"restartKeep": "No, keep this recording"
 	}
 }

@@ -16455,7 +16455,59 @@ fn restart_wgc_recording(ctx: &mut EditorWindowCtx) {
     if ctx.hud.saving {
         return;
     }
-    finish_wgc_recording(ctx.editor_hwnd, ctx, true);
+    let Some(cap) = ctx.capture.as_ref() else {
+        return;
+    };
+    let take = cap.screen_path.clone();
+    // The take waits while the user decides, so the dialog is not recorded, and goes on if they
+    // keep it.
+    let paused_for_prompt = !cap.process.is_paused();
+    if paused_for_prompt {
+        execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::PauseResume);
+    }
+    // The dialog swallows the button release that would clear the pressed look.
+    ctx.hud.pressed_action = None;
+    ctx.hud_needs_paint = true;
+    let (title, body) = restart_recording_dialog_copy(&ctx.hud);
+    // Owned by the HUD, which keeps its buttons disabled until the dialog closes.
+    let restart = confirm_restart_recording(ctx.hud_hwnd, &title, &body);
+    // A shortcut or the tray may have ended this take while the dialog was open.
+    let Some(cap) = ctx.capture.as_ref().filter(|cap| cap.screen_path == take) else {
+        return;
+    };
+    if restart {
+        finish_wgc_recording(ctx.editor_hwnd, ctx, true);
+    } else if paused_for_prompt && cap.process.is_paused() {
+        execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::PauseResume);
+    }
+}
+
+fn restart_recording_dialog_copy(hud: &HudPilotState) -> (String, String) {
+    let question = hud.tr("dialogs.recording.restartTitle", "Restart and delete this recording?");
+    let detail = hud.tr(
+        "dialogs.recording.restartDetail",
+        "Everything recorded so far will be deleted, and a new recording will start. This can't be undone.",
+    );
+    let yes = hud.tr("dialogs.recording.restartConfirm", "Yes, restart");
+    let no = hud.tr("dialogs.recording.restartKeep", "No, keep this recording");
+    ("OpenScreen".to_string(), format!("{question}\n\n{detail}\n\n• {yes}\n• {no}"))
+}
+
+fn confirm_restart_recording(owner: HWND, title: &str, body: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO,
+    };
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    let body: Vec<u16> = body.encode_utf16().chain([0]).collect();
+    // Keeping the take is the default (`MB_DEFBUTTON2`), so pressing Enter does not lose it.
+    unsafe {
+        MessageBoxW(
+            owner,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
+    }
 }
 
 /// The stopped take has released the camera, so the one replacing it can start.
@@ -18567,6 +18619,19 @@ mod perf_regression_tests {
         let (fr_t, fr_b) = quit_while_recording_dialog_copy("fr", false);
         assert!(fr_t.contains("Enregistrement"));
         assert!(fr_b.contains("Sauvegarder et quitter"));
+    }
+
+    #[test]
+    fn restart_dialog_says_the_recording_is_deleted_in_the_hud_language() {
+        let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, true);
+        hud.active_locale = "en".into();
+        let (_, en) = restart_recording_dialog_copy(&hud);
+        assert!(en.contains("Restart and delete this recording?"));
+        assert!(en.contains("can't be undone"));
+        assert!(en.contains("Yes, restart") && en.contains("No, keep this recording"));
+        hud.active_locale = "ru".into();
+        let (_, ru) = restart_recording_dialog_copy(&hud);
+        assert!(ru.contains("Начать заново и удалить эту запись?"));
     }
 
     #[test]

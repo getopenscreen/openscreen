@@ -782,9 +782,33 @@ done
     hud.record_btn.emit_clicked();
     wait_for("first take", &|| takes().len() == 1 && hud.policy.borrow().recording);
     let first = takes().remove(0);
+    let answer = |response: &str| {
+        let prompt = hud.restart_prompt.borrow().clone().expect("Restart asks first");
+        prompt.emit_by_name::<()>("response", &[&response]);
+        prompt.force_close();
+    };
+    let is_paused = || !hud.marker_btn.is_sensitive();
+
+    // Keeping the recording leaves it running, and pressing Restart twice asks once.
+    hud.restart_btn.emit_clicked();
+    let prompt = hud.restart_prompt.borrow().clone();
+    hud.restart_btn.emit_clicked();
+    assert_eq!(*hud.restart_prompt.borrow(), prompt);
+    assert!(is_paused(), "the recording waits for the answer");
+    answer("keep");
+    assert!(!is_paused(), "the recording goes on");
+    assert!(first.exists() && hud.policy.borrow().recording);
+    assert!(hud.restart_prompt.borrow().is_none());
+
+    // A recording the user had paused stays paused.
+    assert_eq!(hud.toggle_pause_recording(), Some(true));
+    hud.restart_btn.emit_clicked();
+    answer("keep");
+    assert!(is_paused());
 
     // A second take that records replaces the first one.
     hud.restart_btn.emit_clicked();
+    answer("restart");
     assert!(first.exists(), "deleted before the next take recorded");
     wait_for("second take", &|| !first.exists() && takes().len() == 1);
     let second = takes().remove(0);
@@ -794,6 +818,7 @@ done
     wait_for("second take live", &|| hud.policy.borrow().recording);
     std::fs::write(root.join("refuse"), "").unwrap();
     hud.restart_btn.emit_clicked();
+    answer("restart");
     wait_for("kept take opened", &|| !finished.borrow().is_empty());
     assert_eq!(*finished.borrow(), std::slice::from_ref(&second));
     assert!(second.exists());

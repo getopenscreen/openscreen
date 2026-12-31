@@ -200,6 +200,20 @@ pub fn build_recording_quit_dialog(catalog: &LocaleCatalog) -> adw::AlertDialog 
     dlg
 }
 
+/// Build the dialog shown before Restart deletes the current take.
+pub fn build_recording_restart_dialog(catalog: &LocaleCatalog) -> adw::AlertDialog {
+    let heading = catalog.t("dialogs.recording.restartTitle");
+    let body = catalog.t("dialogs.recording.restartDetail");
+    let keep = catalog.t("dialogs.recording.restartKeep");
+    let restart = catalog.t("dialogs.recording.restartConfirm");
+    let dlg = adw::AlertDialog::new(Some(&heading), Some(&body));
+    dlg.add_responses(&[("keep", &keep), ("restart", &restart)]);
+    dlg.set_response_appearance("restart", adw::ResponseAppearance::Destructive);
+    dlg.set_default_response(Some("keep"));
+    dlg.set_close_response("keep");
+    dlg
+}
+
 /// Build the fallback dialog shown if saving the take fails during Save & Quit (#1785).
 pub fn build_recording_quit_save_failed_dialog(
     catalog: &LocaleCatalog,
@@ -560,6 +574,8 @@ pub struct HudWindowWidget {
     pub marker_btn: gtk4::Button,
     pub marker_badge_label: gtk4::Label,
     pub restart_btn: gtk4::Button,
+    /// The question Restart is waiting on, while it is open.
+    pub restart_prompt: Rc<RefCell<Option<adw::AlertDialog>>>,
     pub cancel_btn: gtk4::Button,
     pub studio_btn: gtk4::Button,
     pub notes_btn: gtk4::Button,
@@ -3915,8 +3931,8 @@ impl HudWindowWidget {
             });
         }
 
-        // Wire Restart take
-        {
+        // Restart take, once confirmed
+        let restart_take: Rc<dyn Fn()> = {
             let pol_ref = Rc::clone(&policy);
             let rt_ref = Rc::clone(&runtime);
             let start_fn = Rc::clone(&begin_recording_session);
@@ -3926,7 +3942,7 @@ impl HudWindowWidget {
             let toggle_cb = Rc::clone(&opts.on_toggle_record);
             let finish_cb = Rc::clone(&opts.on_recording_finished);
             let win_ref = window.clone();
-            restart_btn.connect_clicked(move |_| {
+            Rc::new(move || {
                 let (cap, auto_zoom, add_to_proj, mut old_markers, mut old_keystrokes) = {
                     let mut st = rt_ref.borrow_mut();
                     let restore_token = st
@@ -3986,6 +4002,66 @@ impl HudWindowWidget {
                     }
                     glib::ControlFlow::Break
                 });
+            })
+        };
+
+        // Wire Restart take: it deletes what is recorded so far, so it asks first.
+        let restart_prompt: Rc<RefCell<Option<adw::AlertDialog>>> = Rc::default();
+        {
+            let rt_ref = Rc::clone(&runtime);
+            let pause_fn = Rc::clone(&toggle_pause_fn);
+            let prompt_ref = Rc::clone(&restart_prompt);
+            let win_ref = window.clone();
+            restart_btn.connect_clicked(move |_| {
+                if prompt_ref.borrow().is_some() {
+                    return;
+                }
+                let (take, was_paused, catalog) = {
+                    let st = rt_ref.borrow();
+                    let Some(cap) = st.capture.as_ref().filter(|c| c.is_capture_started()) else {
+                        drop(st);
+                        // Nothing is recorded yet, so there is nothing to lose.
+                        restart_take();
+                        return;
+                    };
+                    (
+                        cap.output_path().to_path_buf(),
+                        cap.is_paused(),
+                        LocaleCatalog::load_default(&st.locale),
+                    )
+                };
+                // The take waits while the user decides, so the dialog is not recorded, and goes
+                // on if they keep it.
+                if !was_paused {
+                    let _ = pause_fn();
+                }
+                let dlg = build_recording_restart_dialog(&catalog);
+                *prompt_ref.borrow_mut() = Some(dlg.clone());
+                let rt_ref = Rc::clone(&rt_ref);
+                let pause_fn = Rc::clone(&pause_fn);
+                let prompt_ref = Rc::clone(&prompt_ref);
+                let restart_take = Rc::clone(&restart_take);
+                dlg.connect_response(None, move |_, response| {
+                    if prompt_ref.borrow_mut().take().is_none() {
+                        return;
+                    }
+                    // A shortcut or the tray may have ended this take while the dialog was open.
+                    let paused = rt_ref
+                        .borrow()
+                        .capture
+                        .as_ref()
+                        .filter(|cap| cap.output_path() == take)
+                        .map(PipeWireCaptureProcess::is_paused);
+                    let Some(paused) = paused else {
+                        return;
+                    };
+                    if response == "restart" {
+                        restart_take();
+                    } else if !was_paused && paused {
+                        let _ = pause_fn();
+                    }
+                });
+                dlg.present(Some(&win_ref));
             });
         }
 
@@ -4473,6 +4549,7 @@ impl HudWindowWidget {
             marker_btn,
             marker_badge_label,
             restart_btn,
+            restart_prompt,
             cancel_btn,
             studio_btn,
             notes_btn,

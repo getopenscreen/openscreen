@@ -96,6 +96,10 @@
 		"folderUnavailable": "Não é possível acessar a pasta de gravações {{path}}. Reconecte a unidade dela ou escolha outra pasta no modo Gravar.",
 		"captureInterrupted": "A captura de tela parou inesperadamente após {{duration}}. A parte gravada até então foi salva.",
 		"captureLost": "A captura de tela parou inesperadamente e nada utilizável foi gravado.",
-		"audioLost": "Não foi possível gravar parte do áudio, então a gravação foi salva sem ele."
+		"audioLost": "Não foi possível gravar parte do áudio, então a gravação foi salva sem ele.",
+		"restartTitle": "Reiniciar e excluir esta gravação?",
+		"restartDetail": "Tudo o que foi gravado até agora será excluído e uma nova gravação será iniciada. Esta ação não pode ser desfeita.",
+		"restartConfirm": "Sim, reiniciar",
+		"restartKeep": "Não, manter esta gravação"
 	}
 }

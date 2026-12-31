@@ -985,6 +985,10 @@ impl PipeWireCaptureProcess {
         self.send_command("resume")
     }
 
+    pub fn output_path(&self) -> &Path {
+        &self.output_path
+    }
+
     pub fn is_paused(&self) -> bool {
         self.paused_started_at.is_some()
     }

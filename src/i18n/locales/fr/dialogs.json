@@ -96,6 +96,10 @@
 		"folderUnavailable": "Le dossier des enregistrements {{path}} est inaccessible. Rebranchez son disque, ou choisissez un autre dossier dans le mode Enregistrement.",
 		"captureInterrupted": "La capture d'écran s'est arrêtée de façon inattendue après {{duration}}. La partie enregistrée jusque-là a été conservée.",
 		"captureLost": "La capture d'écran s'est arrêtée de façon inattendue et rien d'exploitable n'a été enregistré.",
-		"audioLost": "Une partie du son n'a pas pu être enregistrée : l'enregistrement a été sauvegardé sans elle."
+		"audioLost": "Une partie du son n'a pas pu être enregistrée : l'enregistrement a été sauvegardé sans elle.",
+		"restartTitle": "Recommencer et supprimer cet enregistrement ?",
+		"restartDetail": "Tout ce qui a été enregistré jusqu'ici sera supprimé et un nouvel enregistrement démarrera. Cette action est irréversible.",
+		"restartConfirm": "Oui, recommencer",
+		"restartKeep": "Non, garder cet enregistrement"
 	}
 }

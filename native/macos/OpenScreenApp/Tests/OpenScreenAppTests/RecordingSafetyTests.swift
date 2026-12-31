@@ -195,6 +195,21 @@ final class RecordingSafetyTests: XCTestCase {
         return try XCTUnwrap(sample)
     }
 
+    func testRestartAsksBeforeDeletingTheRecording() {
+        let en = LocalizationManager(locale: "en")
+        var title = ""
+        var buttons: [String] = []
+        XCTAssertFalse(NativeScreenCaptureManager.confirmRestart(i18n: en) { alert in
+            title = alert.messageText
+            buttons = alert.buttons.map(\.title)
+            return .alertFirstButtonReturn
+        })
+        XCTAssertEqual(title, "Restart and delete this recording?")
+        XCTAssertEqual(buttons, ["No, keep this recording", "Yes, restart"])
+        XCTAssertTrue(NativeScreenCaptureManager.confirmRestart(i18n: en) { _ in .alertSecondButtonReturn })
+        XCTAssertFalse(NativeScreenCaptureManager.confirmRestart(i18n: en) { _ in .abort })
+    }
+
     func testQuitWhileRecordingDecisionHelper() {
         let en = LocalizationManager(locale: "en")
         let fr = LocalizationManager(locale: "fr")

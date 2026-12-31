@@ -2283,14 +2283,23 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
 
     public func restartRecording() async {
         guard isRecording, !isChoosingRestartSource, canStartRecording() else { return }
+        // The current take waits while the user confirms and picks a source, and goes on if they
+        // keep it or pick none.
+        let take = lastOutputURL
+        let wasPaused = isPaused
+        if !wasPaused { togglePause() }
+        let confirmed = Self.confirmRestart()
+        // The take may have ended while the alert was open.
+        guard isRecording, lastOutputURL == take else { return }
+        guard confirmed else {
+            if !wasPaused, isPaused { togglePause() }
+            return
+        }
         guard PermissionsManager.usesSystemPickerByDefault() else {
             pendingPickerFilter = nil
             await replaceTake()
             return
         }
-        // The current take waits while the user picks a source, and goes on if they pick none.
-        let wasPaused = isPaused
-        if !wasPaused { togglePause() }
         isChoosingRestartSource = true
         presentSystemContentPicker { [weak self] source in
             Task { @MainActor in
@@ -2303,6 +2312,40 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 }
             }
         }
+    }
+
+    /// Asks before Restart deletes the current take. Return keeps it.
+    static func confirmRestart(
+        i18n: LocalizationManager? = nil,
+        runAlert: ((NSAlert) -> NSApplication.ModalResponse)? = nil
+    ) -> Bool {
+        let i18n = i18n ?? .shared
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = i18n.string(
+            "dialogs.recording.restartTitle",
+            fallback: "Restart and delete this recording?"
+        )
+        alert.informativeText = i18n.string(
+            "dialogs.recording.restartDetail",
+            fallback: "Everything recorded so far will be deleted, and a new recording will start. This can't be undone."
+        )
+        // The first button is the default one.
+        alert.addButton(
+            withTitle: i18n.string("dialogs.recording.restartKeep", fallback: "No, keep this recording")
+        )
+        let restart = alert.addButton(
+            withTitle: i18n.string("dialogs.recording.restartConfirm", fallback: "Yes, restart")
+        )
+        restart.hasDestructiveAction = true
+        let response: NSApplication.ModalResponse
+        if let runAlert {
+            response = runAlert(alert)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            response = alert.runModal()
+        }
+        return response == .alertSecondButtonReturn
     }
 
     /// Starts a new take, and deletes the current one only once the new one has an image.

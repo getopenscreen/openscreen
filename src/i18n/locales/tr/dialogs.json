@@ -96,6 +96,10 @@
 		"folderUnavailable": "{{path}} kayıt klasörüne erişilemiyor. Sürücüsünü yeniden bağlayın veya Kayıt modunda başka bir klasör seçin.",
 		"captureInterrupted": "Ekran yakalama {{duration}} sonra beklenmedik şekilde durdu. O ana kadar kaydedilen bölüm kaydedildi.",
 		"captureLost": "Ekran yakalama beklenmedik şekilde durdu ve kullanılabilir hiçbir şey kaydedilmedi.",
-		"audioLost": "Sesin bir kısmı kaydedilemedi, bu yüzden kayıt o ses olmadan kaydedildi."
+		"audioLost": "Sesin bir kısmı kaydedilemedi, bu yüzden kayıt o ses olmadan kaydedildi.",
+		"restartTitle": "Yeniden başlatılsın ve bu kayıt silinsin mi?",
+		"restartDetail": "Şimdiye kadar kaydedilen her şey silinecek ve yeni bir kayıt başlayacak. Bu işlem geri alınamaz.",
+		"restartConfirm": "Evet, yeniden başlat",
+		"restartKeep": "Hayır, bu kaydı koru"
 	}
 }

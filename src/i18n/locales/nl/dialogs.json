@@ -96,6 +96,10 @@
 		"folderUnavailable": "De map voor opnames {{path}} is niet bereikbaar. Verbind de schijf opnieuw of kies een andere map in de opnamemodus.",
 		"captureInterrupted": "De schermopname is na {{duration}} onverwacht gestopt. Het deel dat tot dan toe was opgenomen, is bewaard.",
 		"captureLost": "De schermopname is onverwacht gestopt en er is niets bruikbaars opgenomen.",
-		"audioLost": "Een deel van het geluid kon niet worden opgenomen, dus de opname is zonder dat geluid opgeslagen."
+		"audioLost": "Een deel van het geluid kon niet worden opgenomen, dus de opname is zonder dat geluid opgeslagen.",
+		"restartTitle": "Opnieuw beginnen en deze opname verwijderen?",
+		"restartDetail": "Alles wat tot nu toe is opgenomen, wordt verwijderd en er start een nieuwe opname. Dit kan niet ongedaan worden gemaakt.",
+		"restartConfirm": "Ja, opnieuw beginnen",
+		"restartKeep": "Nee, deze opname behouden"
 	}
 }

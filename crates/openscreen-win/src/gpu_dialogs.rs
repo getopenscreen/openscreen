@@ -187,13 +187,13 @@ impl ZeroCopyGpuPipeline {
                                 };
                                 (
                                     busy_title,
-                                    Some(state.export_done_summary_badge()),
+                                    Some(state.export_active_summary_badge()),
                                     None,
                                 )
                             }
                             ExportPhase::Error => (
                                 if fr { "Échec de l'export" } else { "Export failed" },
-                                Some(state.export_done_summary_badge()),
+                                Some(state.export_active_summary_badge()),
                                 None,
                             ),
                             ExportPhase::Done => {

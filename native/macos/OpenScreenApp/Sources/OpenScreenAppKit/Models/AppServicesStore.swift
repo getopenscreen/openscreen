@@ -1690,11 +1690,20 @@ public final class AppServicesStore: ObservableObject {
         return map
     }
 
+    public private(set) var shareUnlinkGeneration: UInt64 = 0
+
     public func applyShareVaultDelta(
         updatedVault: [String: String],
         deletedVaultKeys: [String],
-        to store: SecretStoreProtocol? = nil
+        to store: SecretStoreProtocol? = nil,
+        expectedUnlinkGeneration: UInt64? = nil
     ) {
+        if let expected = expectedUnlinkGeneration, expected != shareUnlinkGeneration {
+            // An explicit unlink occurred after this share job started; never write stale
+            // tokens back into Keychain (CWE-613).
+            refreshShareStatus(from: store)
+            return
+        }
         let target = store ?? secretStore
         for key in deletedVaultKeys where updatedVault[key] == nil {
             try? target.deleteSecret(account: key)
@@ -1724,6 +1733,7 @@ public final class AppServicesStore: ObservableObject {
     ) async -> ShareRevokeResultDTO? {
         guard !shareRevoking else { return nil }
         let target = store ?? secretStore
+        shareUnlinkGeneration &+= 1
         shareRevoking = true
         defer { shareRevoking = false }
 

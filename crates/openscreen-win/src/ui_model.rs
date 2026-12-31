@@ -7289,6 +7289,11 @@ impl EditorPilotState {
         )
     }
 
+    pub fn export_active_summary_badge(&self) -> String {
+        let fr = self.locale.starts_with("fr");
+        self.current_export_fingerprint().summary_badge(fr)
+    }
+
     pub fn export_done_summary_badge(&self) -> String {
         let fr = self.locale.starts_with("fr");
         self.export_last_fingerprint

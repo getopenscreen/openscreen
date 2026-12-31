@@ -305,12 +305,18 @@ impl SecretStore for LinuxSecretServiceStore {
     }
 
     fn delete_secret(&self, account: &str) -> Result<()> {
-        if matches!(self.vault_mode(), SecretVaultMode::FreedesktopDbus) {
-            let _ = self.dbus_delete(account);
-        }
+        let dbus_err = if matches!(self.vault_mode(), SecretVaultMode::FreedesktopDbus) {
+            self.dbus_delete(account).err()
+        } else {
+            None
+        };
         let mut guard = self.cache.lock().expect("secret cache mutex");
         guard.remove(account);
-        self.persist_fallback_map(&guard)
+        let fallback_res = self.persist_fallback_map(&guard);
+        if let Some(err) = dbus_err {
+            return Err(err);
+        }
+        fallback_res
     }
 
     fn list_accounts(&self) -> Result<Vec<String>> {

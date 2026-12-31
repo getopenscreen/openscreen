@@ -12188,7 +12188,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     let vault = open_native_vault();
                     let revokable_tokens =
                         openscreen_app::sharing::take_revokable_google_tokens(vault.as_ref());
-                    let _ = openscreen_app::sharing::disconnect_google_account(vault.as_ref());
+                    let disconnect_res =
+                        openscreen_app::sharing::disconnect_google_account(vault.as_ref());
                     if !revokable_tokens.is_empty() {
                         std::thread::spawn(move || {
                             let endpoints = openscreen_app::sharing::ShareEndpoints::from_env();
@@ -12197,15 +12198,25 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             }
                         });
                     }
-                    ctx.state.share_google_connected = false;
-                    ctx.state.share_google_drive_connected = false;
-                    ctx.state.share_google_youtube_connected = false;
                     ctx.state.reset_share_state();
+                    ctx.state.refresh_google_share_status(vault.as_ref());
                     let fr = ctx.state.locale.starts_with("fr");
-                    ctx.state.status_banner = Some(if fr {
-                        "Liaison Google supprimée d'OpenScreen".into()
-                    } else {
-                        "Google account unlinked from OpenScreen".into()
+                    ctx.state.status_banner = Some(match disconnect_res {
+                        Ok(()) => {
+                            if fr {
+                                "Liaison Google supprimée localement d'OpenScreen ; révocation distante demandée".into()
+                            } else {
+                                "Google account unlinked locally from OpenScreen; remote revocation requested".into()
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[win_shell] disconnect google share failed: {err:#}");
+                            if fr {
+                                format!("Impossible de supprimer certains identifiants locaux : {err:#}")
+                            } else {
+                                format!("Could not remove some local credentials: {err:#}")
+                            }
+                        }
                     });
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;

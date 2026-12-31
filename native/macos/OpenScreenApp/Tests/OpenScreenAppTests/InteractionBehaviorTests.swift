@@ -2540,4 +2540,71 @@ final class InteractionBehaviorTests: XCTestCase {
         hud.popoverPanel?.alphaValue = 0
         XCTAssertFalse(try XCTUnwrap(hud.popoverPanel).hidesOnDeactivate)
     }
+
+    func testInteractivePlainButtonStyleFeedbackMetrics() {
+        // Disabled buttons must always return strictly neutral metrics even if hovered or pressed.
+        XCTAssertEqual(
+            OSInteractivePlainFeedbackMetrics.resolve(
+                isEnabled: false,
+                isHovered: true,
+                isPressed: true,
+                reduceMotion: false
+            ),
+            .neutral
+        )
+        XCTAssertEqual(
+            OSInteractivePlainFeedbackMetrics.resolve(
+                isEnabled: false,
+                isHovered: true,
+                isPressed: false,
+                reduceMotion: true
+            ),
+            .neutral
+        )
+
+        // Idle enabled button stays neutral.
+        XCTAssertEqual(
+            OSInteractivePlainFeedbackMetrics.resolve(
+                isEnabled: true,
+                isHovered: false,
+                isPressed: false,
+                reduceMotion: false
+            ),
+            .neutral
+        )
+
+        // Hover lifts brightness subtly without dimming opacity or scaling.
+        let hovered = OSInteractivePlainFeedbackMetrics.resolve(
+            isEnabled: true,
+            isHovered: true,
+            isPressed: false,
+            reduceMotion: false
+        )
+        XCTAssertEqual(hovered.opacity, 1.0, accuracy: 0.0001)
+        XCTAssertGreaterThan(hovered.brightness, 0.0)
+        XCTAssertEqual(hovered.scale, 1.0, accuracy: 0.0001)
+
+        // Pressed dims opacity, darkens brightness subtly, and scales slightly when motion is allowed.
+        let pressed = OSInteractivePlainFeedbackMetrics.resolve(
+            isEnabled: true,
+            isHovered: true,
+            isPressed: true,
+            reduceMotion: false
+        )
+        XCTAssertLessThan(pressed.opacity, 1.0)
+        XCTAssertLessThan(pressed.brightness, 0.0)
+        XCTAssertLessThan(pressed.scale, 1.0)
+        XCTAssertGreaterThan(pressed.scale, 0.95)
+
+        // Reduce Motion keeps opacity/brightness tactile press feedback while disabling scale.
+        let pressedReduced = OSInteractivePlainFeedbackMetrics.resolve(
+            isEnabled: true,
+            isHovered: true,
+            isPressed: true,
+            reduceMotion: true
+        )
+        XCTAssertEqual(pressedReduced.opacity, pressed.opacity, accuracy: 0.0001)
+        XCTAssertEqual(pressedReduced.brightness, pressed.brightness, accuracy: 0.0001)
+        XCTAssertEqual(pressedReduced.scale, 1.0, accuracy: 0.0001)
+    }
 }

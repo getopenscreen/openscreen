@@ -1773,11 +1773,16 @@ impl ZeroCopyGpuPipeline {
         let r_btn = radii.timeline_region;
         let hover = state.hover_point;
         let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let is_pressed = |r: RectF| state.is_rect_pressed(r);
 
         let surface_b = self.make_brush(tokens.surface)?;
         let surface1_b = self.make_brush(tokens.surface_1)?;
         let surface2_b = self.make_brush(tokens.surface_2)?;
         let surface3_b = self.make_brush(tokens.surface_3)?;
+        let press_wash_b = self.make_brush(RgbaColor::from_hex(
+            0x000000,
+            if tokens.mode == ThemeMode::Dark { 0.22 } else { 0.12 },
+        ))?;
         let border_b = self.make_brush(tokens.border)?;
         let border_hi_b = self.make_brush(tokens.border_hi)?;
         let brand_b = self.make_brush(tokens.brand)?;
@@ -1959,6 +1964,11 @@ impl ZeroCopyGpuPipeline {
         if layout.chat_toggle_btn.width > 0.0 {
             if state.chat_open {
                 self.fill_round(layout.chat_toggle_btn, 9.0, &accent_soft_b);
+                if is_pressed(layout.chat_toggle_btn) {
+                    self.fill_round(layout.chat_toggle_btn, 9.0, &press_wash_b);
+                }
+            } else if is_pressed(layout.chat_toggle_btn) {
+                self.fill_round(layout.chat_toggle_btn, 9.0, &surface3_b);
             } else if is_hov(layout.chat_toggle_btn) {
                 self.fill_round(layout.chat_toggle_btn, 9.0, &surface2_b);
             }
@@ -1984,7 +1994,9 @@ impl ZeroCopyGpuPipeline {
         }
 
         // Brand button (Real embedded `openscreen-mark.png` 24×24 + "OpenScreen" 15px + ChevronDown)
-        if state.app_menu_open || is_hov(layout.brand_menu_btn) {
+        if is_pressed(layout.brand_menu_btn) {
+            self.fill_round(layout.brand_menu_btn, 9.0, &surface3_b);
+        } else if state.app_menu_open || is_hov(layout.brand_menu_btn) {
             self.fill_round(layout.brand_menu_btn, 9.0, &surface2_b);
         }
         {
@@ -2051,6 +2063,9 @@ impl ZeroCopyGpuPipeline {
         if state.focused_input == Some(InputFocusTarget::ProjectTitle) {
             self.fill_round(layout.project_badge_rect, r_btn, &surface_b);
             self.stroke_round(layout.project_badge_rect, r_btn, &brand_b, 1.0);
+        } else if is_pressed(layout.project_badge_rect) {
+            self.fill_round(layout.project_badge_rect, r_btn, &surface2_b);
+            self.stroke_round(layout.project_badge_rect, r_btn, &border_hi_b, 1.0);
         } else if is_hov(layout.project_badge_rect) {
             self.fill_round(layout.project_badge_rect, r_btn, &surface1_b);
             self.stroke_round(layout.project_badge_rect, r_btn, &border_b, 1.0);
@@ -2112,15 +2127,21 @@ impl ZeroCopyGpuPipeline {
         );
 
         // Centered Mode Switcher (`Media | Edit | Record`) matching Fluent 2 Windows radii
+        let opaque_hc_b = if profile.accessibility.prefers_opaque() {
+            Some(self.make_brush(match tokens.mode {
+                ThemeMode::Dark => RgbaColor::from_hex(0xd4dbe6, 1.0),
+                ThemeMode::Light => RgbaColor::from_hex(0x0f172a, 1.0),
+            })?)
+        } else {
+            None
+        };
         let r_mode_inner = CornerRadiusScale::concentric_inner(r_panel, 2.0, r_ctrl);
         self.fill_round(layout.mode_switch_bg, r_panel, &surface1_b);
-        self.stroke_fluent_specular_border(
-            layout.mode_switch_bg,
-            r_panel,
-            &tokens,
-            state.accessibility,
-            false,
-        )?;
+        if let Some(ref hc_b) = opaque_hc_b {
+            self.stroke_round(layout.mode_switch_bg, r_panel, hc_b, 1.5);
+        } else {
+            self.stroke_round(layout.mode_switch_bg, r_panel, &border_b, 1.0);
+        }
         let labels = state.mode_labels();
         let tabs = [
             (layout.mode_media_btn, EditorWorkspaceMode::Media, VectorIcon::Film),
@@ -2134,6 +2155,11 @@ impl ZeroCopyGpuPipeline {
         for (label, (rect, mode, icon)) in labels.into_iter().zip(tabs) {
             let active = state.mode == mode;
             if active {
+                self.fill_round(rect, r_mode_inner, &surface3_b);
+                if is_pressed(rect) {
+                    self.fill_round(rect, r_mode_inner, &press_wash_b);
+                }
+            } else if is_pressed(rect) {
                 self.fill_round(rect, r_mode_inner, &surface3_b);
             } else if is_hov(rect) {
                 self.fill_round(rect, r_mode_inner, &surface2_b);
@@ -2162,7 +2188,9 @@ impl ZeroCopyGpuPipeline {
         // Right cluster matching Electron EditorTopBar.tsx: Undo, Redo, SwatchBook Presets, [Update pill if available], Export
         if layout.topbar_update_btn.width > 0.0 {
             let ub = layout.topbar_update_btn;
-            let blue_fill = self.make_brush(if is_hov(ub) {
+            let blue_fill = self.make_brush(if is_pressed(ub) {
+                RgbaColor::from_hex(0x1e40af, 1.0)
+            } else if is_hov(ub) {
                 RgbaColor::from_hex(0x1d4ed8, 1.0)
             } else {
                 RgbaColor::from_hex(0x2563eb, 0.96)
@@ -2200,7 +2228,10 @@ impl ZeroCopyGpuPipeline {
             (layout.redo_btn, VectorIcon::Redo2, can_redo),
         ] {
             let hov = is_hov(btn) && enabled;
-            if hov {
+            let pressed = is_pressed(btn) && enabled;
+            if pressed {
+                self.fill_round(btn, r_btn, &surface3_b);
+            } else if hov {
                 self.fill_round(btn, r_btn, &surface2_b);
             }
             self.draw_vec_icon(
@@ -2219,15 +2250,18 @@ impl ZeroCopyGpuPipeline {
         }
 
         // Presets button with real SwatchBook Lucide icon (RTL-aware)
-        if state.presets_menu_open || is_hov(layout.presets_btn) {
-            self.fill_round(layout.presets_btn, r_btn, &surface1_b);
-            self.stroke_fluent_specular_border(
+        let presets_pressed = is_pressed(layout.presets_btn);
+        if presets_pressed || state.presets_menu_open || is_hov(layout.presets_btn) {
+            self.fill_round(
                 layout.presets_btn,
                 r_btn,
-                &tokens,
-                state.accessibility,
-                false,
-            )?;
+                if presets_pressed { &surface2_b } else { &surface1_b },
+            );
+            if let Some(ref hc_b) = opaque_hc_b {
+                self.stroke_round(layout.presets_btn, r_btn, hc_b, 1.5);
+            } else {
+                self.stroke_round(layout.presets_btn, r_btn, &border_b, 1.0);
+            }
         }
         let presets_icon_x = if layout.presets_btn.width <= 40.0 {
             layout.presets_btn.x + layout.presets_btn.width * 0.5
@@ -2269,37 +2303,21 @@ impl ZeroCopyGpuPipeline {
         // Export CTA button (`brand` fill when project has clips; muted/disabled when empty `P2-10`)
         let can_export = !state.doc.timeline.clips.is_empty();
         let export_hover = can_export && is_hov(layout.export_btn);
-        if can_export && tokens.mode == ThemeMode::Dark && !profile.accessibility.prefers_opaque() {
-            let exp_glow_b = self.make_brush(tokens.brand.with_alpha(0.12))?;
-            self.fill_round(
-                RectF {
-                    x: layout.export_btn.x - 1.0,
-                    y: layout.export_btn.y + 1.5,
-                    width: layout.export_btn.width + 2.0,
-                    height: layout.export_btn.height + 1.5,
-                },
-                r_btn + 1.0,
-                &exp_glow_b,
-            );
-        }
+        let export_pressed = can_export && is_pressed(layout.export_btn);
         let export_fill = if !can_export {
             self.make_brush(tokens.surface_2)?
+        } else if export_pressed {
+            self.make_brush(RgbaColor::from_hex(0x00734a, 1.0))?
         } else if export_hover {
             self.make_brush(tokens.brand_lo)?
         } else {
             self.make_brush(tokens.brand)?
         };
         self.fill_round(layout.export_btn, r_btn, &export_fill);
-        if !can_export {
+        if let Some(ref hc_b) = opaque_hc_b {
+            self.stroke_round(layout.export_btn, r_btn, hc_b, 1.5);
+        } else if !can_export {
             self.stroke_round(layout.export_btn, r_btn, &border_b, 1.0);
-        } else {
-            self.stroke_fluent_specular_border(
-                layout.export_btn,
-                r_btn,
-                &tokens,
-                state.accessibility,
-                false,
-            )?;
         }
         let export_ink = if can_export {
             tokens.accent_on
@@ -2342,16 +2360,17 @@ impl ZeroCopyGpuPipeline {
         // Native frameless Win32 WCO caption buttons (Minimize / Maximize-Restore / Close)
         let cap_stroke_b = self.make_brush(tokens.muted)?;
         let cap_close_hover_b = self.make_brush(RgbaColor::from_hex(0xEF4444, 1.0))?;
+        let cap_close_press_b = self.make_brush(RgbaColor::from_hex(0xDC2626, 1.0))?;
         let cap_white_b = self.make_brush(RgbaColor::from_hex(0xFFFFFF, 1.0))?;
-        let cap_icon_cy = 21.5_f32;
 
         // Minimize (—)
-        if is_hov(layout.win_min_btn) {
-            self.d2d_context
-                .FillRectangle(&d2d_rect(layout.win_min_btn), &surface2_b);
+        if is_pressed(layout.win_min_btn) {
+            self.fill_round(layout.win_min_btn, r_btn, &surface3_b);
+        } else if is_hov(layout.win_min_btn) {
+            self.fill_round(layout.win_min_btn, r_btn, &surface2_b);
         }
-        let min_cx = layout.win_min_btn.x + layout.win_min_btn.width * 0.5 - 1.5;
-        let min_cy = cap_icon_cy;
+        let min_cx = layout.win_min_btn.x + layout.win_min_btn.width * 0.5;
+        let min_cy = layout.win_min_btn.y + layout.win_min_btn.height * 0.5;
         self.d2d_context.DrawLine(
             D2D_POINT_2F { x: min_cx - 5.0, y: min_cy },
             D2D_POINT_2F { x: min_cx + 5.0, y: min_cy },
@@ -2361,12 +2380,13 @@ impl ZeroCopyGpuPipeline {
         );
 
         // Maximize / Restore (□ / ❐)
-        if is_hov(layout.win_max_btn) {
-            self.d2d_context
-                .FillRectangle(&d2d_rect(layout.win_max_btn), &surface2_b);
+        if is_pressed(layout.win_max_btn) {
+            self.fill_round(layout.win_max_btn, r_btn, &surface3_b);
+        } else if is_hov(layout.win_max_btn) {
+            self.fill_round(layout.win_max_btn, r_btn, &surface2_b);
         }
-        let max_cx = layout.win_max_btn.x + layout.win_max_btn.width * 0.5 - 1.5;
-        let max_cy = cap_icon_cy;
+        let max_cx = layout.win_max_btn.x + layout.win_max_btn.width * 0.5;
+        let max_cy = layout.win_max_btn.y + layout.win_max_btn.height * 0.5;
         if state.window_maximized {
             let front = RectF {
                 x: max_cx - 5.0,
@@ -2397,15 +2417,17 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        // Close (×) with Windows 11 red hover fill
+        // Close (×) with Windows 11 red hover/pressed fill
         let close_hov = is_hov(layout.win_close_btn);
-        if close_hov {
-            self.d2d_context
-                .FillRectangle(&d2d_rect(layout.win_close_btn), &cap_close_hover_b);
+        let close_pressed = is_pressed(layout.win_close_btn);
+        if close_pressed {
+            self.fill_round(layout.win_close_btn, r_btn, &cap_close_press_b);
+        } else if close_hov {
+            self.fill_round(layout.win_close_btn, r_btn, &cap_close_hover_b);
         }
-        let close_b = if close_hov { &cap_white_b } else { &cap_stroke_b };
-        let cl_cx = layout.win_close_btn.x + layout.win_close_btn.width * 0.5 - 1.5;
-        let cl_cy = cap_icon_cy;
+        let close_b = if close_hov || close_pressed { &cap_white_b } else { &cap_stroke_b };
+        let cl_cx = layout.win_close_btn.x + layout.win_close_btn.width * 0.5;
+        let cl_cy = layout.win_close_btn.y + layout.win_close_btn.height * 0.5;
         self.d2d_context.DrawLine(
             D2D_POINT_2F { x: cl_cx - 4.5, y: cl_cy - 4.5 },
             D2D_POINT_2F { x: cl_cx + 4.5, y: cl_cy + 4.5 },
@@ -4483,6 +4505,7 @@ impl ZeroCopyGpuPipeline {
         let panel_b = self.make_brush(tokens.surface)?;
         let card_b = self.make_brush(tokens.surface_1)?;
         let s2_b = self.make_brush(tokens.surface_2)?;
+        let s3_b = self.make_brush(tokens.surface_3)?;
         let border_b = self.make_brush(tokens.border)?;
         let border_hi_b = self.make_brush(tokens.border_hi)?;
         let accent_soft_b = self.make_brush(tokens.accent_soft)?;
@@ -4513,6 +4536,7 @@ impl ZeroCopyGpuPipeline {
         );
         let hov_pt = state.hover_point;
         let is_chat_hov = |r: RectF| hov_pt.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let is_chat_pressed = |r: RectF| state.is_rect_pressed(r);
         let is_connected = state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected;
         let is_connecting = state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connecting;
         let show_wizard = state.acp.should_show_wizard();
@@ -4529,7 +4553,9 @@ impl ZeroCopyGpuPipeline {
             self.fill_round(
                 hdr_pill,
                 12.0,
-                if is_connected {
+                if is_chat_pressed(hdr_pill) {
+                    &s3_b
+                } else if is_connected {
                     &accent_soft_b
                 } else if is_chat_hov(hdr_pill) {
                     &s2_b
@@ -4583,7 +4609,9 @@ impl ZeroCopyGpuPipeline {
             (layout.chat_new_btn, VectorIcon::MessageSquare),
         ] {
             if r.width > 0.0 {
-                if is_chat_hov(r) {
+                if is_chat_pressed(r) {
+                    self.fill_round(r, 7.0, &s3_b);
+                } else if is_chat_hov(r) {
                     self.fill_round(r, 7.0, &s2_b);
                 }
                 self.draw_vec_icon(
@@ -5032,9 +5060,15 @@ impl ZeroCopyGpuPipeline {
             CornerRadiusScale::concentric_inner(r_panel, 2.0, profile.radii.control);
         let hover = state.hover_point;
         let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let is_pressed = |r: RectF| state.is_rect_pressed(r);
 
         let surface_b = self.make_brush(tokens.surface_1)?;
         let surface2_b = self.make_brush(tokens.surface_2)?;
+        let surface3_b = self.make_brush(tokens.surface_3)?;
+        let press_wash_b = self.make_brush(RgbaColor::from_hex(
+            0x000000,
+            if tokens.mode == ThemeMode::Dark { 0.22 } else { 0.12 },
+        ))?;
         let border_b = self.make_brush(tokens.border)?;
         let accent_soft_b = self.make_brush(tokens.accent_soft)?;
 
@@ -5051,6 +5085,11 @@ impl ZeroCopyGpuPipeline {
             let active = state.inspector_open && !state.selection_pane() && state.facet == facet;
             if active {
                 self.fill_round(rect, r_rail_btn, &accent_soft_b);
+                if is_pressed(rect) {
+                    self.fill_round(rect, r_rail_btn, &press_wash_b);
+                }
+            } else if is_pressed(rect) {
+                self.fill_round(rect, r_rail_btn, &surface3_b);
             } else if is_hov(rect) {
                 self.fill_round(rect, r_rail_btn, &surface2_b);
             }
@@ -5083,6 +5122,11 @@ impl ZeroCopyGpuPipeline {
         let edit_clip_active = state.dialog == ActiveDialog::EditClip;
         if edit_clip_active {
             self.fill_round(layout.rail_edit_clip_btn, r_rail_btn, &accent_soft_b);
+            if is_pressed(layout.rail_edit_clip_btn) {
+                self.fill_round(layout.rail_edit_clip_btn, r_rail_btn, &press_wash_b);
+            }
+        } else if is_pressed(layout.rail_edit_clip_btn) {
+            self.fill_round(layout.rail_edit_clip_btn, r_rail_btn, &surface3_b);
         } else if is_hov(layout.rail_edit_clip_btn) {
             self.fill_round(layout.rail_edit_clip_btn, r_rail_btn, &surface2_b);
         }
@@ -5255,7 +5299,9 @@ impl ZeroCopyGpuPipeline {
             )?;
             if let Some(act_btn) = layout.inspector_header_action_btn {
                 if (state.selected_id.is_none() || state.narration_panel()) && state.transcript_subtab == TranscriptSubtab::Transcript {
-                    let pill_bg = self.make_brush(if is_hov(act_btn) {
+                    let pill_bg = self.make_brush(if is_pressed(act_btn) {
+                        tokens.fg.with_alpha(0.18)
+                    } else if is_hov(act_btn) {
                         tokens.fg.with_alpha(0.12)
                     } else {
                         tokens.fg.with_alpha(0.07)
@@ -5286,7 +5332,9 @@ impl ZeroCopyGpuPipeline {
                     )?;
                     }
                 } else {
-                    if is_hov(act_btn) {
+                    if is_pressed(act_btn) {
+                        self.fill_round(act_btn, 6.0, &surface3_b);
+                    } else if is_hov(act_btn) {
                         self.fill_round(act_btn, 6.0, &surface2_b);
                     }
                     self.draw_vec_icon(
@@ -5299,7 +5347,9 @@ impl ZeroCopyGpuPipeline {
                 }
             }
             if let Some(set_btn) = layout.inspector_settings_btn {
-                if is_hov(set_btn) {
+                if is_pressed(set_btn) {
+                    self.fill_round(set_btn, 6.0, &surface3_b);
+                } else if is_hov(set_btn) {
                     self.fill_round(set_btn, 6.0, &surface2_b);
                 }
                 self.draw_vec_icon(
@@ -5315,7 +5365,9 @@ impl ZeroCopyGpuPipeline {
                 );
             }
             if layout.inspector_help_btn.width > 0.0 {
-                if state.help_popover_open || is_hov(layout.inspector_help_btn) {
+                if is_pressed(layout.inspector_help_btn) {
+                    self.fill_round(layout.inspector_help_btn, 6.0, &surface3_b);
+                } else if state.help_popover_open || is_hov(layout.inspector_help_btn) {
                     self.fill_round(layout.inspector_help_btn, 6.0, &surface2_b);
                 }
                 self.draw_vec_icon(
@@ -5331,7 +5383,9 @@ impl ZeroCopyGpuPipeline {
                 );
             }
             if layout.inspector_collapse_btn.width > 0.0 {
-                if is_hov(layout.inspector_collapse_btn) {
+                if is_pressed(layout.inspector_collapse_btn) {
+                    self.fill_round(layout.inspector_collapse_btn, 6.0, &surface3_b);
+                } else if is_hov(layout.inspector_collapse_btn) {
                     self.fill_round(layout.inspector_collapse_btn, 6.0, &surface2_b);
                 }
                 self.draw_vec_icon(
@@ -5466,14 +5520,21 @@ impl ZeroCopyGpuPipeline {
         let tokens = state.tokens();
         let hover = state.hover_point;
         let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let is_pressed = |r: RectF| state.is_rect_pressed(r);
 
         let s1_b = self.make_brush(tokens.surface_1)?;
         let s2_b = self.make_brush(tokens.surface_2)?;
         let s3_b = self.make_brush(tokens.surface_3)?;
+        let press_wash_b = self.make_brush(RgbaColor::from_hex(
+            0x000000,
+            if tokens.mode == ThemeMode::Dark { 0.22 } else { 0.12 },
+        ))?;
         let border_b = self.make_brush(tokens.border)?;
         let border_hi_b = self.make_brush(tokens.border_hi)?;
         let border_soft_b = self.make_brush(tokens.border_soft)?;
         let brand_b = self.make_brush(tokens.brand)?;
+        let brand_lo_b = self.make_brush(tokens.brand_lo)?;
+        let brand_press_b = self.make_brush(RgbaColor::from_hex(0x00734a, 1.0))?;
         let danger_b = self.make_brush(tokens.danger)?;
         let accent_soft_b = self.make_brush(tokens.accent_soft)?;
         let accent_brd_b = self.make_brush(tokens.accent_border)?;
@@ -6793,8 +6854,11 @@ impl ZeroCopyGpuPipeline {
                 },
                 PanelControlKind::SegmentedTab | PanelControlKind::PillButton => {
                     let hov = is_hov(ctrl.rect);
+                    let pressed = is_pressed(ctrl.rect);
                     if matches!(ctrl.visual, ControlVisual::GhostButton) {
-                        if hov {
+                        if pressed {
+                            self.fill_round(ctrl.rect, 8.0, &s3_b);
+                        } else if hov {
                             self.fill_round(ctrl.rect, 8.0, &s2_b);
                         }
                         if ctrl.label == "×" {
@@ -6803,7 +6867,7 @@ impl ZeroCopyGpuPipeline {
                                 ctrl.rect.x + ctrl.rect.width * 0.5,
                                 ctrl.rect.y + ctrl.rect.height * 0.5,
                                 14.5,
-                                if hov { tokens.fg_emphasis } else { tokens.muted },
+                                if hov || pressed { tokens.fg_emphasis } else { tokens.muted },
                             );
                         } else {
                             self.draw_text(
@@ -6813,7 +6877,7 @@ impl ZeroCopyGpuPipeline {
                                 DWRITE_FONT_WEIGHT_MEDIUM,
                                 FontFamilyKind::Ui,
                                 TextAlignKind::Center,
-                                if hov { tokens.fg_emphasis } else { tokens.fg_2 },
+                                if hov || pressed { tokens.fg_emphasis } else { tokens.fg_2 },
                                 &state.locale,
                             )?;
                         }
@@ -6823,6 +6887,11 @@ impl ZeroCopyGpuPipeline {
                         if ctrl.active {
                             let act_b = self.make_brush(tokens.accent_soft)?;
                             self.fill_round(ctrl.rect, 8.0, &act_b);
+                            if pressed {
+                                self.fill_round(ctrl.rect, 8.0, &press_wash_b);
+                            }
+                        } else if pressed {
+                            self.fill_round(ctrl.rect, 8.0, &s3_b);
                         } else if hov {
                             self.fill_round(ctrl.rect, 8.0, &s2_b);
                         }
@@ -6882,6 +6951,12 @@ impl ZeroCopyGpuPipeline {
                                 tokens.surface
                             })?;
                             self.fill_round(ctrl.rect, 7.0, &active_pill_b);
+                            if pressed {
+                                self.fill_round(ctrl.rect, 7.0, &press_wash_b);
+                            }
+                        } else if pressed {
+                            self.fill_round(ctrl.rect, 7.0, &s3_b);
+                            self.fill_round(ctrl.rect, 7.0, &press_wash_b);
                         } else if hov {
                             self.fill_round(ctrl.rect, 7.0, &s3_b);
                         }
@@ -6902,7 +6977,9 @@ impl ZeroCopyGpuPipeline {
                         continue;
                     }
                     if matches!(ctrl.visual, ControlVisual::ResetIconButton) {
-                        if hov {
+                        if pressed {
+                            self.fill_round(ctrl.rect, 6.0, &s3_b);
+                        } else if hov {
                             self.fill_round(ctrl.rect, 6.0, &s2_b);
                         }
                         self.draw_vec_icon(
@@ -6919,7 +6996,9 @@ impl ZeroCopyGpuPipeline {
                         is_default,
                     } = ctrl.visual
                     {
-                        if hov {
+                        if pressed {
+                            self.fill_round(ctrl.rect, 7.0, &s3_b);
+                        } else if hov {
                             self.fill_round(ctrl.rect, 7.0, &s2_b);
                         }
                         let right_w = if ctrl.value_label.is_empty() {
@@ -6992,6 +7071,9 @@ impl ZeroCopyGpuPipeline {
                                 &s2_b
                             },
                         );
+                        if pressed {
+                            self.fill_round(ctrl.rect, 10.0, &press_wash_b);
+                        }
                         if ctrl.active {
                             self.stroke_round_crisp(ctrl.rect, 10.0, &brand_b);
                         } else {
@@ -7042,6 +7124,9 @@ impl ZeroCopyGpuPipeline {
                                 &s2_b
                             },
                         );
+                        if pressed {
+                            self.fill_round(ctrl.rect, 10.0, &press_wash_b);
+                        }
                         if ctrl.active {
                             self.stroke_round(ctrl.rect, 10.0, &brand_b, 1.8);
                         } else {
@@ -7093,6 +7178,9 @@ impl ZeroCopyGpuPipeline {
                             10.0,
                             if hov { &s3_b } else { &s2_b },
                         );
+                        if pressed {
+                            self.fill_round(ctrl.rect, 10.0, &press_wash_b);
+                        }
                         self.stroke_round(
                             ctrl.rect,
                             10.0,
@@ -7681,14 +7769,19 @@ impl ZeroCopyGpuPipeline {
                     let r_chip = state.design_profile().radii.timeline_region;
                     let fill = if ctrl.active {
                         &accent_soft_b
-                    } else if hov {
+                    } else if hov || pressed {
                         &s3_b
                     } else {
                         &s2_b
                     };
                     self.fill_round(ctrl.rect, r_chip, fill);
+                    if pressed {
+                        self.fill_round(ctrl.rect, r_chip, &press_wash_b);
+                    }
                     if ctrl.active {
                         self.stroke_round_crisp(ctrl.rect, r_chip, &brand_b);
+                    } else if hov || pressed {
+                        self.stroke_round(ctrl.rect, r_chip, &border_hi_b, 1.0);
                     } else {
                         self.stroke_round(ctrl.rect, r_chip, &border_b, 1.0);
                     }
@@ -7883,9 +7976,21 @@ impl ZeroCopyGpuPipeline {
                     let radii = state.design_profile().radii;
                     let r_action = radii.timeline_region;
                     let r_compact = radii.control;
+                    let hov = is_hov(ctrl.rect);
+                    let pressed = is_pressed(ctrl.rect);
                     if let ControlVisual::PrimaryIconButton(icon) = ctrl.visual {
                         if ctrl.active {
-                            self.fill_round(ctrl.rect, r_action, &brand_b);
+                            self.fill_round(
+                                ctrl.rect,
+                                r_action,
+                                if pressed {
+                                    &brand_press_b
+                                } else if hov {
+                                    &brand_lo_b
+                                } else {
+                                    &brand_b
+                                },
+                            );
                         } else {
                             self.fill_round(ctrl.rect, r_action, &s2_b);
                             self.stroke_round(ctrl.rect, r_action, &border_b, 1.0);
@@ -7922,7 +8027,17 @@ impl ZeroCopyGpuPipeline {
                             &state.locale,
                         )?;
                     } else if let ControlVisual::InlineActionBadge(icon) = ctrl.visual {
-                        self.fill_round(ctrl.rect, r_compact, &brand_b);
+                        self.fill_round(
+                            ctrl.rect,
+                            r_compact,
+                            if pressed {
+                                &brand_press_b
+                            } else if hov {
+                                &brand_lo_b
+                            } else {
+                                &brand_b
+                            },
+                        );
                         self.draw_vec_icon(
                             icon,
                             ctrl.rect.x + ctrl.rect.width * 0.5,
@@ -7931,7 +8046,13 @@ impl ZeroCopyGpuPipeline {
                             tokens.accent_on,
                         );
                     } else if matches!(ctrl.visual, ControlVisual::DangerOutline) {
-                        let dsoft = self.make_brush(tokens.danger_soft)?;
+                        let dsoft = self.make_brush(if pressed {
+                            tokens.danger.with_alpha(0.32)
+                        } else if hov {
+                            tokens.danger.with_alpha(0.22)
+                        } else {
+                            tokens.danger_soft
+                        })?;
                         let dbrd = self.make_brush(tokens.danger)?;
                         let is_compact = ctrl.id == "tr.inline.delete";
                         let rad = if is_compact { r_compact } else { r_action };
@@ -7990,7 +8111,17 @@ impl ZeroCopyGpuPipeline {
                         )?;
                     } else {
                         let rad = if ctrl.id == "tr.inline.commit" { r_compact } else { r_action };
-                        self.fill_round(ctrl.rect, rad, &brand_b);
+                        self.fill_round(
+                            ctrl.rect,
+                            rad,
+                            if pressed {
+                                &brand_press_b
+                            } else if hov {
+                                &brand_lo_b
+                            } else {
+                                &brand_b
+                            },
+                        );
                         self.draw_text(
                             &ctrl.label,
                             ctrl.rect,
@@ -9826,7 +9957,9 @@ impl ZeroCopyGpuPipeline {
         let tokens = state.tokens();
         let hover = state.hover_point;
         let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let is_pressed = |r: RectF| state.is_rect_pressed(r);
         let s1_b = self.make_brush(tokens.surface_1)?;
+        let s3_b = self.make_brush(tokens.surface_3)?;
         let surface_b = self.make_brush(tokens.surface)?;
         let border_b = self.make_brush(tokens.border)?;
         let border_hi_b = self.make_brush(tokens.border_hi)?;
@@ -9887,11 +10020,22 @@ impl ZeroCopyGpuPipeline {
         if layout.media_stt_lang_btn.width > 0.0 {
             let lang_r = layout.media_stt_lang_btn;
             let lang_hov = is_hov(lang_r);
+            let lang_pressed = is_pressed(lang_r);
             let lang_open = state
                 .open_dropdown
                 .as_ref()
                 .is_some_and(|d| d.kind == crate::ui_model::DropdownKind::MediaTranscriptLang);
-            self.fill_round(lang_r, 9.0, if lang_hov || lang_open { &s2_b } else { &s1_b });
+            self.fill_round(
+                lang_r,
+                9.0,
+                if lang_pressed {
+                    &s3_b
+                } else if lang_hov || lang_open {
+                    &s2_b
+                } else {
+                    &s1_b
+                },
+            );
             self.stroke_round(
                 lang_r,
                 9.0,
@@ -9918,7 +10062,18 @@ impl ZeroCopyGpuPipeline {
             let reg_r = layout.media_regen_btn;
             let busy = state.narration.generating();
             let reg_hov = !busy && is_hov(reg_r);
-            self.fill_round(reg_r, 9.0, if reg_hov { &s2_b } else { &s1_b });
+            let reg_pressed = !busy && is_pressed(reg_r);
+            self.fill_round(
+                reg_r,
+                9.0,
+                if reg_pressed {
+                    &s3_b
+                } else if reg_hov {
+                    &s2_b
+                } else {
+                    &s1_b
+                },
+            );
             self.stroke_round(reg_r, 9.0, &border_hi_b, 1.0);
             self.draw_vec_icon(
                 VectorIcon::RefreshCw,
@@ -10188,7 +10343,10 @@ impl ZeroCopyGpuPipeline {
         )?;
 
         // Transparent dashed `+ Import media` dropzone button (`07_mode_media.png`)
-        if grid_hover && is_hov(layout.media_import_btn) {
+        if grid_hover && is_pressed(layout.media_import_btn) {
+            let press_fill = self.make_brush(tokens.fg.with_alpha(0.07))?;
+            self.fill_round(layout.media_import_btn, 10.0, &press_fill);
+        } else if grid_hover && is_hov(layout.media_import_btn) {
             let hov_fill = self.make_brush(tokens.fg.with_alpha(0.03))?;
             self.fill_round(layout.media_import_btn, 10.0, &hov_fill);
         }
@@ -10551,6 +10709,7 @@ impl ZeroCopyGpuPipeline {
         let tokens = state.tokens();
         let hover = state.hover_point;
         let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let is_pressed = |r: RectF| state.is_rect_pressed(r);
         let s1_b = self.make_brush(tokens.surface_1)?;
         let s2_b = self.make_brush(tokens.surface_2)?;
         let s3_b = self.make_brush(tokens.surface_3)?;
@@ -10558,8 +10717,9 @@ impl ZeroCopyGpuPipeline {
         let border_hi_b = self.make_brush(tokens.border_hi)?;
         let brand_b = self.make_brush(tokens.brand)?;
         let brand_lo_b = self.make_brush(tokens.brand_lo)?;
+        let brand_press_b = self.make_brush(RgbaColor::from_hex(0x00734a, 1.0))?;
         let red_dot_b = self.make_brush(RgbaColor::from_hex(0xf87171, 1.0))?;
-        let white_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
+        let accent_on_b = self.make_brush(tokens.accent_on)?;
         let pv = layout.rec_preview_rect;
 
         // 1. Left 16:9 Source / Live Camera preview card (exact `08_mode_record.png` dark gradient)
@@ -10725,7 +10885,9 @@ impl ZeroCopyGpuPipeline {
 
         // Top-left frosted glass source pill drawn ON TOP of live camera feed (clickable -> SourceModal)
         let source_pill = layout.rec_source_pill;
-        let pill_bg = self.make_brush(if is_hov(source_pill) {
+        let pill_bg = self.make_brush(if is_pressed(source_pill) {
+            RgbaColor::from_hex(0x141720, 0.96)
+        } else if is_hov(source_pill) {
             RgbaColor::from_hex(0x232734, 0.92)
         } else {
             RgbaColor::from_hex(0x181b24, 0.84)
@@ -10828,7 +10990,9 @@ impl ZeroCopyGpuPipeline {
         let add_row = layout.rec_add_to_project_btn;
         let add_hov = is_hov(add_row);
         let add_on = state.rec_add_to_current_project;
-        if add_hov {
+        if is_pressed(add_row) {
+            self.fill_round(add_row, 8.0, &s3_b);
+        } else if add_hov {
             self.fill_round(add_row, 8.0, &s2_b);
         }
         let add_cy = add_row.y + add_row.height * 0.5;
@@ -10891,7 +11055,17 @@ impl ZeroCopyGpuPipeline {
 
         // Record footer with a centered indicator and localized action.
         let can_btn = layout.rec_cancel_btn;
-        self.fill_round(can_btn, 12.0, if is_hov(can_btn) { &s2_b } else { &s1_b });
+        self.fill_round(
+            can_btn,
+            12.0,
+            if is_pressed(can_btn) {
+                &s3_b
+            } else if is_hov(can_btn) {
+                &s2_b
+            } else {
+                &s1_b
+            },
+        );
         self.stroke_round(can_btn, 12.0, &border_hi_b, 1.0);
         self.draw_text(
             state.tr("editor.rec.cancel", "Cancel"),
@@ -10905,24 +11079,24 @@ impl ZeroCopyGpuPipeline {
         )?;
 
         let start_btn = layout.rec_new_recording_btn;
-        if tokens.mode == ThemeMode::Dark {
-            let glow_b = self.make_brush(tokens.brand.with_alpha(0.22))?;
-            self.fill_round(
-                RectF {
-                    x: start_btn.x - 2.0,
-                    y: start_btn.y + 3.0,
-                    width: start_btn.width + 4.0,
-                    height: start_btn.height + 2.0,
-                },
-                14.0,
-                &glow_b,
-            );
-        }
         self.fill_round(
             start_btn,
             12.0,
-            if is_hov(start_btn) { &brand_lo_b } else { &brand_b },
+            if is_pressed(start_btn) {
+                &brand_press_b
+            } else if is_hov(start_btn) {
+                &brand_lo_b
+            } else {
+                &brand_b
+            },
         );
+        if state.accessibility.prefers_opaque() {
+            let hc_b = self.make_brush(match tokens.mode {
+                ThemeMode::Dark => RgbaColor::from_hex(0xd4dbe6, 1.0),
+                ThemeMode::Light => RgbaColor::from_hex(0x0f172a, 1.0),
+            })?;
+            self.stroke_round(start_btn, 12.0, &hc_b, 1.5);
+        }
         let start_txt = state.tr("editor.rec.startRecording", "Start recording");
         let start_w = self.measure_text_width(
             start_txt,
@@ -10941,7 +11115,7 @@ impl ZeroCopyGpuPipeline {
                 radiusX: 4.5,
                 radiusY: 4.5,
             },
-            &white_b,
+            &accent_on_b,
         );
         self.draw_text(
             start_txt,
@@ -10955,7 +11129,7 @@ impl ZeroCopyGpuPipeline {
             DWRITE_FONT_WEIGHT_BOLD,
             FontFamilyKind::Ui,
             TextAlignKind::Natural,
-            RgbaColor::from_hex(0x0b1220, 1.0),
+            tokens.accent_on,
             &state.locale,
         )?;
 
@@ -11280,7 +11454,7 @@ impl ZeroCopyGpuPipeline {
                 x: r.x,
                 y: r.y + r.height,
             },
-            &[(0.0, top), (0.24, mid), (1.0, bot)],
+            &[(0.0, top), (0.35, mid), (1.0, bot)],
         ) {
             self.d2d_context.DrawRoundedRectangle(&rr, &grad, width, None);
         } else {

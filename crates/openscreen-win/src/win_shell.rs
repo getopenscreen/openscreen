@@ -2033,7 +2033,9 @@ struct EditorWindowCtx {
         )>,
     >,
     current_cursor: NativeCursorKind,
+    current_hover_target: Option<u64>,
     editor_tracking_mouse: bool,
+    hud_tracking_mouse: bool,
     capture: Option<ActiveWgcCapture>,
     mcp_runtime: crate::mcp_runtime::McpRuntimeController,
     acp_controller: Arc<Mutex<crate::acp_runtime::AcpChatController>>,
@@ -3921,7 +3923,9 @@ impl Win32PilotSession {
             ai_job: Arc::new(Mutex::new(AsyncAiJobState::default())),
             audio_silence_rx: None,
             current_cursor: NativeCursorKind::Arrow,
+            current_hover_target: None,
             editor_tracking_mouse: false,
+            hud_tracking_mouse: false,
             capture: None,
             mcp_runtime,
             acp_controller,
@@ -8795,13 +8799,18 @@ unsafe extern "system" fn editor_wnd_proc(
                     return LRESULT(0);
                 }
                 let _ = ensure_cached_layout(ctx, hwnd);
-                let (next_cur, next_tip) = {
+                let (next_cur, next_tip, next_hover_target) = {
                     let layout = &ctx.cached_layout.as_ref().expect("layout").3;
                     (
                         resolve_editor_cursor(&ctx.state, layout, x, y),
                         crate::ui_model::resolve_editor_tooltip(&ctx.state, layout, x, y),
+                        crate::ui_model::resolve_editor_hover_target(&ctx.state, layout, x, y),
                     )
                 };
+                if next_hover_target != ctx.current_hover_target {
+                    ctx.current_hover_target = next_hover_target;
+                    ctx.needs_render = true;
+                }
                 if next_cur != ctx.current_cursor {
                     ctx.needs_render = true;
                     ctx.current_cursor = next_cur;
@@ -9247,6 +9256,8 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_MOUSELEAVE => {
                 ctx.editor_tracking_mouse = false;
                 ctx.state.hover_point = None;
+                ctx.state.pressed_point = None;
+                ctx.current_hover_target = None;
                 ctx.needs_render = true;
                 if ctx.state.dismiss_hover_tooltip(Instant::now(), false) {
                     ctx.needs_render = true;
@@ -9426,6 +9437,9 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_LBUTTONUP => {
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.state.hover_point = Some((x, y));
+                if ctx.state.pressed_point.take().is_some() {
+                    ctx.needs_render = true;
+                }
                 if std::mem::take(&mut ctx.state.narration.dragging) {
                     if ctx.state.dialog == ActiveDialog::TranscriptReview {
                         ctx.state.transcript_review.release();
@@ -9498,13 +9512,24 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_CAPTURECHANGED => {
                 ctx.state.narration.dragging=false;
+                if ctx.state.pressed_point.take().is_some() {
+                    ctx.needs_render = true;
+                }
                 finish_active_drag(ctx, hwnd, false, None);
                 return LRESULT(0);
             }
             WM_CANCELMODE => {
                 ctx.state.narration.dragging=false;
+                if ctx.state.pressed_point.take().is_some() {
+                    ctx.needs_render = true;
+                }
                 finish_active_drag(ctx, hwnd, true, None);
                 return LRESULT(0);
+            }
+            WM_KILLFOCUS => {
+                if ctx.state.pressed_point.take().is_some() {
+                    ctx.needs_render = true;
+                }
             }
             WM_LBUTTONDBLCLK => {
                 let (x, y) = logical_coords(hwnd, lparam);
@@ -10022,6 +10047,9 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
     let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
     ctx.last_synth_word_click = None;
     let (x, y) = logical_coords(hwnd, lparam);
+    ctx.state.hover_point = Some((x, y));
+    ctx.state.pressed_point = Some((x, y));
+    ctx.needs_render = true;
     ctx.layout_dirty = true;
     let layout = current_layout(ctx, hwnd);
     if !layout.track_viewport.contains(x, y)
@@ -10805,7 +10833,19 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
 
     if !started_direct_drag {
         if let Some(hit) = hit_test_editor_ui(&ctx.state, &layout, x, y) {
+            let pre_press_target =
+                crate::ui_model::resolve_editor_hover_target(&ctx.state, &layout, x, y);
             handle_ui_hit(hwnd, ctx, hit);
+            ctx.layout_dirty = true;
+            let _ = ensure_cached_layout(ctx, hwnd);
+            let post_press_target = {
+                let post_layout = &ctx.cached_layout.as_ref().expect("layout").3;
+                crate::ui_model::resolve_editor_hover_target(&ctx.state, post_layout, x, y)
+            };
+            if post_press_target != pre_press_target {
+                ctx.state.pressed_point = None;
+            }
+            ctx.current_hover_target = post_press_target;
         } else if ctx.state.dialog == ActiveDialog::None
             && no_overlay_popover
             && crate::ui_model::is_timeline_empty_scrub_region(&ctx.state, &layout, x, y)
@@ -17027,6 +17067,18 @@ unsafe extern "system" fn hud_wnd_proc(
                 return LRESULT(1);
             }
             WM_MOUSEMOVE => {
+                if !ctx.hud_tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut tme);
+                    }
+                    ctx.hud_tracking_mouse = true;
+                }
                 if let Some((off_x, off_y)) = ctx.hud_drag {
                     let mut pt = POINT::default();
                     if unsafe { GetCursorPos(&mut pt) }.is_ok() {
@@ -17081,52 +17133,68 @@ unsafe extern "system" fn hud_wnd_proc(
                 return LRESULT(0);
             }
             WM_MOUSELEAVE => {
+                ctx.hud_tracking_mouse = false;
                 if ctx.hud.tooltip_visible {
                     ctx.hud_tip_warm_until =
                         Some(Instant::now() + std::time::Duration::from_millis(350));
                 }
-                ctx.hud.hover_action = None;
-                ctx.hud.hover_rect = None;
-                ctx.hud.tooltip_visible = false;
+                let dirty = ctx.hud.hover_action.take().is_some()
+                    | ctx.hud.hover_rect.take().is_some()
+                    | ctx.hud.pressed_action.take().is_some()
+                    | std::mem::take(&mut ctx.hud.tooltip_visible);
                 ctx.hud_hover_since = None;
-                ctx.hud_needs_paint = true;
+                if dirty {
+                    ctx.hud_needs_paint = true;
+                }
                 return LRESULT(0);
             }
-            WM_LBUTTONUP if ctx.hud_drag.take().is_some() => {
-                ctx.hud.is_dragging = false;
-                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-                if !ctx.hud.accessibility.prefers_opaque() {
-                    ctx.hud.adaptive_dark_backdrop =
-                        sample_hud_backdrop_is_dark(ctx.hud.bar_rect, scale);
-                }
-                unsafe {
-                    let _ = ReleaseCapture();
-                }
-                let (lx, ly) = logical_coords(hwnd, lparam);
-                apply_native_cursor(resolve_hud_cursor(&ctx.hud, lx, ly));
-                ctx.hud_needs_paint = true;
-                return LRESULT(0);
-            }
-            WM_CAPTURECHANGED | WM_CANCELMODE if ctx.hud_drag.take().is_some() => {
-                ctx.hud.is_dragging = false;
-                if msg == WM_CANCELMODE {
+            WM_LBUTTONUP => {
+                let was_drag = ctx.hud_drag.take().is_some();
+                let was_pressed = ctx.hud.pressed_action.take().is_some();
+                if was_drag {
+                    ctx.hud.is_dragging = false;
+                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                    if !ctx.hud.accessibility.prefers_opaque() {
+                        ctx.hud.adaptive_dark_backdrop =
+                            sample_hud_backdrop_is_dark(ctx.hud.bar_rect, scale);
+                    }
                     unsafe {
                         let _ = ReleaseCapture();
                     }
+                    let (lx, ly) = logical_coords(hwnd, lparam);
+                    apply_native_cursor(resolve_hud_cursor(&ctx.hud, lx, ly));
                 }
-                let mut pt = POINT::default();
-                let kind = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-                    unsafe {
-                        let _ = ScreenToClient(hwnd, &mut pt);
-                    }
-                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-                    resolve_hud_cursor(&ctx.hud, pt.x as f32 / scale, pt.y as f32 / scale)
-                } else {
-                    NativeCursorKind::Arrow
-                };
-                apply_native_cursor(kind);
-                ctx.hud_needs_paint = true;
+                if was_drag || was_pressed {
+                    ctx.hud_needs_paint = true;
+                }
                 return LRESULT(0);
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                let was_drag = ctx.hud_drag.take().is_some();
+                let was_pressed = ctx.hud.pressed_action.take().is_some();
+                if was_drag {
+                    ctx.hud.is_dragging = false;
+                    if msg == WM_CANCELMODE {
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                    }
+                    let mut pt = POINT::default();
+                    let kind = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        unsafe {
+                            let _ = ScreenToClient(hwnd, &mut pt);
+                        }
+                        let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                        resolve_hud_cursor(&ctx.hud, pt.x as f32 / scale, pt.y as f32 / scale)
+                    } else {
+                        NativeCursorKind::Arrow
+                    };
+                    apply_native_cursor(kind);
+                }
+                if was_drag || was_pressed {
+                    ctx.hud_needs_paint = true;
+                    return LRESULT(0);
+                }
             }
             WM_MOUSEWHEEL if ctx.hud.open_popover != HudPopoverKind::None => {
                 let delta = ((wparam.0 >> 16) as i16) as f32;
@@ -17147,10 +17215,16 @@ unsafe extern "system" fn hud_wnd_proc(
                     return LRESULT(0);
                 }
             }
-            WM_KILLFOCUS if ctx.hud.open_popover != HudPopoverKind::None => {
-                ctx.hud.open_popover = HudPopoverKind::None;
-                sync_hud_popover(ctx);
-                ctx.hud_needs_paint = true;
+            WM_KILLFOCUS => {
+                let mut dirty = ctx.hud.pressed_action.take().is_some();
+                if ctx.hud.open_popover != HudPopoverKind::None {
+                    ctx.hud.open_popover = HudPopoverKind::None;
+                    sync_hud_popover(ctx);
+                    dirty = true;
+                }
+                if dirty {
+                    ctx.hud_needs_paint = true;
+                }
             }
             WM_PAINT => {
                 paint_hud_window(
@@ -17173,8 +17247,19 @@ unsafe extern "system" fn hud_wnd_proc(
             }
             WM_LBUTTONDOWN => {
                 let (lx, ly) = logical_coords(hwnd, lparam);
-                if let Some(act) = ctx.hud.hit_local(lx, ly) {
-                    execute_hud_action(hwnd, ctx, act);
+                let (sx, sy) = (ctx.hud.bounds.x + lx, ctx.hud.bounds.y + ly);
+                if let Some((act, rect)) = ctx.hud.hit_screen(sx, sy) {
+                    ctx.hud.hover_action = Some(act.clone());
+                    ctx.hud.hover_rect = Some(rect);
+                    ctx.hud.pressed_action = Some(act.clone());
+                    ctx.hud_needs_paint = true;
+                    execute_hud_action(hwnd, ctx, act.clone());
+                    let post_hit = ctx.hud.hit_screen(sx, sy);
+                    if post_hit.as_ref().map(|(a, _)| a) != Some(&act) {
+                        ctx.hud.pressed_action = None;
+                        ctx.hud.hover_action = post_hit.as_ref().map(|(a, _)| a.clone());
+                        ctx.hud.hover_rect = post_hit.map(|(_, r)| r);
+                    }
                     return LRESULT(0);
                 } else if ctx.hud.open_popover != HudPopoverKind::None {
                     ctx.hud.open_popover = HudPopoverKind::None;
@@ -17198,6 +17283,7 @@ unsafe extern "system" fn hud_wnd_proc(
                         ctx.hud.visible = false;
                         ctx.hud.hover_action = None;
                         ctx.hud.hover_rect = None;
+                        ctx.hud.pressed_action = None;
                         ctx.hud_needs_paint = false;
                         sync_floating_camera_preview(ctx);
                         sync_live_camera_stream(ctx);

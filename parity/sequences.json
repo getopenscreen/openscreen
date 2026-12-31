@@ -1159,6 +1159,12 @@
 					"type": "save",
 					"description": "Save project, quit app, relaunch, and reopen project",
 					"expect": "Window bounds, clips, pills, camera, and audio restore identically"
+				},
+				{
+					"id": "shell-hover-press-feedback",
+					"type": "inspect",
+					"description": "Glide pointer across adjacent header/caption/inspector/modal buttons and press/click primary CTAs (Export, Start Recording)",
+					"expect": "Adjacent buttons repaint hover immediately with zero inert states, buttons show tactile pressed feedback on click, CTAs render clean flat without offset glow, and window caption buttons show balanced centered rounded hover"
 				}
 			],
 			"rubric": [

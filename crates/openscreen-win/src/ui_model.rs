@@ -2074,6 +2074,7 @@ pub struct HudPilotState {
     pub popover_cam_empty: bool,
     pub hover_action: Option<HudHitAction>,
     pub hover_rect: Option<RectF>,
+    pub pressed_action: Option<HudHitAction>,
     /// Full transparent DirectComposition overlay window rect in virtual screen coordinates (`906×694`).
     pub bounds: RectF,
     /// Painted HUD pill bar rect in screen coordinates (`666×54` horizontal idle at local `(120, 620)`).
@@ -2122,6 +2123,12 @@ pub struct HudPilotState {
 }
 
 impl HudPilotState {
+    /// Returns `true` when `act` is actively pressed (pointer went down on `act` and is still
+    /// hovering over `act`).
+    pub fn is_action_pressed(&self, act: &HudHitAction) -> bool {
+        self.pressed_action.as_ref() == Some(act) && self.hover_action.as_ref() == Some(act)
+    }
+
     /// Bottom-centered transparent `906×694` HUD overlay anchored to the primary monitor work area,
     /// placing the `666×54` idle bar at local `(120, 620)` matching Legacy `01_hud.png` to the pixel.
     pub fn bottom_centered(screen_w: f32, screen_h: f32, content_protection_enabled: bool) -> Self {
@@ -2192,6 +2199,7 @@ impl HudPilotState {
             popover_cam_empty: false,
             hover_action: None,
             hover_rect: None,
+            pressed_action: None,
             bounds: RectF { x, y, width: cw, height: ch },
             bar_rect: zero,
             dividers: Vec::new(),
@@ -4776,6 +4784,7 @@ pub struct EditorPilotState {
     pub default_export_out: Option<PathBuf>,
     pub export_status_text: Option<String>,
     pub hover_point: Option<(f32, f32)>,
+    pub pressed_point: Option<(f32, f32)>,
     pub active_drag: Option<ActiveDrag>,
     pub window_maximized: bool,
     pub scene_dirty: bool,
@@ -5549,6 +5558,7 @@ impl EditorPilotState {
             default_export_out: None,
             export_status_text: None,
             hover_point: None,
+            pressed_point: None,
             active_drag: None,
             window_maximized: false,
             scene_dirty: true,
@@ -8426,6 +8436,11 @@ impl EditorPilotState {
     }
 
     /// Resolve the canonical Windows [`DesignProfile`] for the current theme & OS accessibility state.
+    pub fn is_rect_pressed(&self, r: RectF) -> bool {
+        self.pressed_point.is_some_and(|(px, py)| r.contains(px, py))
+            && self.hover_point.is_some_and(|(hx, hy)| r.contains(hx, hy))
+    }
+
     pub fn design_profile(&self) -> DesignProfile {
         design_profile_for(
             DesignPlatform::Windows,
@@ -13974,22 +13989,31 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         width: 0.0,
         height: 0.0,
     };
-    let cap_w = 46.0;
-    let cap_h = tokens.topbar_h;
+    let cap_w = 40.0;
+    let cap_h = 30.0;
+    let cap_gap = 4.0;
+    let cap_edge = 10.0;
+    let cap_y = ((tokens.topbar_h - cap_h) * 0.5).round();
     let (win_min_btn, win_max_btn, win_close_btn) = if rtl {
+        let close_x = cap_edge;
+        let max_x = close_x + cap_w + cap_gap;
+        let min_x = max_x + cap_w + cap_gap;
         (
-            RectF { x: cap_w * 2.0, y: 0.0, width: cap_w, height: cap_h },
-            RectF { x: cap_w, y: 0.0, width: cap_w, height: cap_h },
-            RectF { x: 0.0, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: min_x, y: cap_y, width: cap_w, height: cap_h },
+            RectF { x: max_x, y: cap_y, width: cap_w, height: cap_h },
+            RectF { x: close_x, y: cap_y, width: cap_w, height: cap_h },
         )
     } else {
+        let close_x = w - cap_edge - cap_w;
+        let max_x = close_x - cap_gap - cap_w;
+        let min_x = max_x - cap_gap - cap_w;
         (
-            RectF { x: w - cap_w * 3.0, y: 0.0, width: cap_w, height: cap_h },
-            RectF { x: w - cap_w * 2.0, y: 0.0, width: cap_w, height: cap_h },
-            RectF { x: w - cap_w, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: min_x, y: cap_y, width: cap_w, height: cap_h },
+            RectF { x: max_x, y: cap_y, width: cap_w, height: cap_h },
+            RectF { x: close_x, y: cap_y, width: cap_w, height: cap_h },
         )
     };
-    let cap_reserve = cap_w * 3.0;
+    let cap_reserve = cap_edge + cap_w * 3.0 + cap_gap * 2.0;
     let show_topbar_update = (state.available_update_url.is_some()
         || state.available_update_version.is_some())
         && state.install_channel.offers_update_check(false);
@@ -18741,6 +18765,354 @@ pub fn resolve_editor_cursor(
     }
 }
 
+fn hover_key(tag: u64, sub: u64) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in tag.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for b in sub.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn hover_str_key(tag: u64, s: &str) -> u64 {
+    let mut h = hover_key(tag, s.len() as u64);
+    for b in s.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Pure lightweight hit-test key identifying the currently hovered interactive Editor control.
+///
+/// Comparing successive return values in `WM_MOUSEMOVE` guarantees immediate hover repaints when
+/// gliding across adjacent interactive buttons (including `Hand -> Hand` or `Arrow -> Arrow`
+/// transitions such as Mode Switcher tabs, caption buttons, inspector controls, and modal chrome)
+/// with zero idle CPU overhead.
+pub fn resolve_editor_hover_target(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    px: f32,
+    py: f32,
+) -> Option<u64> {
+    let hit_ctrl = |tag: u64, controls: &[PanelControl]| -> Option<u64> {
+        controls.iter().rev().find_map(|c| {
+            (c.kind != PanelControlKind::SectionHeader
+                && c.rect.width > 0.0
+                && c.rect.height > 0.0
+                && c.rect.contains(px, py))
+            .then(|| hover_str_key(tag, &c.id))
+        })
+    };
+
+    // 1. Open dropdown menu (topmost overlay)
+    if let Some(ref dd) = state.open_dropdown {
+        if dd.panel_rect(layout.width, layout.height).contains(px, py) {
+            return dd
+                .hit_test(layout.width, layout.height, px, py)
+                .map(|idx| hover_key(1, idx as u64));
+        }
+        return None;
+    }
+
+    // 2. Open floating Color Picker popover
+    if let Some(ref cp) = state.color_picker {
+        let g = cp.geometry(layout.width, layout.height, layout.rtl);
+        if g.panel.contains(px, py) {
+            if g.hex_input_rect.contains(px, py) {
+                return Some(hover_key(2, 1));
+            }
+            if g.mode_toggle_rect.is_some_and(|r| r.contains(px, py)) {
+                return Some(hover_key(2, 2));
+            }
+            if g.stop1_btn_rect.is_some_and(|r| r.contains(px, py)) {
+                return Some(hover_key(2, 3));
+            }
+            if g.stop2_btn_rect.is_some_and(|r| r.contains(px, py)) {
+                return Some(hover_key(2, 4));
+            }
+            if g.angle_btn_rect.is_some_and(|r| r.contains(px, py)) {
+                return Some(hover_key(2, 5));
+            }
+            if let Some((idx, _)) = g
+                .preset_rects
+                .iter()
+                .enumerate()
+                .find(|(_, (r, _, _))| r.contains(px, py))
+            {
+                return Some(hover_key(2, 100 + idx as u64));
+            }
+            if g.sv_rect.contains(px, py) {
+                return Some(hover_key(2, 6));
+            }
+            if g.hue_rect.contains(px, py) {
+                return Some(hover_key(2, 7));
+            }
+            return None;
+        }
+    }
+
+    // 3. Open modal dialog (blocks all background editor hover targets)
+    if state.dialog != ActiveDialog::None {
+        if let Some(ctrl) = layout.dialog_controls.iter().rev().find(|c| {
+            c.kind != PanelControlKind::SectionHeader
+                && c.rect.width > 0.0
+                && c.rect.height > 0.0
+                && c.rect.contains(px, py)
+                && !is_dialog_control_clipped(&c.id, layout.dialog_body_rect, px, py)
+        }) {
+            return Some(hover_str_key(3, &ctrl.id));
+        }
+        if state.dialog == ActiveDialog::EditClip {
+            if let Some(crop_r) = layout.edit_clip_crop_rect {
+                if let Some(handle) = hit_test_crop_handles(crop_r, px, py, false) {
+                    return Some(hover_key(4, handle as u64));
+                }
+            }
+            if let Some(tr) = layout.edit_clip_trim_track_rect {
+                let orig = state.edit_clip_orig_dur_sec.max(0.5);
+                if let Some(handle) = hit_test_edit_clip_trim(
+                    tr,
+                    state.edit_clip_source_start_sec,
+                    state.edit_clip_source_end_sec,
+                    orig,
+                    px,
+                    py,
+                ) {
+                    return Some(hover_key(5, handle as u64));
+                }
+            }
+        }
+        return None;
+    }
+
+    // 4. Open menus & floating editor popovers
+    if let Some(panel) = layout.app_menu_panel {
+        if panel.contains(px, py) {
+            return layout
+                .app_menu_items
+                .iter()
+                .enumerate()
+                .find_map(|(idx, (_, _, r, _))| r.contains(px, py).then(|| hover_key(10, idx as u64)));
+        }
+    }
+    if let Some(panel) = layout.presets_menu_panel {
+        if panel.contains(px, py) {
+            if let Some(k) = hit_ctrl(11, &layout.presets_controls) {
+                return Some(k);
+            }
+            return layout
+                .presets_menu_items
+                .iter()
+                .enumerate()
+                .find_map(|(idx, (_, _, r))| r.contains(px, py).then(|| hover_key(12, idx as u64)));
+        }
+    }
+    if let Some(panel) = layout.clip_picker_panel {
+        if panel.contains(px, py) {
+            return hit_ctrl(13, &layout.clip_picker_controls);
+        }
+    }
+    if let Some(panel) = layout.auto_enhance_popover_panel {
+        if panel.contains(px, py) {
+            return hit_ctrl(14, &layout.auto_enhance_popover_controls);
+        }
+    }
+    if let Some(panel) = layout.add_audio_popover_panel {
+        if panel.contains(px, py) {
+            return hit_ctrl(15, &layout.add_audio_popover_controls);
+        }
+    }
+    if let Some(panel) = layout.layout_popover_panel {
+        if panel.contains(px, py) {
+            return hit_ctrl(16, &layout.layout_popover_controls);
+        }
+    }
+
+    // 5. Topbar controls & window caption buttons
+    let topbar_slots: [(u64, RectF); 17] = [
+        (1, layout.chat_toggle_btn),
+        (2, layout.brand_menu_btn),
+        (3, layout.project_badge_rect),
+        (4, layout.mode_media_btn),
+        (5, layout.mode_edit_btn),
+        (6, layout.mode_rec_btn),
+        (7, layout.topbar_update_btn),
+        (8, layout.undo_btn),
+        (9, layout.redo_btn),
+        (10, layout.presets_btn),
+        (11, layout.export_btn),
+        (12, layout.win_min_btn),
+        (13, layout.win_max_btn),
+        (14, layout.win_close_btn),
+        (15, layout.settings_btn),
+        (16, layout.locale_btn),
+        (17, layout.theme_btn),
+    ];
+    for (id, r) in topbar_slots {
+        if r.width > 0.0 && r.height > 0.0 && r.contains(px, py) {
+            return Some(hover_key(20, id));
+        }
+    }
+
+    // 6. Collapsible Left Chat panel
+    if let Some(chat_box) = layout.chat_panel {
+        if chat_box.contains(px, py) {
+            let chat_slots: [(u64, RectF); 9] = [
+                (1, layout.chat_harness_pill_rect),
+                (2, layout.chat_settings_btn),
+                (3, layout.chat_history_btn),
+                (4, layout.chat_new_btn),
+                (5, layout.chat_close_btn),
+                (6, layout.chat_summarize_btn),
+                (7, layout.chat_model_pill_rect),
+                (8, layout.chat_mode_pill_rect),
+                (9, layout.chat_send_btn),
+            ];
+            for (id, r) in chat_slots {
+                if r.width > 0.0 && r.height > 0.0 && r.contains(px, py) {
+                    return Some(hover_key(30, id));
+                }
+            }
+            if let Some(k) = hit_ctrl(31, &layout.chat_controls) {
+                return Some(k);
+            }
+            return None;
+        }
+    }
+
+    // 7. Mode-specific workspace surfaces
+    match state.mode {
+        EditorWorkspaceMode::Edit => {
+            // Right icon rail
+            for (idx, &(_, rect)) in layout.inspector_facet_btns.iter().enumerate() {
+                if rect.width > 0.0 && rect.contains(px, py) {
+                    return Some(hover_key(40, idx as u64));
+                }
+            }
+            if layout.rail_edit_clip_btn.width > 0.0 && layout.rail_edit_clip_btn.contains(px, py) {
+                return Some(hover_key(40, 100));
+            }
+            // Inspector header & body controls
+            if layout.inspector.width > 10.0 && layout.inspector.contains(px, py) {
+                if layout
+                    .inspector_header_action_btn
+                    .is_some_and(|r| r.contains(px, py))
+                {
+                    return Some(hover_key(41, 1));
+                }
+                if layout
+                    .inspector_settings_btn
+                    .is_some_and(|r| r.contains(px, py))
+                {
+                    return Some(hover_key(41, 2));
+                }
+                if layout.inspector_help_btn.width > 0.0 && layout.inspector_help_btn.contains(px, py) {
+                    return Some(hover_key(41, 3));
+                }
+                if layout.inspector_collapse_btn.width > 0.0
+                    && layout.inspector_collapse_btn.contains(px, py)
+                {
+                    return Some(hover_key(41, 4));
+                }
+                if layout.inspector_body_rect.contains(px, py) {
+                    return hit_ctrl(42, &layout.inspector_controls);
+                }
+                return None;
+            }
+            // Timeline toolbar & transport / zoom controls
+            if layout.timeline_dock.height > 10.0 && layout.timeline_dock.contains(px, py) {
+                for (idx, &(_, rect)) in layout.timeline_tools.iter().enumerate() {
+                    if rect.width > 0.0 && rect.contains(px, py) {
+                        return Some(hover_key(50, idx as u64));
+                    }
+                }
+                let transport_slots: [(u64, RectF); 5] = [
+                    (1, layout.transport_play_btn),
+                    (2, layout.transport_timecode_rect),
+                    (3, layout.timeline_zoom_out_btn),
+                    (4, layout.timeline_zoom_fit_btn),
+                    (5, layout.timeline_zoom_in_btn),
+                ];
+                for (id, r) in transport_slots {
+                    if r.width > 0.0 && r.height > 0.0 && r.contains(px, py) {
+                        return Some(hover_key(51, id));
+                    }
+                }
+                if layout.track_viewport.contains(px, py) {
+                    for pill in layout.pills.iter().rev() {
+                        if pill.kind == TimelinePillKind::Clip {
+                            if clip_edit_badge_rect(pill.rect).is_some_and(|r| r.contains(px, py)) {
+                                return Some(hover_str_key(52, &pill.id));
+                            }
+                            if state.doc.timeline.clips.len() > 1
+                                && clip_delete_badge_rect(pill.rect)
+                                    .is_some_and(|del| del.contains(px, py))
+                            {
+                                return Some(hover_str_key(53, &pill.id));
+                            }
+                        }
+                        if pill.rect.contains(px, py) {
+                            return Some(hover_str_key(54, &pill.id));
+                        }
+                    }
+                    for mkr in &layout.timeline_markers {
+                        if mkr.rect.contains(px, py) {
+                            return Some(hover_str_key(55, &mkr.id));
+                        }
+                    }
+                }
+                return None;
+            }
+        }
+        EditorWorkspaceMode::Media => {
+            if let Some(dp) = layout.media_detail_panel {
+                if dp.contains(px, py) {
+                    return hit_ctrl(60, &layout.media_detail_controls);
+                }
+            }
+            if layout.media_stt_lang_btn.width > 0.0 && layout.media_stt_lang_btn.contains(px, py) {
+                return Some(hover_key(61, 1));
+            }
+            if layout.media_regen_btn.width > 0.0 && layout.media_regen_btn.contains(px, py) {
+                return Some(hover_key(61, 2));
+            }
+            if layout.media_grid.viewport.contains(px, py) {
+                for (id, _, card) in &layout.media_cards {
+                    if card.contains(px, py) {
+                        return Some(hover_str_key(62, id));
+                    }
+                }
+                if layout.media_import_btn.width > 0.0 && layout.media_import_btn.contains(px, py) {
+                    return Some(hover_key(61, 3));
+                }
+            }
+        }
+        EditorWorkspaceMode::Rec => {
+            let rec_slots: [(u64, RectF); 4] = [
+                (1, layout.rec_source_pill),
+                (2, layout.rec_add_to_project_btn),
+                (3, layout.rec_cancel_btn),
+                (4, layout.rec_new_recording_btn),
+            ];
+            for (id, r) in rec_slots {
+                if r.width > 0.0 && r.height > 0.0 && r.contains(px, py) {
+                    return Some(hover_key(70, id));
+                }
+            }
+            if layout.rec_settings_card.contains(px, py) {
+                return hit_ctrl(71, &layout.inspector_controls);
+            }
+        }
+    }
+
+    None
+}
+
 pub fn resolve_hud_cursor(hud: &HudPilotState, lx: f32, ly: f32) -> NativeCursorKind {
     match hud.hit_local(lx, ly) {
         Some(HudHitAction::DragBar) => NativeCursorKind::GrabMove,
@@ -22846,5 +23218,184 @@ mod zoom_3d_parity_tests {
             st.color_picker.as_ref().unwrap().two_stop_mode,
             "Custom gradient picker must default to 2-stop mode"
         );
+    }
+
+    #[test]
+    fn window_caption_buttons_are_balanced_centered_pills_in_ltr_and_rtl() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        let tokens = st.tokens();
+        let expected_y = ((tokens.topbar_h - 30.0) * 0.5).round();
+
+        // LTR layout (en)
+        let ltr = compute_editor_layout(&st, 1440.0, 900.0);
+        for btn in [ltr.win_min_btn, ltr.win_max_btn, ltr.win_close_btn] {
+            assert_eq!(btn.width, 40.0);
+            assert_eq!(btn.height, 30.0);
+            assert!(btn.width > btn.height);
+            assert!(btn.height < tokens.topbar_h);
+            assert_eq!(btn.y, expected_y);
+            let center_y = btn.y + btn.height * 0.5;
+            assert!((center_y - tokens.topbar_h * 0.5).abs() <= 0.5);
+        }
+        // LTR ordering: min < max < close, 4px gaps, 10px right edge, total reserve = 138px
+        assert_eq!(ltr.win_close_btn.x + ltr.win_close_btn.width, 1440.0 - 10.0);
+        assert_eq!(ltr.win_close_btn.x - (ltr.win_max_btn.x + ltr.win_max_btn.width), 4.0);
+        assert_eq!(ltr.win_max_btn.x - (ltr.win_min_btn.x + ltr.win_min_btn.width), 4.0);
+        assert_eq!(1440.0 - ltr.win_min_btn.x, 138.0);
+        // Hit-testing centers and verifying space above/below/between misses buttons (HTCAPTION)
+        assert_eq!(
+            hit_test_editor_ui(&st, &ltr, ltr.win_min_btn.x + 20.0, ltr.win_min_btn.y + 15.0),
+            Some(UiControlHit::WindowCaption(WindowCaptionAction::Minimize))
+        );
+        assert_eq!(
+            hit_test_editor_ui(&st, &ltr, ltr.win_max_btn.x + 20.0, ltr.win_max_btn.y + 15.0),
+            Some(UiControlHit::WindowCaption(WindowCaptionAction::MaximizeToggle))
+        );
+        assert_eq!(
+            hit_test_editor_ui(&st, &ltr, ltr.win_close_btn.x + 20.0, ltr.win_close_btn.y + 15.0),
+            Some(UiControlHit::WindowCaption(WindowCaptionAction::Close))
+        );
+        assert_eq!(
+            hit_test_editor_ui(&st, &ltr, ltr.win_close_btn.x + 20.0, 4.0),
+            None,
+            "strip above caption pill must remain draggable titlebar"
+        );
+        assert_eq!(
+            hit_test_editor_ui(&st, &ltr, ltr.win_max_btn.x + ltr.win_max_btn.width + 2.0, expected_y + 15.0),
+            None,
+            "4px gap between caption pills must not trigger caption buttons"
+        );
+
+        // RTL layout (ar)
+        st.set_locale("ar");
+        let rtl = compute_editor_layout(&st, 1440.0, 900.0);
+        for btn in [rtl.win_min_btn, rtl.win_max_btn, rtl.win_close_btn] {
+            assert_eq!(btn.width, 40.0);
+            assert_eq!(btn.height, 30.0);
+            assert_eq!(btn.y, expected_y);
+        }
+        // RTL ordering: close < max < min, 10px left edge, 4px gaps, total reserve = 138px
+        assert_eq!(rtl.win_close_btn.x, 10.0);
+        assert_eq!(rtl.win_max_btn.x - (rtl.win_close_btn.x + rtl.win_close_btn.width), 4.0);
+        assert_eq!(rtl.win_min_btn.x - (rtl.win_max_btn.x + rtl.win_max_btn.width), 4.0);
+        assert_eq!(rtl.win_min_btn.x + rtl.win_min_btn.width, 138.0);
+    }
+
+    #[test]
+    fn resolve_editor_hover_target_distinguishes_adjacent_controls_and_pressed_lifecycle() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        let lay = compute_editor_layout(&st, 1440.0, 900.0);
+        let center = |r: RectF| (r.x + r.width * 0.5, r.y + r.height * 0.5);
+
+        // Adjacent Mode Switcher buttons (`Media` vs `Edit` vs `Record`) yield distinct keys.
+        let k_media = resolve_editor_hover_target(&st, &lay, center(lay.mode_media_btn).0, center(lay.mode_media_btn).1);
+        let k_edit = resolve_editor_hover_target(&st, &lay, center(lay.mode_edit_btn).0, center(lay.mode_edit_btn).1);
+        let k_rec = resolve_editor_hover_target(&st, &lay, center(lay.mode_rec_btn).0, center(lay.mode_rec_btn).1);
+        assert!(k_media.is_some() && k_edit.is_some() && k_rec.is_some());
+        assert_ne!(k_media, k_edit);
+        assert_ne!(k_edit, k_rec);
+        assert_ne!(k_media, k_rec);
+
+        // Adjacent Caption buttons (`Min` vs `Max` vs `Close`) yield distinct keys.
+        let k_min = resolve_editor_hover_target(&st, &lay, center(lay.win_min_btn).0, center(lay.win_min_btn).1);
+        let k_max = resolve_editor_hover_target(&st, &lay, center(lay.win_max_btn).0, center(lay.win_max_btn).1);
+        let k_close = resolve_editor_hover_target(&st, &lay, center(lay.win_close_btn).0, center(lay.win_close_btn).1);
+        assert!(k_min.is_some() && k_max.is_some() && k_close.is_some());
+        assert_ne!(k_min, k_max);
+        assert_ne!(k_max, k_close);
+        assert_ne!(k_min, k_close);
+
+        // Adjacent interactive Inspector controls yield distinct keys.
+        let clickable_inspector: Vec<&PanelControl> = lay
+            .inspector_controls
+            .iter()
+            .filter(|c| {
+                c.kind != PanelControlKind::SectionHeader
+                    && lay.inspector_body_rect.contains(center(c.rect).0, center(c.rect).1)
+            })
+            .collect();
+        assert!(clickable_inspector.len() >= 2);
+        let k_i0 = resolve_editor_hover_target(
+            &st,
+            &lay,
+            center(clickable_inspector[0].rect).0,
+            center(clickable_inspector[0].rect).1,
+        );
+        let k_i1 = resolve_editor_hover_target(
+            &st,
+            &lay,
+            center(clickable_inspector[1].rect).0,
+            center(clickable_inspector[1].rect).1,
+        );
+        assert!(k_i0.is_some() && k_i1.is_some());
+        assert_ne!(k_i0, k_i1);
+
+        // Empty stage background yields None.
+        assert_eq!(
+            resolve_editor_hover_target(&st, &lay, lay.stage.x + 8.0, lay.stage.y + 8.0),
+            None
+        );
+
+        // Open Settings modal: close `×` and adjacent Settings header tabs yield distinct keys,
+        // and background topbar buttons are blocked (None).
+        st.dialog = ActiveDialog::Settings;
+        let dlg_lay = compute_editor_layout(&st, 1440.0, 900.0);
+        let close_ctrl = dlg_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.closeX")
+            .expect("dlg.closeX");
+        let tab_ctrls: Vec<&PanelControl> = dlg_lay
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.set.tab."))
+            .collect();
+        assert!(tab_ctrls.len() >= 2);
+        let k_dlg_close = resolve_editor_hover_target(&st, &dlg_lay, center(close_ctrl.rect).0, center(close_ctrl.rect).1);
+        let k_tab0 = resolve_editor_hover_target(&st, &dlg_lay, center(tab_ctrls[0].rect).0, center(tab_ctrls[0].rect).1);
+        let k_tab1 = resolve_editor_hover_target(&st, &dlg_lay, center(tab_ctrls[1].rect).0, center(tab_ctrls[1].rect).1);
+        assert!(k_dlg_close.is_some() && k_tab0.is_some() && k_tab1.is_some());
+        assert_ne!(k_dlg_close, k_tab0);
+        assert_ne!(k_tab0, k_tab1);
+        assert_eq!(
+            resolve_editor_hover_target(&st, &dlg_lay, center(dlg_lay.export_btn).0, center(dlg_lay.export_btn).1),
+            None,
+            "open modal must block hover targets behind backdrop"
+        );
+        st.dialog = ActiveDialog::None;
+
+        // Editor `pressed_point` lifecycle: press inside export_btn, move off, release.
+        let exp_c = center(lay.export_btn);
+        assert!(!st.is_rect_pressed(lay.export_btn));
+        st.hover_point = Some(exp_c);
+        st.pressed_point = Some(exp_c);
+        assert!(st.is_rect_pressed(lay.export_btn));
+        assert!(!st.is_rect_pressed(lay.presets_btn));
+        // Dragging pointer off button (or clearing hover_point) clears active visual press.
+        st.hover_point = Some(center(lay.presets_btn));
+        assert!(!st.is_rect_pressed(lay.export_btn));
+        assert!(!st.is_rect_pressed(lay.presets_btn));
+        st.hover_point = None;
+        assert!(!st.is_rect_pressed(lay.export_btn));
+        // Releasing clears pressed_point cleanly.
+        st.pressed_point = None;
+        assert!(!st.is_rect_pressed(lay.export_btn));
+
+        // HUD `pressed_action` lifecycle: press, hover away to another button or blank area (`None`), release.
+        let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
+        assert!(!hud.is_action_pressed(&HudHitAction::ToggleRecord));
+        hud.hover_action = Some(HudHitAction::ToggleRecord);
+        hud.pressed_action = Some(HudHitAction::ToggleRecord);
+        assert!(hud.is_action_pressed(&HudHitAction::ToggleRecord));
+        assert!(!hud.is_action_pressed(&HudHitAction::OpenStudio));
+        hud.hover_action = Some(HudHitAction::OpenStudio);
+        assert!(!hud.is_action_pressed(&HudHitAction::ToggleRecord));
+        hud.hover_action = None;
+        assert!(
+            !hud.is_action_pressed(&HudHitAction::ToggleRecord),
+            "moving off a HUD button into blank space (`hover_action = None`) must clear pressed visual"
+        );
+        hud.pressed_action = None;
+        assert!(!hud.is_action_pressed(&HudHitAction::ToggleRecord));
     }
 }

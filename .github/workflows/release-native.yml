@@ -30,6 +30,9 @@ jobs:
     name: Windows x64 (NSIS + Portable ZIP)
     if: github.event_name == 'workflow_dispatch' || !startsWith(github.ref_name, 'codex/rc3-signed-mac')
     runs-on: windows-2022
+    # Match build-macos: read release-scoped credentials on signed/release builds while
+    # keeping explicit unsigned QA dispatches (`notarize_macos: false`) credential-free.
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.notarize_macos == false && 'native-qa' || 'release' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -209,6 +212,9 @@ jobs:
     name: Linux x86_64 (AppImage + DEB + tar.gz)
     if: github.event_name == 'workflow_dispatch' || !startsWith(github.ref_name, 'codex/rc3-signed-mac')
     runs-on: ubuntu-24.04
+    # Match build-macos: read release-scoped credentials on signed/release builds while
+    # keeping explicit unsigned QA dispatches (`notarize_macos: false`) credential-free.
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.notarize_macos == false && 'native-qa' || 'release' }}
     env:
       FFMPEG_DIR: ${{ github.workspace }}/crates/thirdparty/ffmpeg-linux64-lgpl-shared
       LD_LIBRARY_PATH: ${{ github.workspace }}/crates/thirdparty/ffmpeg-linux64-lgpl-shared/lib

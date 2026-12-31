@@ -413,6 +413,10 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         let mainMenu = AppMainMenuController.shared
         mainMenu.onAbout = showAboutAction
         mainMenu.onOpenSettings = {
+            if NativeExportCoordinator.isAnyExportOrShareBusy {
+                editor.show()
+                return
+            }
             hud.hide()
             camPreview.hide()
             if !capture.isRecording { webcam.stopPreview() }
@@ -424,12 +428,20 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.onSaveDiagnostics = saveDiagnosticsAction
         mainMenu.onCheckForUpdates = checkUpdatesAction
         mainMenu.onNewProject = {
+            if NativeExportCoordinator.isAnyExportOrShareBusy {
+                editor.show()
+                return
+            }
             hud.hide()
             camPreview.hide()
             if !capture.isRecording { webcam.stopPreview() }
             editor.show(initialModal: .newProject)
         }
         mainMenu.onOpenProject = {
+            if NativeExportCoordinator.isAnyExportOrShareBusy {
+                editor.show()
+                return
+            }
             hud.hide()
             camPreview.hide()
             if !capture.isRecording { webcam.stopPreview() }
@@ -440,6 +452,10 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
         mainMenu.onExport = {
             guard !editor.controller.isEmptyProject else { return }
+            if NativeExportCoordinator.isAnyExportOrShareBusy {
+                editor.show()
+                return
+            }
             hud.hide()
             camPreview.hide()
             if !capture.isRecording { webcam.stopPreview() }

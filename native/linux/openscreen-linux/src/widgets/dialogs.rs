@@ -2281,7 +2281,8 @@ pub fn build_export_dialog_with_sharing(
         let target_ref = Rc::clone(&active_share_target);
         let start_share = Rc::clone(&start_share_upload);
         retry_share_btn.connect_clicked(move |_| {
-            if let Some((provider, path)) = target_ref.borrow().clone() {
+            let target = target_ref.borrow().clone();
+            if let Some((provider, path)) = target {
                 start_share(provider, path);
             }
         });
@@ -2314,7 +2315,8 @@ pub fn build_export_dialog_with_sharing(
                 };
                 match import_google_oauth_client_json_file(&cfg_c, &picked) {
                     Ok(_) => {
-                        if let Some((provider, path)) = target_c.borrow().clone() {
+                        let target = target_c.borrow().clone();
+                        if let Some((provider, path)) = target {
                             start_c(provider, path);
                         }
                     }
@@ -2491,7 +2493,7 @@ pub fn build_export_dialog_with_sharing(
                             if let Some(ref hook) = hook_poll {
                                 hook(false);
                             }
-                            if outcome.cancelled {
+                            if outcome.cancelled || exp_cancel_p.load(Ordering::Acquire) {
                                 scrim_p.set_visible(false);
                                 refresh_p();
                             } else {
@@ -8374,11 +8376,42 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 2048];
-            let n = stream.read(&mut buf).unwrap_or(0);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 2048];
+            let header_end = loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break req.len(),
+                    Ok(n) => {
+                        req.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    }
+                    Err(_) => break req.len(),
+                }
+            };
+            let head = String::from_utf8_lossy(&req[..header_end]).into_owned();
+            let content_len: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        v.trim().parse().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            while req.len() < header_end.saturating_add(content_len) {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req.extend_from_slice(&chunk[..n]),
+                }
+            }
             let _ = stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            String::from_utf8_lossy(&buf[..n]).into_owned()
+            String::from_utf8_lossy(&req).into_owned()
         });
         let endpoints =
             ShareEndpoints::from_loopback_base_url(&format!("http://127.0.0.1:{port}")).unwrap();

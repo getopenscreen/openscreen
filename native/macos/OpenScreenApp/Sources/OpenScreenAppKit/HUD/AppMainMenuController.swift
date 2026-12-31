@@ -13,6 +13,7 @@ public final class AppMainMenuController: NSObject, NSMenuItemValidation {
     private var installed = false
 
     public var onAbout: (() -> Void)?
+    public var onOpenSettings: (() -> Void)?
     public var onOpenPermissions: (() -> Void)?
     public var onSaveDiagnostics: (() -> Void)?
     public var onCheckForUpdates: (() -> Void)?
@@ -59,6 +60,10 @@ public final class AppMainMenuController: NSObject, NSMenuItemValidation {
         appMenu.addItem(aboutItem)
 
         appMenu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(title: i18n.string("menu.settings"), action: #selector(handleSettings), keyEquivalent: ",")
+        settingsItem.target = target
+        appMenu.addItem(settingsItem)
 
         let permItem = NSMenuItem(title: i18n.string("menu.permissions"), action: #selector(handlePermissions), keyEquivalent: "")
         permItem.target = target
@@ -202,6 +207,14 @@ public final class AppMainMenuController: NSObject, NSMenuItemValidation {
             onAbout()
         } else {
             NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: AppVersion.current])
+        }
+    }
+
+    @objc private func handleSettings() {
+        if let onOpenSettings {
+            onOpenSettings()
+        } else {
+            EditorMainWindowController.shared.show(initialModal: .aiSettings)
         }
     }
 

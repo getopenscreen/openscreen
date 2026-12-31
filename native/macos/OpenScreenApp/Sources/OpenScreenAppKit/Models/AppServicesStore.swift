@@ -599,6 +599,8 @@ public final class AppServicesStore: ObservableObject {
         }
     }
     @Published public var credentialsRevision: Int = 0
+    @Published public private(set) var shareStatus: ShareStatusDTO = ShareStatusDTO()
+    @Published public private(set) var shareRevoking: Bool = false
     /// Notified whenever shortcuts are saved/rebound/reset so global Carbon hotkeys re-register atomically.
     public var onGlobalShortcutsDidChange: ((ShortcutMapDTO) -> Bool)?
 
@@ -626,6 +628,10 @@ public final class AppServicesStore: ObservableObject {
         return (try? OpenScreenAppServices.defaultRecordingsDir(configDir: configDir))
             ?? FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first!
                 .appendingPathComponent("OpenScreen", isDirectory: true)
+    }
+
+    public var exportsDirectory: URL {
+        recordingsDirectory.appendingPathComponent("Exports", isDirectory: true)
     }
 
     public init(
@@ -674,6 +680,7 @@ public final class AppServicesStore: ObservableObject {
 
         refreshSttProbe()
         refreshRecordings()
+        refreshShareStatus()
         registerMcpLiveHostCallbacks()
         if settings.mcpSettings.enabled {
             applyMcpSettings()
@@ -1670,6 +1677,84 @@ public final class AppServicesStore: ObservableObject {
         }
     }
 
+    // MARK: - Zero-Server Sharing Vault & Status (`os_app_share_*`)
+
+    public func readShareVaultSnapshot(from store: SecretStoreProtocol? = nil) -> [String: String] {
+        let target = store ?? secretStore
+        var map: [String: String] = [:]
+        for key in OpenScreenShareVaultKeys.all {
+            if let val = try? target.getSecret(account: key), !val.isEmpty {
+                map[key] = val
+            }
+        }
+        return map
+    }
+
+    public func applyShareVaultDelta(
+        updatedVault: [String: String],
+        deletedVaultKeys: [String],
+        to store: SecretStoreProtocol? = nil
+    ) {
+        let target = store ?? secretStore
+        for key in deletedVaultKeys where updatedVault[key] == nil {
+            try? target.deleteSecret(account: key)
+        }
+        for (key, value) in updatedVault {
+            if value.isEmpty {
+                try? target.deleteSecret(account: key)
+            } else {
+                try? target.setSecret(account: key, value: value)
+            }
+        }
+        refreshShareStatus(from: target)
+        credentialsRevision &+= 1
+    }
+
+    public func refreshShareStatus(from store: SecretStoreProtocol? = nil) {
+        let vault = readShareVaultSnapshot(from: store)
+        if let status = try? OpenScreenAppServices.shareStatus(configDir: configDir, vault: vault) {
+            shareStatus = status
+        }
+    }
+
+    @discardableResult
+    public func revokeGoogleShare(
+        from store: SecretStoreProtocol? = nil,
+        isFr: Bool = false
+    ) async -> ShareRevokeResultDTO? {
+        guard !shareRevoking else { return nil }
+        let target = store ?? secretStore
+        shareRevoking = true
+        defer { shareRevoking = false }
+
+        let vault = readShareVaultSnapshot(from: target)
+        let result = await Task.detached(priority: .userInitiated) {
+            try? OpenScreenAppServices.shareRevoke(vault: vault)
+        }.value
+
+        let keysToDelete = result?.deletedVaultKeys ?? OpenScreenShareVaultKeys.all
+        for key in Set(keysToDelete).union(OpenScreenShareVaultKeys.all) {
+            try? target.deleteSecret(account: key)
+        }
+        refreshShareStatus(from: target)
+        credentialsRevision &+= 1
+        lastStatusMessage = isFr
+            ? "Liaison Google supprimée d’OpenScreen"
+            : "Google account unlinked from OpenScreen"
+        return result
+    }
+
+    @discardableResult
+    public func importGoogleOAuthJSON(from sourceURL: URL) throws -> String {
+        let clientId = try OpenScreenAppServices.shareImportOAuthJSON(
+            configDir: configDir,
+            sourcePath: sourceURL
+        )
+        refreshShareStatus()
+        credentialsRevision &+= 1
+        return clientId
+    }
+
     // MARK: - Recordings Manager & Diagnostics ZIP
 
     public func refreshRecordings() {
@@ -1754,6 +1839,25 @@ public enum NativeFileActions {
         services?.lastStatusMessage = ok
             ? i18n.string("editor.contextMenu.pathCopied", fallback: "Path copied")
             : i18n.string("editor.contextMenu.copyFailed", fallback: "Couldn't copy path")
+        return ok
+    }
+
+    @discardableResult
+    public static func copyFileObject(
+        _ url: URL,
+        pasteboard: NSPasteboard = .general,
+        isFr: Bool = false,
+        services: AppServicesStore? = nil
+    ) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            services?.lastStatusMessage = isFr ? "Fichier introuvable" : "File not found"
+            return false
+        }
+        pasteboard.clearContents()
+        let ok = pasteboard.writeObjects([url as NSURL])
+        services?.lastStatusMessage = ok
+            ? (isFr ? "Vidéo copiée — collez-la avec ⌘V" : "Video copied — paste with ⌘V")
+            : (isFr ? "Impossible de copier la vidéo" : "Could not copy video")
         return ok
     }
 

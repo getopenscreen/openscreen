@@ -106,6 +106,9 @@ private struct LaunchArguments {
                     case "voice", "tts", "avatar", "voicelipsync":
                         parsed.settingsTab = .voiceLipSync
                         parsed.modalOverride = .aiSettings
+                    case "sharing", "share", "google", "drive", "youtube":
+                        parsed.settingsTab = .sharing
+                        parsed.modalOverride = .aiSettings
                     case "hotkeys":
                         parsed.settingsTab = .hotkeys
                         parsed.modalOverride = .aiSettings
@@ -409,6 +412,12 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         // Install native macOS application menu bar (`OpenScreen`, `File`, `Edit`, `Window`)
         let mainMenu = AppMainMenuController.shared
         mainMenu.onAbout = showAboutAction
+        mainMenu.onOpenSettings = {
+            hud.hide()
+            camPreview.hide()
+            if !capture.isRecording { webcam.stopPreview() }
+            editor.show(initialModal: .aiSettings)
+        }
         mainMenu.onOpenPermissions = {
             PermissionsWindowController.shared.show()
         }

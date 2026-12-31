@@ -520,9 +520,13 @@ public final class SettingsViewModel: ObservableObject {
         defer { isRevokingGoogleShare = false }
         _ = await services.revokeGoogleShare(from: secretStore, isFr: isFr)
         refreshShareStatus()
-        statusBanner = isFr
-            ? "Liaison Google supprimée d’OpenScreen."
-            : "Google account unlinked from OpenScreen."
+        if let unlinkErr = services.lastShareUnlinkError {
+            statusBanner = unlinkErr
+        } else {
+            statusBanner = isFr
+                ? "Liaison Google supprimée localement d’OpenScreen ; révocation distante demandée."
+                : "Google account unlinked locally from OpenScreen; remote revocation requested."
+        }
     }
 
     @discardableResult

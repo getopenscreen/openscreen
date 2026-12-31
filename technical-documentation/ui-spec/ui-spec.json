@@ -1828,7 +1828,7 @@
           "visibility": [
             "always"
           ],
-          "notes": "Manages isolated OS SecretStore credentials with remote POST /revoke + local purge"
+          "notes": "Manages isolated OS SecretStore credentials with local purge and best-effort remote POST /revoke"
         },
         {
           "id": "dlg.edit_clip.full",

@@ -4502,19 +4502,32 @@ impl Win32PilotSession {
                 openscreen_app::sharing::ExportDestination::CopyClipboard => {
                     let fr = self.ctx.state.locale.starts_with("fr");
                     if let Some(path) = self.ctx.state.export_last_output_path.clone() {
-                        if copy_file_to_windows_clipboard(&path).is_ok() {
-                            self.ctx.state.export_copy_feedback =
-                                Some(crate::ui_model::ExportCopyFeedback::VideoFile);
-                            self.ctx.export_copy_feedback_until =
-                                Some(Instant::now() + std::time::Duration::from_millis(3200));
-                            self.ctx.state.status_banner = Some(if fr {
-                                "Vidéo rendue et copiée — collez-la avec Ctrl+V".into()
-                            } else {
-                                "Video rendered & copied — paste with Ctrl+V".into()
-                            });
-                            self.ctx.layout_dirty = true;
-                            self.ctx.needs_render = true;
+                        match copy_file_to_windows_clipboard(&path) {
+                            Ok(()) => {
+                                self.ctx.state.export_copy_failed = false;
+                                self.ctx.state.export_copy_feedback =
+                                    Some(crate::ui_model::ExportCopyFeedback::VideoFile);
+                                self.ctx.export_copy_feedback_until =
+                                    Some(Instant::now() + std::time::Duration::from_millis(3200));
+                                self.ctx.state.status_banner = Some(if fr {
+                                    "Vidéo rendue et copiée — collez-la avec Ctrl+V".into()
+                                } else {
+                                    "Video rendered & copied — paste with Ctrl+V".into()
+                                });
+                            }
+                            Err(err) => {
+                                eprintln!("[win_shell] auto copy export file failed: {err:#}");
+                                self.ctx.state.export_copy_failed = true;
+                                self.ctx.state.export_copy_feedback = None;
+                                self.ctx.state.status_banner = Some(if fr {
+                                    "Fichier prêt, mais la copie dans le presse-papiers a échoué — cliquez sur Copier à nouveau".into()
+                                } else {
+                                    "File ready, but clipboard copy failed — click Copy again".into()
+                                });
+                            }
                         }
+                        self.ctx.layout_dirty = true;
+                        self.ctx.needs_render = true;
                     }
                 }
                 openscreen_app::sharing::ExportDestination::GoogleDrive => {
@@ -11762,17 +11775,30 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             openscreen_app::sharing::ExportDestination::CopyClipboard => {
                                 let fr = ctx.state.locale.starts_with("fr");
                                 if let Some(path) = ctx.state.export_last_output_path.clone() {
-                                    if copy_file_to_windows_clipboard(&path).is_ok() {
-                                        ctx.state.export_copy_feedback =
-                                            Some(crate::ui_model::ExportCopyFeedback::VideoFile);
-                                        ctx.export_copy_feedback_until = Some(
-                                            Instant::now() + std::time::Duration::from_millis(3200),
-                                        );
-                                        ctx.state.status_banner = Some(if fr {
-                                            "Vidéo copiée — collez-la avec Ctrl+V".into()
-                                        } else {
-                                            "Video copied — paste with Ctrl+V".into()
-                                        });
+                                    match copy_file_to_windows_clipboard(&path) {
+                                        Ok(()) => {
+                                            ctx.state.export_copy_failed = false;
+                                            ctx.state.export_copy_feedback =
+                                                Some(crate::ui_model::ExportCopyFeedback::VideoFile);
+                                            ctx.export_copy_feedback_until = Some(
+                                                Instant::now() + std::time::Duration::from_millis(3200),
+                                            );
+                                            ctx.state.status_banner = Some(if fr {
+                                                "Vidéo copiée — collez-la avec Ctrl+V".into()
+                                            } else {
+                                                "Video copied — paste with Ctrl+V".into()
+                                            });
+                                        }
+                                        Err(err) => {
+                                            eprintln!("[win_shell] cached copy export file failed: {err:#}");
+                                            ctx.state.export_copy_failed = true;
+                                            ctx.state.export_copy_feedback = None;
+                                            ctx.state.status_banner = Some(if fr {
+                                                "Fichier prêt, mais la copie dans le presse-papiers a échoué — cliquez sur Copier à nouveau".into()
+                                            } else {
+                                                "File ready, but clipboard copy failed — click Copy again".into()
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -12036,6 +12062,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if let Some(path) = ctx.state.export_last_output_path.clone() {
                         match copy_file_to_windows_clipboard(&path) {
                             Ok(()) => {
+                                ctx.state.export_copy_failed = false;
                                 ctx.state.export_copy_feedback =
                                     Some(crate::ui_model::ExportCopyFeedback::VideoFile);
                                 ctx.export_copy_feedback_until =

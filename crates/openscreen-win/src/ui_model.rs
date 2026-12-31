@@ -4778,6 +4778,7 @@ pub struct EditorPilotState {
     pub share_google_youtube_connected: bool,
     pub share_oauth_missing: bool,
     pub export_copy_feedback: Option<ExportCopyFeedback>,
+    pub export_copy_failed: bool,
     pub audio_silence_scanning: bool,
     // Wave 2 — Data-Safety Guards, Autosave, Open/New Project, EditClip, Shortcuts Draft, ManageRecordings
     pub pending_unsaved_action: Option<PendingUnsavedAction>,
@@ -5552,6 +5553,7 @@ impl EditorPilotState {
             share_google_youtube_connected: false,
             share_oauth_missing: false,
             export_copy_feedback: None,
+            export_copy_failed: false,
             audio_silence_scanning: false,
             pending_unsaved_action: None,
             last_edit_instant: None,
@@ -7319,6 +7321,7 @@ impl EditorPilotState {
         self.share_error_message = None;
         self.share_oauth_missing = false;
         self.export_copy_feedback = None;
+        self.export_copy_failed = false;
     }
 
     pub fn refresh_google_share_status(&mut self, store: &dyn openscreen_core::secrets::SecretStore) {

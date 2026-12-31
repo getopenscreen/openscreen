@@ -412,4 +412,67 @@ final class EditorModalTests: XCTestCase {
         XCTAssertFalse(coordinator.isOverlayPresented)
         XCTAssertTrue(coordinator.canReuseCachedExport(for: fp, controller: controller))
     }
+
+    @MainActor
+    func testShareVaultDeltaSeparatesUnlinkAndJobOrdering() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("os3-share-order-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = InMemorySecretStore()
+        let services = AppServicesStore(configDir: tmpDir, secretStore: store, environment: [:])
+        let key = "openscreen.share.google.drive.access_token"
+
+        // Order 1: A drains first, then B completes -> B's credentials must persist.
+        let jobA = services.beginShareJobSession()
+        let jobB = services.beginShareJobSession()
+        services.applyShareVaultDelta(
+            updatedVault: [key: "tok-A"],
+            deletedVaultKeys: [],
+            to: store,
+            expectedUnlinkGeneration: jobA.unlinkGeneration,
+            jobOrder: jobA.jobOrder
+        )
+        services.applyShareVaultDelta(
+            updatedVault: [key: "tok-B"],
+            deletedVaultKeys: [],
+            to: store,
+            expectedUnlinkGeneration: jobB.unlinkGeneration,
+            jobOrder: jobB.jobOrder
+        )
+        XCTAssertEqual(try store.getSecret(account: key), "tok-B")
+
+        // Order 2: D finishes first, then older cancelled C drains later -> D's credentials stay intact.
+        let jobC = services.beginShareJobSession()
+        let jobD = services.beginShareJobSession()
+        services.applyShareVaultDelta(
+            updatedVault: [key: "tok-D"],
+            deletedVaultKeys: [],
+            to: store,
+            expectedUnlinkGeneration: jobD.unlinkGeneration,
+            jobOrder: jobD.jobOrder
+        )
+        services.applyShareVaultDelta(
+            updatedVault: [key: "tok-C-stale"],
+            deletedVaultKeys: [],
+            to: store,
+            expectedUnlinkGeneration: jobC.unlinkGeneration,
+            jobOrder: jobC.jobOrder
+        )
+        XCTAssertEqual(try store.getSecret(account: key), "tok-D")
+
+        // Unlink invalidation: revoke bumps unlinkGeneration so any pre-unlink job cannot restore tokens.
+        let jobBeforeUnlink = services.beginShareJobSession()
+        _ = await services.revokeGoogleShare(from: store, isFr: false)
+        XCTAssertNil(try store.getSecret(account: key))
+        services.applyShareVaultDelta(
+            updatedVault: [key: "tok-resurrected"],
+            deletedVaultKeys: [],
+            to: store,
+            expectedUnlinkGeneration: jobBeforeUnlink.unlinkGeneration,
+            jobOrder: jobBeforeUnlink.jobOrder
+        )
+        XCTAssertNil(try store.getSecret(account: key))
+    }
 }

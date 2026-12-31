@@ -16,9 +16,13 @@ use openscreen_app::ui_spec::{verify_platform_contract, UiPlatform};
 use openscreen_core::audio_live::TransportClockMode;
 
 use crate::desktop::{build_tray_menu_items, TrayAction, TrayState};
+use crate::secrets_linux::LinuxPreferencesBundle;
 use crate::ui_state::{ExportDialogState, TimelinePill, TimelineTrackLane};
 use crate::widgets::app::{media_card_context_menu_items, OpenScreenAppWindow};
-use crate::widgets::dialogs::build_export_dialog_with_options;
+use crate::widgets::dialogs::{
+    build_ai_settings_dialog, build_export_dialog_with_sharing, AiSettingsDialogDeps,
+    AiSettingsTab, ExportDialogDeps,
+};
 use crate::widgets::hud::HudWindowWidget;
 use crate::widgets::timeline::is_in_clip_grip_strip;
 
@@ -117,8 +121,16 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         wired.insert(id.to_string());
     }
 
-    // 2. Live Header Bar, AI Chat mode visibility, Wordmark menu & Presets CRUD
+    // 2. Live Header Bar, AI Chat mode visibility, Wordmark menu, promoted Settings & Presets CRUD
     assert!(win.header.export_btn.is_sensitive());
+    assert_eq!(
+        win.header.prefs_btn.widget_name().as_str(),
+        "topbar-settings-btn"
+    );
+    assert!(
+        win.header.prefs_btn.property::<bool>("visible"),
+        "Promoted TopBar Settings gear button must be visible"
+    );
     let _ = &win.header.undo_btn;
     let _ = &win.header.redo_btn;
     let _ = &win.header.presets_btn;
@@ -160,6 +172,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "topbar.redo",
         "topbar.presets_menu",
         "presets.crud_full",
+        "topbar.settings",
         "topbar.update_btn",
         "topbar.export_btn",
     ] {
@@ -458,13 +471,16 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     }
 
     // 7. Modals & Secondary Windows
-    let export_dlg = build_export_dialog_with_options(
-        Rc::clone(&win.doc),
-        Rc::new(RefCell::new(ExportDialogState::default())),
+    let export_dlg = build_export_dialog_with_sharing(
+        ExportDialogDeps {
+            doc: Rc::clone(&win.doc),
+            export_state: Rc::new(RefCell::new(ExportDialogState::default())),
+            vault: Rc::clone(&win.vault),
+            on_export_active: None,
+            on_export_credit_changed: None,
+            config_dir: win.config_dir.clone(),
+        },
         &win.catalog.borrow(),
-        None,
-        None,
-        win.config_dir.clone(),
     );
     let export_root = export_dlg
         .child()
@@ -480,22 +496,71 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         find_widget_by_name(&export_root, "export-copy-path-btn").is_some(),
         "Export Done card must include Copy file path button"
     );
-    let share_x_btn = find_widget_by_name(&export_root, "export-share-on-x-btn")
-        .expect("Export Done card must include Share on X button");
     assert!(
-        !share_x_btn.property::<bool>("visible"),
-        "Share on X button must stay hidden until an export completes with credit enabled"
+        find_widget_by_name(&export_root, "export-copy-video-btn").is_some(),
+        "Export Done card must include universal clipboard Copy video button"
     );
+    assert!(
+        find_widget_by_name(&export_root, "export-copy-action-btn").is_some(),
+        "Export & Share footer must include direct Copy (Ctrl+V) button"
+    );
+    assert!(
+        find_widget_by_name(&export_root, "export-drive-action-btn").is_some(),
+        "Export & Share footer must include direct Google Drive button"
+    );
+    let yt_btn = find_widget_by_name(&export_root, "export-youtube-action-btn")
+        .expect("Export & Share footer must construct feature-gated YouTube (Unlisted) button");
+    assert_eq!(
+        yt_btn.property::<bool>("visible"),
+        openscreen_app::sharing::is_youtube_share_enabled(),
+        "YouTube (Unlisted) footer button visibility must strictly match is_youtube_share_enabled()"
+    );
+    assert!(
+        find_widget_by_name(&export_root, "export-share-on-x-btn").is_none(),
+        "Legacy X share button must be completely removed"
+    );
+    std::mem::forget(export_dlg);
+
+    let settings_dlg = build_ai_settings_dialog(
+        AiSettingsDialogDeps {
+            vault: Rc::clone(&win.vault),
+            settings: Rc::clone(&win.settings),
+            legacy_bundle: Rc::new(RefCell::new(LinuxPreferencesBundle::default())),
+            mcp_runtime: Rc::clone(&win.mcp_runtime),
+            doc: Rc::clone(&win.doc),
+            shortcuts: Rc::clone(&win.shortcuts),
+            config_dir: win.config_dir.clone(),
+            on_doc_changed: Rc::new(|| {}),
+            on_ai_settings_changed: Rc::new(|| {}),
+            initial_tab: AiSettingsTab::Sharing,
+        },
+        &win.catalog.borrow(),
+    );
+    let settings_root = settings_dlg
+        .child()
+        .expect("Settings dialog must have root child widget");
+    assert!(
+        find_widget_by_name(&settings_root, "settings-sharing-tab").is_some(),
+        "Settings dialog must include Sharing tab (`settings-sharing-tab`)"
+    );
+    assert!(
+        find_widget_by_name(&settings_root, "settings-sharing-unlink-btn").is_some(),
+        "Settings Sharing tab must include Unlink Google button (`settings-sharing-unlink-btn`)"
+    );
+    std::mem::forget(settings_dlg);
+
     for id in [
         "dlg.export.mp4_options",
         "dlg.export.gif_options",
         "dlg.export.made_with_credit",
         "dlg.export.post_actions",
-        "dlg.export.share_on_x",
+        "dlg.export.copy_video",
+        "dlg.export.share_destinations",
         "dlg.settings.mcp",
         "dlg.settings.acp_harness",
         "dlg.settings.stt",
         "dlg.settings.voice",
+        "dlg.settings.sharing",
         "dlg.settings.hotkeys",
         "dlg.edit_clip.full",
         "dlg.recordings.full",

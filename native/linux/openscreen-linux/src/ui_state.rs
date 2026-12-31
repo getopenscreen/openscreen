@@ -1281,6 +1281,14 @@ pub struct ExportDialogState {
     pub output_path: String,
     pub progress_pct: u8,
     pub exporting: bool,
+    #[serde(skip)]
+    pub last_render_fingerprint: Option<openscreen_app::sharing::ExportRenderFingerprint>,
+    #[serde(skip)]
+    pub last_render_path: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    pub last_render_video_duration_ms: u64,
+    #[serde(skip)]
+    pub last_render_wall_ms: u64,
 }
 
 fn default_gif_fps() -> u32 {
@@ -1305,8 +1313,38 @@ impl Default for ExportDialogState {
             output_path: "export.mp4".to_string(),
             progress_pct: 0,
             exporting: false,
+            last_render_fingerprint: None,
+            last_render_path: None,
+            last_render_video_duration_ms: 0,
+            last_render_wall_ms: 0,
         }
     }
+}
+
+/// Compute a render-relevant document content hash ignoring non-visual save timestamps
+/// (`project.updated_at` / `project.created_at`) so autosaves do not spuriously invalidate
+/// the smart export cache when reopening Export & Share.
+pub fn compute_export_doc_fingerprint(doc: &AxcutDocument) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    if let Ok(mut val) = serde_json::to_value(doc) {
+        if let Some(proj) = val.get_mut("project").and_then(|v| v.as_object_mut()) {
+            proj.remove("updated_at");
+            proj.remove("updatedAt");
+            proj.remove("created_at");
+            proj.remove("createdAt");
+        }
+        if let Ok(raw) = serde_json::to_string(&val) {
+            raw.hash(&mut hasher);
+            return hasher.finish();
+        }
+    }
+    if let Ok(raw) = serde_json::to_string(doc) {
+        raw.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Return `doc` augmented with the optional "Made with OpenScreen" end credit when `export_credit`
@@ -1329,6 +1367,78 @@ impl ExportDialogState {
             UiExportQuality::P1080 => (1920, 1080),
             UiExportQuality::Source => (2560, 1440),
         }
+    }
+
+    pub fn current_render_fingerprint(
+        &self,
+        doc: &AxcutDocument,
+    ) -> openscreen_app::sharing::ExportRenderFingerprint {
+        let format = match self.format {
+            ExportFormat::Gif => "gif".to_string(),
+            ExportFormat::Mov => "mov".to_string(),
+            ExportFormat::Mp4 => {
+                if self.codec == UiVideoCodec::Hevc && crate::exporter::hevc_export_supported() {
+                    "mp4 (hevc)".to_string()
+                } else {
+                    "mp4".to_string()
+                }
+            }
+        };
+        let quality = match self.quality {
+            UiExportQuality::P720 => "720p".to_string(),
+            UiExportQuality::P1080 => "1080p".to_string(),
+            UiExportQuality::Source => "Source".to_string(),
+        };
+        let fps = if self.format == ExportFormat::Gif {
+            self.gif_fps
+        } else {
+            self.fps
+        };
+        let gif_size_id = match self.gif_size {
+            UiGifSize::Small => "small".to_string(),
+            UiGifSize::Medium => "medium".to_string(),
+            UiGifSize::Large => "large".to_string(),
+            UiGifSize::Original => "original".to_string(),
+        };
+        let aspect_ratio = doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("aspectRatio"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("auto")
+            .to_string();
+        openscreen_app::sharing::ExportRenderFingerprint {
+            doc_fingerprint: compute_export_doc_fingerprint(doc),
+            format,
+            quality,
+            fps,
+            gif_size_id,
+            gif_loop: self.gif_loop,
+            aspect_ratio,
+            mute_recording: is_recording_muted(doc),
+            include_credit: self.export_credit,
+        }
+    }
+
+    pub fn can_reuse_render(&self, doc: &AxcutDocument) -> bool {
+        openscreen_app::sharing::can_reuse_export(
+            &self.current_render_fingerprint(doc),
+            self.last_render_fingerprint.as_ref(),
+            self.last_render_path.as_deref(),
+        )
+    }
+
+    pub fn record_completed_render(
+        &mut self,
+        fingerprint: openscreen_app::sharing::ExportRenderFingerprint,
+        path: std::path::PathBuf,
+        video_duration_s: f64,
+        wall_s: f64,
+    ) {
+        self.last_render_fingerprint = Some(fingerprint);
+        self.last_render_path = Some(path);
+        self.last_render_video_duration_ms = (video_duration_s.max(0.0) * 1000.0).round() as u64;
+        self.last_render_wall_ms = (wall_s.max(0.0) * 1000.0).round() as u64;
     }
 
     pub fn build_scene_for_export(&self, doc: &AxcutDocument) -> SceneDescription {
@@ -2107,5 +2217,44 @@ mod tests {
                 .abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn export_render_fingerprint_reuses_unchanged_and_invalidates_on_setting_or_doc_change() {
+        let mut doc = sample_doc();
+        let mut state = ExportDialogState::default();
+        let tmp = std::env::temp_dir().join(format!(
+            "os_linux_fp_{}.mp4",
+            openscreen_core::store::next_unique_id("fp")
+        ));
+        std::fs::write(&tmp, b"fake mp4").unwrap();
+
+        let fp = state.current_render_fingerprint(&doc);
+        assert!(!state.can_reuse_render(&doc));
+
+        state.record_completed_render(fp.clone(), tmp.clone(), 12.0, 2.5);
+        assert!(state.can_reuse_render(&doc));
+
+        // Non-visual autosave timestamp updates must NOT invalidate cache.
+        doc.project.updated_at = "2026-12-31T23:59:59Z".to_string();
+        assert!(state.can_reuse_render(&doc));
+
+        // Toggling Made with OpenScreen credit invalidates cache immediately.
+        state.export_credit = true;
+        assert!(!state.can_reuse_render(&doc));
+        state.export_credit = false;
+        assert!(state.can_reuse_render(&doc));
+
+        // Changing quality or FPS invalidates cache immediately.
+        state.quality = UiExportQuality::P720;
+        assert!(!state.can_reuse_render(&doc));
+        state.quality = UiExportQuality::P1080;
+        assert!(state.can_reuse_render(&doc));
+
+        // Visual document mutation invalidates cache immediately.
+        doc.timeline.clips[0].timeline_end_sec = 9.5;
+        assert!(!state.can_reuse_render(&doc));
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

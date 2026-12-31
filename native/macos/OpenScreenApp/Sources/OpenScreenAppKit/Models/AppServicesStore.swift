@@ -1691,32 +1691,78 @@ public final class AppServicesStore: ObservableObject {
     }
 
     public private(set) var shareUnlinkGeneration: UInt64 = 0
+    public private(set) var lastShareUnlinkError: String?
+    public private(set) var lastShareVaultSyncError: String?
+    private var pendingShareVaultUpdates: [String: String] = [:]
+    private var pendingShareVaultDeletes: Set<String> = []
 
+    @discardableResult
     public func applyShareVaultDelta(
         updatedVault: [String: String],
         deletedVaultKeys: [String],
         to store: SecretStoreProtocol? = nil,
         expectedUnlinkGeneration: UInt64? = nil
-    ) {
+    ) -> Bool {
         if let expected = expectedUnlinkGeneration, expected != shareUnlinkGeneration {
-            // An explicit unlink occurred after this share job started; never write stale
-            // tokens back into Keychain (CWE-613).
+            // Either an explicit unlink or a newer share job already updated Keychain after
+            // this job started; never overwrite newer credentials with a stale delta (CWE-613).
             refreshShareStatus(from: store)
-            return
+            return true
         }
         let target = store ?? secretStore
+        // Merge any previously failed pending updates/deletes so transient Keychain errors
+        // can be retried cleanly without repeating a completed upload.
+        var mergedUpdates = pendingShareVaultUpdates
+        var mergedDeletes = pendingShareVaultDeletes
         for key in deletedVaultKeys where updatedVault[key] == nil {
-            try? target.deleteSecret(account: key)
+            mergedUpdates.removeValue(forKey: key)
+            mergedDeletes.insert(key)
         }
         for (key, value) in updatedVault {
             if value.isEmpty {
-                try? target.deleteSecret(account: key)
+                mergedUpdates.removeValue(forKey: key)
+                mergedDeletes.insert(key)
             } else {
-                try? target.setSecret(account: key, value: value)
+                mergedDeletes.remove(key)
+                mergedUpdates[key] = value
             }
+        }
+
+        var nextFailedUpdates: [String: String] = [:]
+        var nextFailedDeletes: Set<String> = []
+        var firstError: Error?
+
+        for key in mergedDeletes {
+            do {
+                try target.deleteSecret(account: key)
+            } catch {
+                nextFailedDeletes.insert(key)
+                if firstError == nil { firstError = error }
+            }
+        }
+        for (key, value) in mergedUpdates {
+            do {
+                try target.setSecret(account: key, value: value)
+            } catch {
+                nextFailedUpdates[key] = value
+                if firstError == nil { firstError = error }
+            }
+        }
+
+        pendingShareVaultUpdates = nextFailedUpdates
+        pendingShareVaultDeletes = nextFailedDeletes
+        if !updatedVault.isEmpty || !deletedVaultKeys.isEmpty {
+            shareUnlinkGeneration &+= 1
+        }
+        if let firstError {
+            lastShareVaultSyncError = "Could not save sharing credentials to Keychain: \(firstError.localizedDescription)"
+            lastStatusMessage = lastShareVaultSyncError
+        } else {
+            lastShareVaultSyncError = nil
         }
         refreshShareStatus(from: target)
         credentialsRevision &+= 1
+        return firstError == nil
     }
 
     public func refreshShareStatus(from store: SecretStoreProtocol? = nil) {
@@ -1734,6 +1780,10 @@ public final class AppServicesStore: ObservableObject {
         guard !shareRevoking else { return nil }
         let target = store ?? secretStore
         shareUnlinkGeneration &+= 1
+        pendingShareVaultUpdates.removeAll()
+        pendingShareVaultDeletes.removeAll()
+        lastShareUnlinkError = nil
+        lastShareVaultSyncError = nil
         shareRevoking = true
         defer { shareRevoking = false }
 
@@ -1767,13 +1817,16 @@ public final class AppServicesStore: ObservableObject {
             credentialsRevision &+= 1
         }
         if let firstErr = deleteErrors.first {
-            lastStatusMessage = isFr
+            let msg = isFr
                 ? "Impossible de supprimer certains identifiants du trousseau : \(firstErr.localizedDescription)"
                 : "Could not remove some credentials from Keychain: \(firstErr.localizedDescription)"
+            lastShareUnlinkError = msg
+            lastStatusMessage = msg
         } else {
+            lastShareUnlinkError = nil
             lastStatusMessage = isFr
-                ? "Liaison Google supprimée d’OpenScreen"
-                : "Google account unlinked from OpenScreen"
+                ? "Liaison Google supprimée localement d’OpenScreen ; révocation distante demandée."
+                : "Google account unlinked locally from OpenScreen; remote revocation requested."
         }
         return result
     }

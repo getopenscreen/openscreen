@@ -1679,23 +1679,65 @@ fn upload_to_google_drive(
         bail!("Upload cancelled before enabling link sharing (private file uploaded to Drive)");
     }
     on_progress(ShareProgress::Finalizing);
-    let auth_hdr = format!("Bearer {active_token}");
     let perm_url = format!("{}/{}/permissions", endpoints.drive_files_base_url, file_id);
     let perm_body = serde_json::to_vec(&serde_json::json!({
         "role": "reader",
         "type": "anyone",
     }))?;
-    let perm_resp = http_exchange(
-        "POST",
-        &perm_url,
-        &[
-            ("Authorization", auth_hdr.as_str()),
-            ("Content-Type", "application/json; charset=UTF-8"),
-        ],
-        Some(&perm_body),
-        Duration::from_secs(30),
-    )?;
+    let send_perm = |tok: &str| -> Result<HttpResponse> {
+        let auth_hdr = format!("Bearer {tok}");
+        http_exchange(
+            "POST",
+            &perm_url,
+            &[
+                ("Authorization", auth_hdr.as_str()),
+                ("Content-Type", "application/json; charset=UTF-8"),
+            ],
+            Some(&perm_body),
+            Duration::from_secs(30),
+        )
+    };
+    let mut perm_resp = send_perm(&active_token)?;
+    if perm_resp.status == 401 {
+        if cancel.load(Ordering::Acquire) {
+            bail!("Upload cancelled before enabling link sharing (private file uploaded to Drive)");
+        }
+        if let Ok(Some(existing)) = load_provider_tokens(store, ShareProvider::GoogleDrive) {
+            if existing.refresh_token.is_some() {
+                match refresh_google_access_token_classified(endpoints, client, &existing) {
+                    RefreshTokenResult::Refreshed(refreshed) => {
+                        if refreshed
+                            .scopes
+                            .contains(ShareProvider::GoogleDrive.required_scope())
+                        {
+                            save_refreshed_provider_tokens_checked(
+                                store,
+                                ShareProvider::GoogleDrive,
+                                &refreshed,
+                                cancel,
+                            )?;
+                            if cancel.load(Ordering::Acquire) {
+                                bail!("Upload cancelled before enabling link sharing (private file uploaded to Drive)");
+                            }
+                            perm_resp = send_perm(&refreshed.access_token)?;
+                        }
+                    }
+                    RefreshTokenResult::Transient(err) => {
+                        return Err(err).context(
+                            "Uploaded to Drive, but token refresh failed before enabling link sharing",
+                        );
+                    }
+                    RefreshTokenResult::AuthInvalid => {
+                        let _ = disconnect_provider_account(store, ShareProvider::GoogleDrive);
+                    }
+                }
+            }
+        }
+    }
     if !(200..300).contains(&perm_resp.status) {
+        if perm_resp.status == 401 {
+            let _ = disconnect_provider_account(store, ShareProvider::GoogleDrive);
+        }
         bail!(
             "Uploaded to Drive, but could not enable link sharing (HTTP {}): {}",
             perm_resp.status,
@@ -4005,6 +4047,125 @@ mod tests {
                 "bytes */800",
                 "bytes 600-799/800",
             ]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drive_permissions_401_refreshes_token_and_retries_without_reupload() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let base_srv = base.clone();
+
+        let upload_put_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let put_cnt = Arc::clone(&upload_put_count);
+
+        // 1) POST /upload/drive (old token) -> 200 Location
+        // 2) PUT /put/perm401 -> 200 {"id":"drv_perm_retry"}
+        // 3) POST /drive/files/drv_perm_retry/permissions (old token) -> 401
+        // 4) POST /token (refresh) -> 200 fresh token
+        // 5) POST /drive/files/drv_perm_retry/permissions (fresh token) -> 200 OK
+        let srv = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (head, _) = read_http_request(&mut stream);
+                let first = head.lines().next().unwrap_or("");
+                let has_fresh = head.contains("Bearer fresh-perm-acc");
+                let resp = if first.starts_with("POST /upload/drive") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nLocation: {base_srv}/put/perm401\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else if first.starts_with("PUT /put/perm401") {
+                    put_cnt.fetch_add(1, Ordering::SeqCst);
+                    let b = r#"{"id":"drv_perm_retry","webViewLink":"https://drive.google.com/file/d/drv_perm_retry/view"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if first.starts_with("POST /drive/files/drv_perm_retry/permissions")
+                    && !has_fresh
+                {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else if first.starts_with("POST /token") {
+                    let b = r#"{"access_token":"fresh-perm-acc","expires_in":3600,"scope":"https://www.googleapis.com/auth/drive.file"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if first.starts_with("POST /drive/files/drv_perm_retry/permissions")
+                    && has_fresh
+                {
+                    let b = r#"{"id":"anyoneWithLink"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-perm401-test-{}",
+            openscreen_core::store::next_unique_id("p")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(GOOGLE_OAUTH_CLIENT_FILE),
+            r#"{"installed":{"client_id":"cid","client_secret":"csec"}}"#,
+        )
+        .unwrap();
+        let video_path = dir.join("clip.mp4");
+        fs::write(&video_path, vec![0x55u8; 512]).unwrap();
+
+        let store = InMemorySecretStore::new();
+        save_provider_tokens(
+            &store,
+            ShareProvider::GoogleDrive,
+            &GoogleOAuthTokens {
+                access_token: "expiring-drive-acc".into(),
+                refresh_token: Some("valid-drive-ref".into()),
+                expires_at_epoch_sec: 9_999_999_999,
+                scopes: BTreeSet::from([GOOGLE_DRIVE_SCOPE.to_string()]),
+            },
+        )
+        .unwrap();
+
+        let endpoints = ShareEndpoints::from_loopback_base_url(&base).unwrap();
+        let req = ShareRequest::for_file(ShareProvider::GoogleDrive, video_path, "Clip", "");
+        let outcome = publish_export(
+            &dir,
+            &store,
+            &req,
+            &endpoints,
+            |_| panic!("should recover via refresh without opening browser"),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        srv.join().unwrap();
+
+        assert_eq!(
+            outcome.url,
+            "https://drive.google.com/file/d/drv_perm_retry/view"
+        );
+        assert_eq!(
+            upload_put_count.load(Ordering::SeqCst),
+            1,
+            "must retry POST /permissions without re-uploading file"
+        );
+        assert_eq!(
+            load_provider_tokens(&store, ShareProvider::GoogleDrive)
+                .unwrap()
+                .unwrap()
+                .access_token,
+            "fresh-perm-acc"
         );
         let _ = fs::remove_dir_all(&dir);
     }

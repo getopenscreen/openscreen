@@ -1854,10 +1854,10 @@ public struct EditClipModalView: View {
                             .offset(x: CGFloat(playFrac) * tw)
                             .allowsHitTesting(false)
                     }
-                    .environment(\.layoutDirection, .leftToRight)
                 }
                 .frame(height: 38)
             }
+            .environment(\.layoutDirection, .leftToRight)
 
             // Ratio + Rotation row
             HStack(spacing: 8) {

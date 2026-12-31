@@ -345,6 +345,27 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         return union.isNull ? layout.boundingRect(forGlyphRange: glyphRange, in: container) : union
     }
 
+    /// Convert scalar-based playback progress to a position in TextKit's UTF-16 coordinates.
+    static func playbackUTF16Position(in text: String, fraction: CGFloat) -> CGFloat {
+        let clamped = max(0, min(1, fraction))
+        // ASCII progress already uses the same units.
+        if text.utf8.count == text.utf16.count {
+            return clamped * CGFloat(text.utf16.count)
+        }
+        let scalars = text.unicodeScalars
+        let scalarPosition = clamped * CGFloat(scalars.count)
+        let wholeScalars = Int(scalarPosition)
+        var utf16Offset = 0
+        for (index, scalar) in scalars.enumerated() {
+            let width = scalar.utf16.count
+            if index == wholeScalars {
+                return CGFloat(utf16Offset) + (scalarPosition - CGFloat(index)) * CGFloat(width)
+            }
+            utf16Offset += width
+        }
+        return CGFloat(utf16Offset)
+    }
+
     /// Computes the playhead bar origin and line fragment for `displayRange` at `fraction` (0...1).
     /// Uses CoreText run direction and glyph offsets so RTL words (Persian/Arabic), ligatures,
     /// diacritics, mixed-script runs, wrapped lines, and silence gaps advance smoothly along reading order.
@@ -357,17 +378,16 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         origin: CGPoint
     ) -> (x: CGFloat, line: NSRect)? {
         guard displayRange.length > 0, NSMaxRange(displayRange) <= storage.length else { return nil }
-        let clamped = max(0, min(1, fraction))
         layout.ensureLayout(forCharacterRange: displayRange)
         let glyphs = layout.glyphRange(forCharacterRange: displayRange, actualCharacterRange: nil)
         guard glyphs.length > 0 else { return nil }
 
-        let charLength = max(1, displayRange.length)
-        let targetPos = clamped * CGFloat(charLength)
-        let charOffsetInPiece = min(charLength - 1, Int(floor(targetPos)))
+        let text = storage.string as NSString
+        let targetPos = playbackUTF16Position(in: text.substring(with: displayRange), fraction: fraction)
+        let charOffsetInPiece = min(displayRange.length - 1, Int(floor(targetPos)))
         let targetChar = displayRange.location + charOffsetInPiece
         let targetGlyphRange = layout.glyphRange(
-            forCharacterRange: NSRange(location: targetChar, length: 1),
+            forCharacterRange: text.rangeOfComposedCharacterSequence(at: targetChar),
             actualCharacterRange: nil
         )
         let anchorGlyph = targetGlyphRange.length > 0 ? targetGlyphRange.location : glyphs.location
@@ -405,7 +425,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         default:
             lineIsRTL = (paraStyle?.alignment == .right)
         }
-        let trailingWS = lineIsRTL ? CTLineGetTrailingWhitespaceWidth(ctLine) : 0
+        let trailingWS = lineIsRTL ? CGFloat(CTLineGetTrailingWhitespaceWidth(ctLine)) : 0
         let lineStartX = origin.x + lineUsed.minX + container.lineFragmentPadding + trailingWS
 
         let segStart = max(displayRange.location, lineChars.location)
@@ -416,10 +436,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         let relStart = segStart - lineChars.location
         let relEnd = segEnd - lineChars.location
         let relSegLen = relEnd - relStart
-        let localFrac = charLength == relSegLen
-            ? clamped
-            : max(0, min(1, (targetPos - CGFloat(segStart - displayRange.location)) / CGFloat(relSegLen)))
-        let localPos = localFrac * CGFloat(relSegLen)
+        let localPos = max(0, min(CGFloat(relSegLen), targetPos - CGFloat(segStart - displayRange.location)))
         let rawIdx = min(relEnd - 1, relStart + Int(floor(localPos)))
         let composed = lineStr.rangeOfComposedCharacterSequence(at: rawIdx)
         let clusterStart = max(relStart, composed.location)

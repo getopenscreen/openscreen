@@ -44,6 +44,10 @@ enum TranscriptWritingText {
             if (0x0600...0x06FF).contains(v) && !scalar.properties.isAlphabetic {
                 continue
             }
+            // Neutral Arabic presentation forms, including ornate parentheses.
+            if (0xFD3E...0xFD4F).contains(v) || v == 0xFDCF || (0xFDFD...0xFDFF).contains(v) {
+                continue
+            }
             // Strong RTL scripts (Hebrew, Arabic, Persian, Syriac, Thaana, NKo, Samaritan,
             // Mandaic, Arabic Extended, Presentation Forms A/B, and RTL SMP blocks).
             if (0x0590...0x08FF).contains(v)

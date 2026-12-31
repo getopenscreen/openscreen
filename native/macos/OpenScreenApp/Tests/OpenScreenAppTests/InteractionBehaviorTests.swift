@@ -2617,8 +2617,21 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertTrue(TranscriptWritingText.isRTLParagraph("مرحبا OpenScreen!"))
         XCTAssertFalse(TranscriptWritingText.isRTLParagraph("Welcome to مرحبا world!"))
         XCTAssertFalse(TranscriptWritingText.isRTLParagraph("APIها"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("\u{FD3E}Welcome\u{FD3F}"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("\u{FD40}\u{FDCF}\u{FDFD}\u{FDFF}Welcome"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("\u{FDFC}Welcome"))
         XCTAssertTrue(TranscriptWritingText.isRTLParagraph("123 ...", fallback: true))
         XCTAssertFalse(TranscriptWritingText.isRTLParagraph("123 ...", fallback: false))
+    }
+
+    func testNarrationPlaybackMapsScalarProgressToUTF16() {
+        let text = "a\u{1F600}b"
+        let cases: [(CGFloat, CGFloat)] = [
+            (-1, 0), (1.0 / 3, 1), (0.5, 2), (2.0 / 3, 3), (2, 4),
+        ]
+        for (fraction, expected) in cases {
+            XCTAssertEqual(NarrationTextView.playbackUTF16Position(in: text, fraction: fraction), expected, accuracy: 1e-8)
+        }
     }
 
     func testNarrationPlayheadAdvancesRightToLeftForRTLAndLeftToRightForLTR() throws {
@@ -2644,6 +2657,22 @@ final class InteractionBehaviorTests: XCTestCase {
             tv.layoutManager?.ensureLayout(for: tv.textContainer!)
             return tv
         }
+
+        let supplementary = makeTextView("a\u{1F600}b", paraDir: .leftToRight)
+        let supplementaryLayout = try XCTUnwrap(supplementary.layoutManager)
+        let supplementaryContainer = try XCTUnwrap(supplementary.textContainer)
+        let supplementaryStorage = try XCTUnwrap(supplementary.textStorage)
+        let afterA = try XCTUnwrap(NarrationTextView.playheadGeometry(
+            for: NSRange(location: 0, length: 1), fraction: 1,
+            in: supplementaryLayout, container: supplementaryContainer, storage: supplementaryStorage,
+            origin: supplementary.textContainerOrigin
+        ))
+        let scalarBoundary = try XCTUnwrap(NarrationTextView.playheadGeometry(
+            for: NSRange(location: 0, length: 4), fraction: 1.0 / 3,
+            in: supplementaryLayout, container: supplementaryContainer, storage: supplementaryStorage,
+            origin: supplementary.textContainerOrigin
+        ))
+        XCTAssertEqual(scalarBoundary.x, afterA.x, accuracy: 0.01)
 
         let cases: [(text: String, word: String, dir: NSWritingDirection, width: CGFloat, expectRTL: Bool)] = [
             ("سلام دنیا خوبی", "سلام", .rightToLeft, 240, true),

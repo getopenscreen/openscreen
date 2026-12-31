@@ -547,6 +547,7 @@ public final class NativeExportCoordinator: ObservableObject {
     private var sharePollTask: Task<Void, Never>?
     private var activeShareJob: OpenScreenShareJob?
     private weak var activeShareServices: AppServicesStore?
+    private var activeShareUnlinkGeneration: UInt64 = 0
 
     public init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
@@ -670,6 +671,7 @@ public final class NativeExportCoordinator: ObservableObject {
     private func cancelAndDrainShareJob() {
         let job = activeShareJob
         let services = activeShareServices
+        let expectedUnlinkGen = activeShareUnlinkGeneration
         activeShareJob = nil
         activeShareServices = nil
         sharePollTask?.cancel()
@@ -679,7 +681,7 @@ public final class NativeExportCoordinator: ObservableObject {
         guard let services else { return }
         // Drain the cancelled job to its terminal snapshot off the main actor so any OAuth
         // token additions/refreshes/deletions performed before cancellation persist to Keychain
-        // without touching dismissed UI or the clipboard.
+        // (unless the user unlinked Google afterward) without touching dismissed UI or clipboard.
         Task.detached(priority: .utility) {
             for _ in 0..<250 {
                 guard let snap = try? job.poll() else { break }
@@ -688,7 +690,8 @@ public final class NativeExportCoordinator: ObservableObject {
                         await MainActor.run {
                             services.applyShareVaultDelta(
                                 updatedVault: snap.updatedVault,
-                                deletedVaultKeys: snap.deletedVaultKeys
+                                deletedVaultKeys: snap.deletedVaultKeys,
+                                expectedUnlinkGeneration: expectedUnlinkGen
                             )
                         }
                     }
@@ -900,6 +903,7 @@ public final class NativeExportCoordinator: ObservableObject {
         shareErrorMessage = nil
         shareOAuthMissing = false
 
+        let unlinkGen = services.shareUnlinkGeneration
         let vault = services.readShareVaultSnapshot()
         let request = ShareJobRequestDTO(
             provider: provider,
@@ -916,6 +920,7 @@ public final class NativeExportCoordinator: ObservableObject {
             )
             activeShareJob = job
             activeShareServices = services
+            activeShareUnlinkGeneration = unlinkGen
 
             sharePollTask = Task { @MainActor [weak self, weak services] in
                 while !Task.isCancelled {
@@ -937,7 +942,8 @@ public final class NativeExportCoordinator: ObservableObject {
                             if !snap.updatedVault.isEmpty || !snap.deletedVaultKeys.isEmpty {
                                 services?.applyShareVaultDelta(
                                     updatedVault: snap.updatedVault,
-                                    deletedVaultKeys: snap.deletedVaultKeys
+                                    deletedVaultKeys: snap.deletedVaultKeys,
+                                    expectedUnlinkGeneration: unlinkGen
                                 )
                             } else {
                                 services?.refreshShareStatus()
@@ -1668,6 +1674,9 @@ public struct ExportSheetView: View {
             }
             return isFr ? "Envoyé sur YouTube (Non répertorié)" : "Uploaded to YouTube (Unlisted)"
         case .copyClipboard:
+            if !coordinator.copyClipboardSucceeded {
+                return isFr ? "Copie dans le presse-papiers impossible" : "Clipboard copy failed"
+            }
             if format == .gif {
                 return isFr ? "GIF copié dans le presse-papiers" : "GIF copied to clipboard"
             }
@@ -1682,7 +1691,8 @@ public struct ExportSheetView: View {
         isFr: Bool,
         cardWidth: CGFloat
     ) -> some View {
-        let badge = (coordinator.lastRenderFingerprint ?? currentFingerprint).summaryBadge(isFr: isFr)
+        let badge = (coordinator.isExporting ? currentFingerprint : (coordinator.lastRenderFingerprint ?? currentFingerprint))
+            .summaryBadge(isFr: isFr)
 
         return VStack(alignment: .leading, spacing: 16) {
             // Overlay header

@@ -293,24 +293,25 @@ pub fn import_google_oauth_client_json_file(
 /// on a background thread so the GTK main loop never blocks on network I/O.
 pub fn unlink_and_revoke_google_account_async(
     vault: &dyn SecretStore,
-) -> std::thread::JoinHandle<()> {
+) -> (anyhow::Result<()>, std::thread::JoinHandle<()>) {
     unlink_and_revoke_google_account_with_endpoints_async(vault, ShareEndpoints::from_env())
 }
 
 fn unlink_and_revoke_google_account_with_endpoints_async(
     vault: &dyn SecretStore,
     endpoints: ShareEndpoints,
-) -> std::thread::JoinHandle<()> {
+) -> (anyhow::Result<()>, std::thread::JoinHandle<()>) {
     let revoke_snapshot = InMemorySecretStore::new();
     for key in ALL_GOOGLE_SHARE_VAULT_KEYS {
         if let Ok(Some(val)) = vault.get_secret(key) {
             let _ = revoke_snapshot.set_secret(key, &val);
         }
     }
-    let _ = disconnect_google_account(vault);
-    std::thread::spawn(move || {
+    let disconnect_res = disconnect_google_account(vault);
+    let handle = std::thread::spawn(move || {
         let _ = disconnect_and_revoke_google_account(&revoke_snapshot, &endpoints);
-    })
+    });
+    (disconnect_res, handle)
 }
 
 fn attach_escape_to_close(widget: &impl IsA<gtk4::Widget>, dialog: &adw::Dialog) {
@@ -6736,13 +6737,20 @@ pub fn build_ai_settings_dialog(
         let refresh = Rc::clone(&refresh_sharing_ui);
         let fb_l = sharing_feedback_lbl.clone();
         sharing_unlink_btn.connect_clicked(move |_| {
-            let _ = unlink_and_revoke_google_account_async(v_ref.as_ref());
+            let (disconnect_res, _handle) = unlink_and_revoke_google_account_async(v_ref.as_ref());
             refresh();
-            fb_l.set_text(if fr {
-                "Compte Google dissocié localement d'OpenScreen ; révocation distante demandée."
-            } else {
-                "Google account unlinked locally from OpenScreen; remote revocation requested."
-            });
+            match disconnect_res {
+                Ok(()) => fb_l.set_text(if fr {
+                    "Compte Google dissocié localement d'OpenScreen ; révocation distante demandée."
+                } else {
+                    "Google account unlinked locally from OpenScreen; remote revocation requested."
+                }),
+                Err(err) => fb_l.set_text(&if fr {
+                    format!("Impossible de supprimer certains identifiants locaux : {err:#}")
+                } else {
+                    format!("Could not clear some local credentials: {err:#}")
+                }),
+            }
         });
     }
     {
@@ -8457,7 +8465,9 @@ mod tests {
             ShareEndpoints::from_loopback_base_url(&format!("http://127.0.0.1:{port}")).unwrap();
 
         // Unlink purges local vault synchronously BEFORE the background revoke thread completes.
-        let handle = unlink_and_revoke_google_account_with_endpoints_async(&vault, endpoints);
+        let (disconnect_res, handle) =
+            unlink_and_revoke_google_account_with_endpoints_async(&vault, endpoints);
+        disconnect_res.unwrap();
         assert!(!is_provider_connected(&vault, ShareProvider::GoogleDrive));
         let _ = handle.join();
         let req_raw = server.join().unwrap();

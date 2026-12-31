@@ -894,9 +894,11 @@ fn save_tokens_to_ns(
     Ok(())
 }
 
-fn delete_ns(store: &dyn SecretStore, ns: VaultNamespace) {
+fn delete_ns(store: &dyn SecretStore, ns: VaultNamespace, errors: &mut Vec<String>) {
     for key in [ns.access, ns.refresh, ns.expires_at, ns.scopes] {
-        let _ = store.delete_secret(key);
+        if let Err(err) = store.delete_secret(key) {
+            errors.push(format!("{key}: {err:#}"));
+        }
     }
 }
 
@@ -967,16 +969,27 @@ fn save_fresh_oauth_provider_tokens_checked(
 /// so stale revoked legacy credentials cannot be re-read on subsequent uploads).
 pub fn disconnect_provider_account(store: &dyn SecretStore, provider: ShareProvider) -> Result<()> {
     let _guard = GOOGLE_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    delete_ns(store, provider.vault_namespace());
+    let mut errors = Vec::new();
+    delete_ns(store, provider.vault_namespace(), &mut errors);
     if let Ok(Some(mut legacy)) = load_tokens_from_ns(store, LEGACY_VAULT_NS) {
         if legacy.scopes.remove(provider.required_scope()) {
             if legacy.scopes.is_empty() {
-                delete_ns(store, LEGACY_VAULT_NS);
+                delete_ns(store, LEGACY_VAULT_NS, &mut errors);
             } else {
                 let joined = legacy.scopes.into_iter().collect::<Vec<_>>().join(" ");
-                let _ = store.set_secret(LEGACY_VAULT_NS.scopes, &SecretString::new(joined));
+                if let Err(err) =
+                    store.set_secret(LEGACY_VAULT_NS.scopes, &SecretString::new(joined))
+                {
+                    errors.push(format!("{}: {err:#}", LEGACY_VAULT_NS.scopes));
+                }
             }
         }
+    }
+    if !errors.is_empty() {
+        bail!(
+            "Failed clearing some stored Google credentials: {}",
+            errors.join("; ")
+        );
     }
     Ok(())
 }
@@ -994,8 +1007,17 @@ pub fn save_google_tokens(store: &dyn SecretStore, tokens: &GoogleOAuthTokens) -
 /// Purge all local Google sharing vault entries across Drive, YouTube, and legacy namespaces.
 pub fn disconnect_google_account(store: &dyn SecretStore) -> Result<()> {
     let _guard = GOOGLE_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut errors = Vec::new();
     for key in ALL_GOOGLE_SHARE_VAULT_KEYS {
-        let _ = store.delete_secret(key);
+        if let Err(err) = store.delete_secret(key) {
+            errors.push(format!("{key}: {err:#}"));
+        }
+    }
+    if !errors.is_empty() {
+        bail!(
+            "Failed clearing some stored Google credentials: {}",
+            errors.join("; ")
+        );
     }
     Ok(())
 }
@@ -2634,6 +2656,29 @@ fn http_exchange_curl(
     }
     let _cleanup_resp_hdr = Cleanup(hdr_path.clone());
     let _cleanup_req_hdr = Cleanup(req_hdr_path.clone());
+
+    // Pre-create the response-header file as owner-only (0600, O_EXCL) before curl runs so
+    // resumable upload `Location` URLs are never readable by other local users in /tmp (CWE-378).
+    {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&hdr_path)
+                .context("Failed creating private response header file for curl")?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&hdr_path)
+                .context("Failed creating private response header file for curl")?;
+        }
+    }
 
     // Keep sensitive headers (such as `Authorization: Bearer ...`) out of `curl` process
     // arguments (CWE-214) by writing them to an owner-only (0600) temporary header file.

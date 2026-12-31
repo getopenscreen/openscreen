@@ -370,6 +370,7 @@ public final class AppDocumentController: ObservableObject {
     }
     @Published public var projects: [ProjectSummaryDTO] = []
     @Published public var currentProjectURL: URL?
+    @Published public var lastExportCache: CachedExportRender?
     @Published public var mode: EditorMode = .edit
     @Published public var selectedFacet: InspectorFacet = .effects
     @Published public var inspectorOpen: Bool = true
@@ -887,6 +888,44 @@ public final class AppDocumentController: ObservableObject {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Deterministic 64-bit FNV-1a fingerprint over the active project state so reopening
+    /// `Export & Share` reuses matching renders while any document edit invalidates cache immediately.
+    public func exportDocumentRevisionHash() -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        let prime: UInt64 = 0x0000_0100_0000_01b3
+        func feed(_ bytes: some Sequence<UInt8>) {
+            for b in bytes {
+                hash ^= UInt64(b)
+                hash &*= prime
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(document) {
+            feed(data)
+        } else {
+            feed(document.project.id.utf8)
+            var rev = documentRevision
+            withUnsafeBytes(of: &rev) { feed($0) }
+        }
+        return hash
+    }
+
+    /// Builds a YouTube description with automatic clickable chapters from timeline markers
+    /// via Rust SSOT `os_app_share_youtube_description`.
+    public func shareYouTubeDescription() -> String {
+        if let coreDocument,
+           let desc = try? coreDocument.shareYouTubeDescription() {
+            return desc
+        }
+        if let snap = try? makeSnapshot(),
+           let doc = try? OpenScreenDocument(json: snap),
+           let desc = try? doc.shareYouTubeDescription() {
+            return desc
+        }
+        return ""
+    }
+
     public func syncCoreDocumentFromModel() {
         syncCompositionToLegacyEditor()
         do {
@@ -938,6 +977,7 @@ public final class AppDocumentController: ObservableObject {
             pendingDragUndoSnapshot = nil
             selection = nil
             currentProjectURL = nil
+            lastExportCache = nil
             cursorSamples = []
             cursorSamplesByAssetId = [:]
             cursorSidecarURL = nil
@@ -977,6 +1017,7 @@ public final class AppDocumentController: ObservableObject {
                 undoSources.removeAll()
                 redoSources.removeAll()
                 dirty = false
+                lastExportCache = nil
                 currentProjectURL = projects.first(where: { $0.id == id }).map { URL(fileURLWithPath: $0.filePath) }
                 hydrateCompositionFromLegacyEditor()
                 loadCursorSidecarForCurrentAssets()
@@ -1022,6 +1063,7 @@ public final class AppDocumentController: ObservableObject {
             }
             self.document = decoded
             self.currentProjectURL = url
+            self.lastExportCache = nil
             self.commandHistory = OpenScreenCommandHistory()
             self.undoSources.removeAll()
             self.redoSources.removeAll()

@@ -8,6 +8,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Equatable, Sendable
     case acpHarness
     case transcription
     case voiceLipSync
+    case sharing
     case hotkeys
 
     public var id: String { rawValue }
@@ -181,6 +182,8 @@ public final class SettingsViewModel: ObservableObject {
     @Published public var prefs: AudioTTSHeyGenPreferences = AudioTTSHeyGenPreferences()
     @Published public var migrationReport: SafeStorageMigrationReportDTO?
     @Published public var statusBanner: String?
+    @Published public var shareStatus: ShareStatusDTO = ShareStatusDTO()
+    @Published public var isRevokingGoogleShare: Bool = false
 
     public let secretStore: SecretStoreProtocol
     public let services: AppServicesStore
@@ -224,6 +227,7 @@ public final class SettingsViewModel: ObservableObject {
         }
         refreshVoiceCloneStatus()
         refreshInstalledWhisperModels()
+        refreshShareStatus()
     }
 
     public var hasFalKey: Bool {
@@ -496,9 +500,48 @@ public final class SettingsViewModel: ObservableObject {
             statusBanner = error.localizedDescription
         }
     }
+
+    // MARK: - Zero-Server Sharing Account Status & Revocation (`dlg.settings.sharing`)
+
+    public func refreshShareStatus() {
+        let vault = services.readShareVaultSnapshot(from: secretStore)
+        if let status = try? OpenScreenAppServices.shareStatus(
+            configDir: services.configDir,
+            vault: vault
+        ) {
+            shareStatus = status
+        }
+        services.refreshShareStatus(from: secretStore)
+    }
+
+    public func unlinkGoogleAccount(isFr: Bool = false) async {
+        guard !isRevokingGoogleShare else { return }
+        isRevokingGoogleShare = true
+        defer { isRevokingGoogleShare = false }
+        _ = await services.revokeGoogleShare(from: secretStore, isFr: isFr)
+        refreshShareStatus()
+        statusBanner = isFr
+            ? "Liaison Google supprimée d’OpenScreen."
+            : "Google account unlinked from OpenScreen."
+    }
+
+    @discardableResult
+    public func importGoogleOAuthJSON(from url: URL, isFr: Bool = false) -> Bool {
+        do {
+            let clientId = try services.importGoogleOAuthJSON(from: url)
+            refreshShareStatus()
+            statusBanner = isFr
+                ? "Identifiants OAuth Google importés (\(clientId.prefix(18))…)."
+                : "Imported Google OAuth credentials (\(clientId.prefix(18))…)."
+            return true
+        } catch {
+            statusBanner = error.localizedDescription
+            return false
+        }
+    }
 }
 
-/// V3 4-tab AI Settings modal (`MCP` | `ACP Harness` | `Transcription` | `Voice, Lip-Sync & Translation`)
+/// V3 6-tab Settings modal (`MCP` | `ACP Harness` | `Transcription` | `Voice, Lip-Sync & Translation` | `Sharing` | `Hotkeys`)
 /// without vertical clipping on Port 47821 or MCP URL.
 public struct SettingsView: View {
     @ObservedObject var i18n: LocalizationManager
@@ -549,6 +592,7 @@ public struct SettingsView: View {
         case .acpHarness: return i18n.string("settings.tab.acpHarness")
         case .transcription: return i18n.string("settings.tab.transcription")
         case .voiceLipSync: return i18n.string("settings.tab.voiceLipSync")
+        case .sharing: return i18n.string("settings.tab.sharing")
         case .hotkeys: return i18n.string("settings.tab.hotkeys")
         }
     }
@@ -559,6 +603,7 @@ public struct SettingsView: View {
         case .acpHarness: return ("sparkles", "sparkles")
         case .transcription: return ("file-text", "captions.bubble")
         case .voiceLipSync: return ("audio-lines", "waveform")
+        case .sharing: return ("share-2", "square.and.arrow.up")
         case .hotkeys: return ("keyboard", "keyboard")
         }
     }
@@ -570,10 +615,14 @@ public struct SettingsView: View {
             // Modal header
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(i18n.string("settings.aiTitle"))
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(p.fgEmphasis)
-                    Text(i18n.string("settings.aiSubtitle"))
+                    HStack(spacing: 8) {
+                        LucideIconView("settings", size: 18, strokeWidth: 2.0, fallback: "gearshape")
+                            .foregroundStyle(p.brand)
+                        Text(i18n.string("settings.modalTitle"))
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                    }
+                    Text(i18n.string("settings.modalSubtitle"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(p.muted)
                 }
@@ -591,7 +640,7 @@ public struct SettingsView: View {
             .padding(.top, 18)
             .padding(.bottom, 12)
 
-            // V3 4-Tab Bar (`MCP` | `ACP Harness` | `Transcription` | `Voice, Lip-Sync & Translation`)
+            // V3 6-Tab Bar (`MCP` | `ACP Harness` | `Transcription` | `Voice, Lip-Sync & Translation` | `Sharing` | `Hotkeys`)
             HStack(spacing: 4) {
                 ForEach(SettingsTab.allCases) { tab in
                     let active = selectedTab == tab
@@ -600,15 +649,15 @@ public struct SettingsView: View {
                         selectedTab = tab
                     } label: {
                         HStack(spacing: 5) {
-                            LucideIconView(icon.lucide, size: 13.0, strokeWidth: 2.0, fallback: icon.fallback)
+                            LucideIconView(icon.lucide, size: 12.5, strokeWidth: 2.0, fallback: icon.fallback)
                             Text(tabTitle(tab))
-                                .font(.system(size: 12.0, weight: active ? .semibold : .medium))
+                                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                                .minimumScaleFactor(0.75)
                         }
                         .foregroundStyle(active ? p.fgEmphasis : p.muted)
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 5)
                         .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 9))
                         .overlay(
                             RoundedRectangle(cornerRadius: 9)
@@ -638,6 +687,8 @@ public struct SettingsView: View {
                         transcriptionSection(palette: p)
                     case .voiceLipSync:
                         voiceLipSyncSection(palette: p)
+                    case .sharing:
+                        sharingSection(palette: p)
                     case .hotkeys:
                         hotkeysSection(palette: p)
                     }
@@ -669,12 +720,16 @@ public struct SettingsView: View {
             customAcpArgsDraft = AcpWizardHelper.formatCustomArgs(services.acpConfig.customArgs)
             vm.refreshVoiceCloneStatus()
             vm.refreshInstalledWhisperModels()
+            vm.refreshShareStatus()
             services.refreshSttProbe()
             services.refreshAcpDetection()
         }
         .onChange(of: selectedTab) { newTab in
             if newTab != .hotkeys {
                 stopCapturingGlobalHotkey()
+            }
+            if newTab == .sharing {
+                vm.refreshShareStatus()
             }
         }
         .onDisappear {
@@ -1813,7 +1868,216 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Tab 5: Global Recording Hotkeys (`dlg.settings.hotkeys`, PR #1809)
+    // MARK: - Tab 5: Sharing (`dlg.settings.sharing`)
+
+    private func sharingSection(palette p: ResolvedThemePalette) -> some View {
+        let _ = services.credentialsRevision
+        let isFr = i18n.currentLocale.hasPrefix("fr")
+        let status = vm.shareStatus
+        let showYouTube = status.youtubeEnabled || status.youtubeConnected
+        var linkedServices: [String] = []
+        if status.driveConnected {
+            linkedServices.append("Google Drive")
+        }
+        if showYouTube && status.youtubeConnected {
+            linkedServices.append(isFr ? "YouTube (Non répertorié)" : "YouTube (Unlisted)")
+        }
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // Section header
+            HStack(alignment: .firstTextBaseline) {
+                HStack(spacing: 8) {
+                    LucideIconView("share-2", size: 15, strokeWidth: 2.0, fallback: "square.and.arrow.up")
+                        .foregroundStyle(p.brand)
+                    Text(
+                        showYouTube
+                            ? (isFr ? "Compte Google (Drive & YouTube)" : "Google Account (Drive & YouTube)")
+                            : (isFr ? "Compte Google (Google Drive)" : "Google Account (Google Drive)")
+                    )
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                }
+                Spacer()
+                Text(
+                    status.googleConnected
+                        ? (isFr ? "Lié ✓" : "Linked ✓")
+                        : (isFr ? "Non lié" : "Not linked")
+                )
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(status.googleConnected ? p.brand : p.muted)
+            }
+
+            // Account link status & macOS Keychain privacy card
+            VStack(alignment: .leading, spacing: 8) {
+                if status.googleConnected {
+                    let headline: String = {
+                        if linkedServices.isEmpty {
+                            return isFr
+                                ? "OpenScreen est lié à votre compte Google"
+                                : "OpenScreen is linked to your Google account"
+                        }
+                        let joined = linkedServices.joined(separator: " · ")
+                        return isFr ? "Lié pour : \(joined)" : "Linked for: \(joined)"
+                    }()
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.brand)
+                        Text(headline)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.brand)
+                    }
+                    Text(
+                        isFr
+                            ? "Les jetons OAuth restent strictement dans le Trousseau macOS (aucun serveur OpenScreen). Dissocier retire uniquement l’accès d’OpenScreen sans vous déconnecter de Google dans votre navigateur."
+                            : "OAuth tokens stay strictly in macOS Keychain (zero OpenScreen servers). Unlinking removes OpenScreen’s access only — it never signs you out of Google in your browser."
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(isFr ? "Aucun compte Google lié" : "No Google account linked")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.fgEmphasis)
+                    Text(
+                        showYouTube
+                            ? (isFr
+                                ? "La connexion s’effectue automatiquement la première fois que vous partagez une vidéo vers Google Drive ou YouTube depuis Exporter et partager. Les jetons OAuth restent strictement dans le Trousseau macOS (aucun serveur OpenScreen)."
+                                : "Sign-in happens automatically the first time you share a video to Google Drive or YouTube from Export & Share. OAuth tokens stay strictly in macOS Keychain (zero OpenScreen servers).")
+                            : (isFr
+                                ? "La connexion s’effectue automatiquement la première fois que vous partagez une vidéo vers Google Drive depuis Exporter et partager. Les jetons OAuth restent strictement dans le Trousseau macOS (aucun serveur OpenScreen)."
+                                : "Sign-in happens automatically the first time you share a video to Google Drive from Export & Share. OAuth tokens stay strictly in macOS Keychain (zero OpenScreen servers).")
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                status.googleConnected ? p.brand.opacity(0.09) : p.surface1,
+                in: RoundedRectangle(cornerRadius: 12)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(status.googleConnected ? p.brand.opacity(0.45) : p.border, lineWidth: 1)
+            )
+
+            // Primary Sharing actions (`Unlink Google from OpenScreen` + `Google permissions ↗`)
+            HStack(spacing: 10) {
+                if status.googleConnected {
+                    Button {
+                        Task { @MainActor in
+                            await vm.unlinkGoogleAccount(isFr: isFr)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            LucideIconView("close", size: 12.5, strokeWidth: 2.0, fallback: "xmark.circle")
+                            Text(
+                                vm.isRevokingGoogleShare
+                                    ? (isFr ? "Dissociation…" : "Unlinking…")
+                                    : (isFr ? "Dissocier Google d’OpenScreen" : "Unlink Google from OpenScreen")
+                            )
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.danger)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .background(p.dangerSoft, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(p.danger.opacity(0.5), lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.osPlain)
+                    .disabled(vm.isRevokingGoogleShare)
+                }
+
+                Button {
+                    if let url = URL(string: "https://myaccount.google.com/permissions") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Text(isFr ? "Accès Google ↗" : "Google permissions ↗")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(p.fg)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(p.border, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.osPlain)
+            }
+
+            // Dev-build OAuth JSON import when no embedded CI OAuth client ID is present
+            if !status.oauthClientConfigured {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(
+                        isFr
+                            ? "Configuration OAuth Google (build de développement)"
+                            : "Google OAuth Configuration (Development Build)"
+                    )
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+
+                    Text(
+                        isFr
+                            ? (status.missingOAuthMessageFr.isEmpty
+                                ? "Ce build local n’embarque pas d’identifiant client OAuth Google. Importez un fichier client_secret_*.json (Application de bureau) depuis Google Cloud Console."
+                                : status.missingOAuthMessageFr)
+                            : (status.missingOAuthMessageEn.isEmpty
+                                ? "This local build does not embed a Google OAuth client ID. Import a Desktop App client_secret_*.json file from Google Cloud Console."
+                                : status.missingOAuthMessageEn)
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        let panel = NSOpenPanel()
+                        panel.allowedContentTypes = [.json]
+                        panel.allowsMultipleSelection = false
+                        panel.canChooseDirectories = false
+                        NSApp.activate(ignoringOtherApps: true)
+                        if panel.runModal() == .OK, let url = panel.url {
+                            _ = vm.importGoogleOAuthJSON(from: url, isFr: isFr)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            LucideIconView("folder-open", size: 13, strokeWidth: 2.0, fallback: "folder")
+                            Text(isFr ? "Importer JSON OAuth Google…" : "Import Google OAuth JSON…")
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(p.fgEmphasis)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(p.border, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.osPlain)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+            }
+        }
+        .accessibilityIdentifier("dlg.settings.sharing")
+    }
+
+    // MARK: - Tab 6: Global Recording Hotkeys (`dlg.settings.hotkeys`, PR #1809)
 
     private func hotkeysSection(palette p: ResolvedThemePalette) -> some View {
         let isFr = i18n.currentLocale.hasPrefix("fr")

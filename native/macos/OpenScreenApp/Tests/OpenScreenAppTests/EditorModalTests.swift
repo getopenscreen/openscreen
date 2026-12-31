@@ -43,9 +43,9 @@ final class EditorModalTests: XCTestCase {
             panel.contentView?.layoutSubtreeIfNeeded()
             panel.displayIfNeeded()
             let bounds = try XCTUnwrap(panel.contentView?.bounds)
-            // The body has a 24 pt inset and a 28 pt close icon. Target
-            // the Cancel label in the footer, clear of the Export action.
-            let point = cancel ? NSPoint(x: bounds.maxX - 198, y: 42)
+            // The body has a 24 pt inset and a 28 pt close icon. Cancel is
+            // anchored at the leading edge of the Option C v5 footer.
+            let point = cancel ? NSPoint(x: bounds.minX + 60, y: 42)
                                : NSPoint(x: bounds.maxX - 38, y: bounds.maxY - 38)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(
@@ -184,5 +184,232 @@ final class EditorModalTests: XCTestCase {
         XCTAssertEqual(corner.x, 0, accuracy: 0.05)
         XCTAssertEqual(corner.y, 0, accuracy: 0.05)
         XCTAssertEqual(corner.width, drawn.width, accuracy: 0.05)
+    }
+
+    @MainActor
+    func testExportRenderFingerprintInvalidatesOnEverySettingAndDocumentChange() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("os3-fp-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let renderedFile = tmpDir.appendingPathComponent("render.mp4")
+        try Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]).write(to: renderedFile)
+
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        let baseFP = ExportRenderFingerprint.current(
+            controller: controller,
+            format: .mp4,
+            quality: .p1080,
+            fps: 60,
+            gifSize: .medium,
+            gifLoop: true,
+            includeCredit: false
+        )
+
+        // Attach cache to controller (simulating closing & reopening Export & Share).
+        controller.lastExportCache = CachedExportRender(
+            fingerprint: baseFP,
+            url: renderedFile,
+            videoDurationSec: 24.0,
+            wallDurationSec: 3.2,
+            fileSizeBytes: 8
+        )
+
+        let reopenedCoordinator = NativeExportCoordinator()
+        XCTAssertTrue(
+            reopenedCoordinator.canReuseCachedExport(for: baseFP, controller: controller),
+            "Matching fingerprint with existing file on disk must hit smart cache across modal reopens"
+        )
+
+        // Toggling Made with OpenScreen credit invalidates cache immediately.
+        let withCreditFP = ExportRenderFingerprint.current(
+            controller: controller,
+            format: .mp4,
+            quality: .p1080,
+            fps: 60,
+            gifSize: .medium,
+            gifLoop: true,
+            includeCredit: true
+        )
+        XCTAssertFalse(reopenedCoordinator.canReuseCachedExport(for: withCreditFP, controller: controller))
+
+        // Changing format, quality, fps, gifSize, gifLoop, aspectRatio, or muteRecording invalidates cache.
+        XCTAssertFalse(ExportRenderFingerprint.canReuse(
+            current: ExportRenderFingerprint(
+                docRevisionHash: baseFP.docRevisionHash, format: .gif, quality: .p1080,
+                fps: 20, gifSize: .medium, gifLoop: true, aspectRatio: baseFP.aspectRatio,
+                muteRecording: baseFP.muteRecording, includeCredit: false
+            ),
+            lastFingerprint: baseFP, lastURL: renderedFile
+        ))
+        XCTAssertFalse(ExportRenderFingerprint.canReuse(
+            current: ExportRenderFingerprint(
+                docRevisionHash: baseFP.docRevisionHash, format: .mp4, quality: .p720,
+                fps: 60, gifSize: .medium, gifLoop: true, aspectRatio: baseFP.aspectRatio,
+                muteRecording: baseFP.muteRecording, includeCredit: false
+            ),
+            lastFingerprint: baseFP, lastURL: renderedFile
+        ))
+        XCTAssertFalse(ExportRenderFingerprint.canReuse(
+            current: ExportRenderFingerprint(
+                docRevisionHash: baseFP.docRevisionHash, format: .mp4, quality: .p1080,
+                fps: 30, gifSize: .medium, gifLoop: true, aspectRatio: baseFP.aspectRatio,
+                muteRecording: baseFP.muteRecording, includeCredit: false
+            ),
+            lastFingerprint: baseFP, lastURL: renderedFile
+        ))
+        XCTAssertFalse(ExportRenderFingerprint.canReuse(
+            current: ExportRenderFingerprint(
+                docRevisionHash: baseFP.docRevisionHash, format: .mp4, quality: .p1080,
+                fps: 60, gifSize: .medium, gifLoop: true, aspectRatio: "9:16",
+                muteRecording: baseFP.muteRecording, includeCredit: false
+            ),
+            lastFingerprint: baseFP, lastURL: renderedFile
+        ))
+        XCTAssertFalse(ExportRenderFingerprint.canReuse(
+            current: ExportRenderFingerprint(
+                docRevisionHash: baseFP.docRevisionHash, format: .mp4, quality: .p1080,
+                fps: 60, gifSize: .medium, gifLoop: true, aspectRatio: baseFP.aspectRatio,
+                muteRecording: !baseFP.muteRecording, includeCredit: false
+            ),
+            lastFingerprint: baseFP, lastURL: renderedFile
+        ))
+
+        // Mutating the document invalidates docRevisionHash immediately.
+        controller.mutate { doc in
+            doc.project.title = "Edited Title"
+        }
+        let editedDocFP = ExportRenderFingerprint.current(
+            controller: controller,
+            format: .mp4,
+            quality: .p1080,
+            fps: 60,
+            gifSize: .medium,
+            gifLoop: true,
+            includeCredit: false
+        )
+        XCTAssertNotEqual(editedDocFP.docRevisionHash, baseFP.docRevisionHash)
+        XCTAssertFalse(reopenedCoordinator.canReuseCachedExport(for: editedDocFP, controller: controller))
+
+        // Deleting the file on disk invalidates reuse even with an identical fingerprint.
+        try FileManager.default.removeItem(at: renderedFile)
+        XCTAssertFalse(ExportRenderFingerprint.canReuse(current: baseFP, lastFingerprint: baseFP, lastURL: renderedFile))
+    }
+
+    @MainActor
+    func testSettingsSharingTabStatusImportAndRevokeWiring() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("os3-share-settings-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let secretStore = InMemorySecretStore()
+        let services = AppServicesStore(configDir: tmpDir, secretStore: secretStore, environment: [:])
+        let vm = SettingsViewModel(secretStore: secretStore, services: services, environment: [:])
+
+        XCTAssertTrue(SettingsTab.allCases.contains(.sharing))
+        XCTAssertFalse(vm.shareStatus.googleConnected)
+        XCTAssertFalse(vm.shareStatus.driveConnected)
+        XCTAssertFalse(vm.shareStatus.youtubeConnected)
+
+        // Import a local Google Desktop OAuth JSON file via Rust SSOT.
+        let oauthFile = tmpDir.appendingPathComponent("client_secret_test.json")
+        try #"{"installed":{"client_id":"mac-test-client.apps.googleusercontent.com","client_secret":"mac-sec"}}"#
+            .write(to: oauthFile, atomically: true, encoding: .utf8)
+        XCTAssertTrue(vm.importGoogleOAuthJSON(from: oauthFile))
+        XCTAssertTrue(vm.shareStatus.oauthClientConfigured)
+
+        // Seed isolated Google Drive tokens into secretStore and verify ShareStatusDTO reflects link.
+        try secretStore.setSecret(account: OpenScreenShareVaultKeys.driveAccessToken, value: "tok-drive-acc")
+        try secretStore.setSecret(account: OpenScreenShareVaultKeys.driveRefreshToken, value: "tok-drive-ref")
+        try secretStore.setSecret(account: OpenScreenShareVaultKeys.driveExpiresAt, value: "9999999999")
+        try secretStore.setSecret(
+            account: OpenScreenShareVaultKeys.driveScopes,
+            value: "https://www.googleapis.com/auth/drive.file"
+        )
+        vm.refreshShareStatus()
+        XCTAssertTrue(vm.shareStatus.driveConnected)
+        XCTAssertFalse(vm.shareStatus.youtubeConnected)
+        XCTAssertTrue(vm.shareStatus.googleConnected)
+
+        // Unlinking revokes and purges all 12 vault keys cleanly and updates UI state immediately.
+        await vm.unlinkGoogleAccount(isFr: false)
+        XCTAssertFalse(vm.shareStatus.googleConnected)
+        XCTAssertFalse(vm.shareStatus.driveConnected)
+        for key in OpenScreenShareVaultKeys.all {
+            XCTAssertNil(try secretStore.getSecret(account: key), "Key \(key) must be purged after unlink")
+        }
+
+        // Verify NativeFileActions.copyFileObject writes NSURL file reference onto pasteboard.
+        let sampleVideo = tmpDir.appendingPathComponent("clip.mp4")
+        try Data([0x00, 0x00, 0x00, 0x18]).write(to: sampleVideo)
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        XCTAssertTrue(NativeFileActions.copyFileObject(sampleVideo, pasteboard: pb, services: services))
+        let readURLs = pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]
+        XCTAssertEqual(readURLs?.first?.standardizedFileURL.path, sampleVideo.standardizedFileURL.path)
+        XCTAssertFalse(NativeFileActions.copyFileObject(tmpDir.appendingPathComponent("missing.mp4"), pasteboard: pb))
+    }
+
+    @MainActor
+    func testSmartCacheCopySkipsRenderAndYouTubeDescriptionIncludesMarkers() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("os3-share-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let renderedFile = tmpDir.appendingPathComponent("cached.mp4")
+        try Data(repeating: 0x2a, count: 1024).write(to: renderedFile)
+
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        let services = AppServicesStore(configDir: tmpDir, secretStore: InMemorySecretStore(), environment: [:])
+        let i18n = LocalizationManager(locale: "en")
+        let coordinator = NativeExportCoordinator()
+
+        // Markers produce YouTube chapters via Rust SSOT `shareYouTubeDescription()`.
+        _ = controller.addTimelineMarker(assetId: "asset_screen_1", tMs: 12_000, label: "Demo Feature")
+        let ytDesc = controller.shareYouTubeDescription()
+        XCTAssertTrue(ytDesc.contains("0:00 Intro"), "Expected Intro chapter in: \(ytDesc)")
+        XCTAssertTrue(ytDesc.contains("0:12 Demo Feature"), "Expected marker chapter in: \(ytDesc)")
+
+        // Smart cache hit for `.copyClipboard` opens floating overlay immediately without re-rendering.
+        let fp = ExportRenderFingerprint.current(
+            controller: controller,
+            format: .mp4,
+            quality: .p1080,
+            fps: 60,
+            gifSize: .medium,
+            gifLoop: true,
+            includeCredit: false
+        )
+        controller.lastExportCache = CachedExportRender(
+            fingerprint: fp,
+            url: renderedFile,
+            videoDurationSec: 24.0,
+            wallDurationSec: 2.5,
+            fileSizeBytes: 1024
+        )
+        coordinator.executeDestination(
+            .copyClipboard,
+            controller: controller,
+            services: services,
+            i18n: i18n,
+            format: .mp4,
+            quality: .p1080,
+            fps: 60,
+            gifLoop: true,
+            gifSizePreset: .medium,
+            includeCredit: false
+        )
+        XCTAssertFalse(coordinator.isExporting)
+        XCTAssertTrue(coordinator.isOverlayPresented)
+        XCTAssertEqual(coordinator.activeDestination, .copyClipboard)
+        XCTAssertEqual(coordinator.exportedURL, renderedFile)
+
+        // Dismissing the floating overlay returns cleanly to Export & Share with cache intact.
+        coordinator.dismissOverlay()
+        XCTAssertFalse(coordinator.isOverlayPresented)
+        XCTAssertTrue(coordinator.canReuseCachedExport(for: fp, controller: controller))
     }
 }

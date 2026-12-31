@@ -715,9 +715,19 @@ public struct EditorShellView: View {
                     Color.black.opacity(0.58)
                         .ignoresSafeArea()
                         .onTapGesture {
-                            if !(activeModal == .export && NativeExportCoordinator.isAnyExportActive) {
-                                activeModal = .none
+                            if activeModal == .export {
+                                if NativeExportCoordinator.isAnyExportOrShareBusy {
+                                    return
+                                }
+                                if NativeExportCoordinator.isAnyOverlayPresented {
+                                    NotificationCenter.default.post(
+                                        name: .openScreenDismissExportOverlay,
+                                        object: nil
+                                    )
+                                    return
+                                }
                             }
+                            activeModal = .none
                         }
 
                     modalSheetContent
@@ -886,8 +896,17 @@ public struct EditorShellView: View {
                 case .passThrough:
                     return event
                 case .closeModal:
-                    if activeModal == .export && NativeExportCoordinator.isAnyExportActive {
-                        return nil
+                    if activeModal == .export {
+                        if NativeExportCoordinator.isAnyExportOrShareBusy {
+                            return nil
+                        }
+                        if NativeExportCoordinator.isAnyOverlayPresented {
+                            NotificationCenter.default.post(
+                                name: .openScreenDismissExportOverlay,
+                                object: nil
+                            )
+                            return nil
+                        }
                     }
                     activeModal = .none
                     return nil
@@ -928,6 +947,18 @@ public struct EditorShellView: View {
                     }
                 default:
                     break
+                }
+            }
+
+            // Cmd+, opens Settings from anywhere in the Editor when no modal is open
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               event.charactersIgnoringModifiers == ",",
+               !services.isCapturingShortcut {
+                if activeModal == .none {
+                    openMenu = .none
+                    aiSettingsInitialTab = .acpHarness
+                    activeModal = .aiSettings
+                    return nil
                 }
             }
 

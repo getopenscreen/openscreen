@@ -100,11 +100,16 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertTrue(fileKeyEquivs.contains("s"))
         XCTAssertTrue(fileKeyEquivs.contains("e"))
 
+        let appKeyEquivs = Set(builtEn.appMenu.items.map { $0.keyEquivalent.lowercased() }.filter { !$0.isEmpty })
+        XCTAssertTrue(appKeyEquivs.contains(","))
+        XCTAssertTrue(builtEn.appMenu.items.contains { $0.title == "Settings…" && $0.keyEquivalent == "," })
+
         let fr = LocalizationManager(locale: "fr")
         let builtFr = AppMainMenuController.buildMainMenu(i18n: fr, target: AppMainMenuController.shared)
         XCTAssertEqual(builtFr.fileMenu.title, "Fichier")
         XCTAssertEqual(builtFr.editMenu.title, "Édition")
         XCTAssertEqual(builtFr.windowMenu.title, "Fenêtre")
+        XCTAssertTrue(builtFr.appMenu.items.contains { $0.title == "Paramètres…" && $0.keyEquivalent == "," })
     }
 
     // MARK: - P1-3 & P1-13: Escape Dismissal & Single-Key Timeline Hotkey Router
@@ -337,10 +342,10 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertTrue(frReview.setup?.contains("Voix & Synchro labiale") == true)
     }
 
-    // MARK: - P1-8: AI Settings Tabs (MCP | ACP Harness | Transcription | Voice, Lip-Sync & Translation | Hotkeys)
+    // MARK: - P1-8: Settings Tabs (MCP | ACP Harness | Transcription | Voice, Lip-Sync & Translation | Sharing | Hotkeys)
 
     func testAiSettingsFourTabsUseAcpHarness() {
-        XCTAssertEqual(SettingsTab.allCases, [.mcp, .acpHarness, .transcription, .voiceLipSync, .hotkeys])
+        XCTAssertEqual(SettingsTab.allCases, [.mcp, .acpHarness, .transcription, .voiceLipSync, .sharing, .hotkeys])
     }
 
     // MARK: - P1-12: ONNX Probe Hides Camera Background When Absent

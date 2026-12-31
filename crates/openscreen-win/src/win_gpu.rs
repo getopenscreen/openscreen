@@ -2300,6 +2300,38 @@ impl ZeroCopyGpuPipeline {
         )?;
         }
 
+        // Settings gear button (`topbar.settings`, Ctrl+,) with PR #1889 hover/pressed feedback
+        if layout.settings_btn.width > 0.0 {
+            let set_active = state.dialog == ActiveDialog::Settings;
+            let set_hov = is_hov(layout.settings_btn);
+            let set_pressed = is_pressed(layout.settings_btn);
+            if set_pressed {
+                self.fill_round(layout.settings_btn, r_btn, &surface3_b);
+            } else if set_active || set_hov {
+                self.fill_round(layout.settings_btn, r_btn, &surface2_b);
+            }
+            if set_active {
+                if let Some(ref hc_b) = opaque_hc_b {
+                    self.stroke_round(layout.settings_btn, r_btn, hc_b, 1.5);
+                } else {
+                    self.stroke_round(layout.settings_btn, r_btn, &border_b, 1.0);
+                }
+            }
+            self.draw_vec_icon(
+                VectorIcon::Settings,
+                layout.settings_btn.x + layout.settings_btn.width * 0.5,
+                layout.settings_btn.y + layout.settings_btn.height * 0.5,
+                16.0,
+                if set_active {
+                    tokens.brand
+                } else if set_hov || set_pressed {
+                    tokens.fg
+                } else {
+                    tokens.muted
+                },
+            );
+        }
+
         // Export CTA button (`brand` fill when project has clips; muted/disabled when empty `P2-10`)
         let can_export = !state.doc.timeline.clips.is_empty();
         let export_hover = can_export && is_hov(layout.export_btn);
@@ -2596,7 +2628,7 @@ impl ZeroCopyGpuPipeline {
                         AppMenuAction::ManageRecordings => VectorIcon::HardDrive,
                         AppMenuAction::SaveProject | AppMenuAction::SaveProjectAs => VectorIcon::Save,
                         AppMenuAction::OpenShortcuts => VectorIcon::Keyboard,
-                        AppMenuAction::OpenSettings => VectorIcon::Sparkles,
+                        AppMenuAction::OpenSettings => VectorIcon::Settings,
                         AppMenuAction::ToggleNotes => VectorIcon::FileText,
                         AppMenuAction::ToggleTheme => {
                             if state.theme == ThemeMode::Dark {
@@ -5508,7 +5540,15 @@ impl ZeroCopyGpuPipeline {
         state: &EditorPilotState,
         controls: &[crate::ui_model::PanelControl],
     ) -> Result<()> {
-        self.draw_panel_controls_clipped(state, controls, None)
+        self.draw_panel_controls_clipped_ex(state, controls, None, true)
+    }
+
+    pub(crate) unsafe fn draw_panel_controls_passive(
+        &self,
+        state: &EditorPilotState,
+        controls: &[crate::ui_model::PanelControl],
+    ) -> Result<()> {
+        self.draw_panel_controls_clipped_ex(state, controls, None, false)
     }
 
     pub(crate) unsafe fn draw_panel_controls_clipped(
@@ -5517,10 +5557,20 @@ impl ZeroCopyGpuPipeline {
         controls: &[crate::ui_model::PanelControl],
         clip_rect: Option<RectF>,
     ) -> Result<()> {
+        self.draw_panel_controls_clipped_ex(state, controls, clip_rect, true)
+    }
+
+    unsafe fn draw_panel_controls_clipped_ex(
+        &self,
+        state: &EditorPilotState,
+        controls: &[crate::ui_model::PanelControl],
+        clip_rect: Option<RectF>,
+        interactive: bool,
+    ) -> Result<()> {
         let tokens = state.tokens();
         let hover = state.hover_point;
-        let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
-        let is_pressed = |r: RectF| state.is_rect_pressed(r);
+        let is_hov = |r: RectF| interactive && hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let is_pressed = |r: RectF| interactive && state.is_rect_pressed(r);
 
         let s1_b = self.make_brush(tokens.surface_1)?;
         let s2_b = self.make_brush(tokens.surface_2)?;

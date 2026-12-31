@@ -15,6 +15,7 @@ use crate::theme::RgbaColor;
 use crate::ui_model::{
     format_timecode, hit_test_crop_handles, hit_test_edit_clip_trim, ActiveDialog, ActiveDrag,
     EditClipTrimHandle, EditorLayout, EditorPilotState, ExportPhase, RectF,
+    SharePhase,
 };
 use crate::win_gpu::{d2d_rect, FontFamilyKind, TextAlignKind, ZeroCopyGpuPipeline};
 
@@ -28,8 +29,13 @@ impl ZeroCopyGpuPipeline {
     ) -> Result<()> {
         if let Some(dialog_rect) = layout.dialog_panel {
             let tokens = state.tokens();
+            let is_export_result_overlay =
+                state.dialog == ActiveDialog::Export && state.export_phase != ExportPhase::Idle;
             // Backdrop dim
-            let dim_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.58))?;
+            let dim_b = self.make_brush(RgbaColor::from_hex(
+                0x000000,
+                if is_export_result_overlay { 0.45 } else { 0.58 },
+            ))?;
             self.d2d_context.FillRectangle(
                 &D2D_RECT_F {
                     left: 0.0,
@@ -41,6 +47,86 @@ impl ZeroCopyGpuPipeline {
             );
             let r_modal = state.design_profile().radii.panel;
             let _ = border_hi_b;
+
+            // Layered depth: when showing the focused Export result overlay, keep the real
+            // Export & Share modal visibly framed underneath behind a second soft dim scrim so
+            // closing the result modal naturally returns to Export & Share.
+            if is_export_result_overlay {
+                let underlay = crate::dialogs_layout::build_export_configure_layout(
+                    state,
+                    layout.width,
+                    layout.height,
+                    true,
+                );
+                if let Some(bg_rect) = underlay.panel {
+                    self.fill_round(bg_rect, r_modal, surface_b);
+                    self.stroke_fluent_specular_border(
+                        bg_rect,
+                        r_modal,
+                        &tokens,
+                        state.accessibility,
+                        false,
+                    )?;
+                    let fr = state.locale.starts_with("fr");
+                    self.draw_text(
+                        if fr { "Exporter et partager" } else { "Export & Share" },
+                        RectF {
+                            x: bg_rect.x + 28.0,
+                            y: bg_rect.y + 24.0,
+                            width: bg_rect.width - 80.0,
+                            height: 26.0,
+                        },
+                        18.0,
+                        DWRITE_FONT_WEIGHT_BOLD,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.fg_emphasis,
+                        &state.locale,
+                    )?;
+                    self.draw_text(
+                        if fr {
+                            "Enregistrez ou partagez votre montage en vidéo ou en GIF"
+                        } else {
+                            "Save or share your edit as a video or a GIF"
+                        },
+                        RectF {
+                            x: bg_rect.x + 28.0,
+                            y: bg_rect.y + 52.0,
+                            width: bg_rect.width - 80.0,
+                            height: 18.0,
+                        },
+                        12.5,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.muted,
+                        &state.locale,
+                    )?;
+                    self.draw_panel_controls_passive(state, &underlay.controls)?;
+                    let scrim2 = self.make_brush(RgbaColor::from_hex(0x04070d, 0.54))?;
+                    self.d2d_context.FillRectangle(
+                        &D2D_RECT_F {
+                            left: 0.0,
+                            top: 0.0,
+                            right: layout.width,
+                            bottom: layout.height,
+                        },
+                        &scrim2,
+                    );
+                    let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.44))?;
+                    self.fill_round(
+                        RectF {
+                            x: dialog_rect.x - 4.0,
+                            y: dialog_rect.y + 10.0,
+                            width: dialog_rect.width + 8.0,
+                            height: dialog_rect.height + 6.0,
+                        },
+                        r_modal + 3.0,
+                        &shadow_b,
+                    );
+                }
+            }
+
             self.fill_round(dialog_rect, r_modal, surface_b);
             self.stroke_fluent_specular_border(
                 dialog_rect,
@@ -55,19 +141,126 @@ impl ZeroCopyGpuPipeline {
 
             let (dlg_title, dlg_subtitle, title_icon): (&str, Option<String>, Option<VectorIcon>) =
                 match state.dialog {
-                    ActiveDialog::Export => (
-                        state.tr("editor.topbar.export", "Export"),
-                        Some(
-                            state
-                                .tr("editor.exportDialog.subtitle", "Save your edit as a video or a GIF")
-                                .to_string(),
-                        ),
-                        None,
-                    ),
+                    ActiveDialog::Export => {
+                        let fr = state.locale.starts_with("fr");
+                        let is_gif = state.export_format == "gif";
+                        match state.export_phase {
+                            ExportPhase::Configuring
+                            | ExportPhase::Rendering
+                            | ExportPhase::Writing => {
+                                let dest = state
+                                    .export_pending_destination
+                                    .unwrap_or(state.export_destination);
+                                let busy_title = match dest {
+                                    openscreen_app::sharing::ExportDestination::GoogleDrive => {
+                                        if fr {
+                                            "Rendu pour Google Drive…"
+                                        } else {
+                                            "Rendering for Google Drive…"
+                                        }
+                                    }
+                                    openscreen_app::sharing::ExportDestination::YouTubeUnlisted => {
+                                        if fr {
+                                            "Rendu pour YouTube…"
+                                        } else {
+                                            "Rendering for YouTube…"
+                                        }
+                                    }
+                                    openscreen_app::sharing::ExportDestination::CopyClipboard => {
+                                        if is_gif {
+                                            if fr { "Préparation du GIF…" } else { "Preparing GIF to copy…" }
+                                        } else if fr {
+                                            "Préparation de la copie…"
+                                        } else {
+                                            "Preparing video to copy…"
+                                        }
+                                    }
+                                    openscreen_app::sharing::ExportDestination::LocalFile => {
+                                        if is_gif {
+                                            if fr { "Export du GIF…" } else { "Exporting GIF…" }
+                                        } else if fr {
+                                            "Export de la vidéo…"
+                                        } else {
+                                            "Exporting MP4…"
+                                        }
+                                    }
+                                };
+                                (
+                                    busy_title,
+                                    Some(state.export_done_summary_badge()),
+                                    None,
+                                )
+                            }
+                            ExportPhase::Error => (
+                                if fr { "Échec de l'export" } else { "Export failed" },
+                                Some(state.export_done_summary_badge()),
+                                None,
+                            ),
+                            ExportPhase::Done => {
+                                let done_title = match state.export_destination {
+                                    openscreen_app::sharing::ExportDestination::GoogleDrive => {
+                                        if state.share_is_busy() {
+                                            if fr { "Envoi vers Google Drive…" } else { "Uploading to Google Drive…" }
+                                        } else if state.share_phase == SharePhase::Error {
+                                            if fr { "Échec de l'envoi Google Drive" } else { "Google Drive upload failed" }
+                                        } else if fr {
+                                            "Partagé sur Google Drive"
+                                        } else {
+                                            "Shared on Google Drive"
+                                        }
+                                    }
+                                    openscreen_app::sharing::ExportDestination::YouTubeUnlisted => {
+                                        if state.share_is_busy() {
+                                            if fr { "Envoi vers YouTube…" } else { "Uploading to YouTube…" }
+                                        } else if state.share_phase == SharePhase::Error {
+                                            if fr { "Échec de l'envoi YouTube" } else { "YouTube upload failed" }
+                                        } else if fr {
+                                            "Envoyé sur YouTube (Non répertorié)"
+                                        } else {
+                                            "Uploaded to YouTube (Unlisted)"
+                                        }
+                                    }
+                                    openscreen_app::sharing::ExportDestination::CopyClipboard => {
+                                        if is_gif {
+                                            if fr { "GIF copié dans le presse-papiers" } else { "GIF copied to clipboard" }
+                                        } else if fr {
+                                            "Vidéo copiée dans le presse-papiers"
+                                        } else {
+                                            "Video copied to clipboard"
+                                        }
+                                    }
+                                    openscreen_app::sharing::ExportDestination::LocalFile => {
+                                        if fr { "Export terminé" } else { "Export complete" }
+                                    }
+                                };
+                                (
+                                    done_title,
+                                    Some(state.export_done_summary_badge()),
+                                    None,
+                                )
+                            }
+                            ExportPhase::Idle => (
+                                if fr {
+                                    "Exporter et partager"
+                                } else {
+                                    "Export & Share"
+                                },
+                                Some(
+                                    if fr {
+                                        "Enregistrez ou partagez votre montage en vidéo ou en GIF"
+                                    } else {
+                                        "Save or share your edit as a video or a GIF"
+                                    }
+                                    .to_string(),
+                                ),
+                                None,
+                            ),
+                        }
+                    }
                     ActiveDialog::Settings => (
-                        if state.locale.starts_with("fr") { "Paramètres IA" } else { "AI Settings" },
+                        if state.locale.starts_with("fr") { "Paramètres" } else { "Settings" },
                         None,
-                        None,
+                        Some(VectorIcon::Settings),
                     ),
                     ActiveDialog::EditClip => {
                         let fname = state
@@ -259,6 +452,12 @@ impl ZeroCopyGpuPipeline {
                     let max_s = (layout.dialog_content_height - body_r.height).max(0.0);
                     let scroll_y = state.dialog_scroll_y.clamp(0.0, max_s);
                     self.draw_export_dialog_extras(state, dialog_rect, scroll_y)
+                } else if state.dialog == ActiveDialog::Settings
+                    && state.settings_tab == crate::ui_model::SettingsTab::Sharing
+                {
+                    let max_s = (layout.dialog_content_height - body_r.height).max(0.0);
+                    let scroll_y = state.dialog_scroll_y.clamp(0.0, max_s);
+                    self.draw_settings_sharing_extras(state, body_r, scroll_y)
                 } else {
                     Ok(())
                 };
@@ -384,9 +583,58 @@ impl ZeroCopyGpuPipeline {
 
         let card_y = y + 6.0;
         match state.export_phase {
-            ExportPhase::Idle => {}
+            ExportPhase::Idle => {
+                if state.can_reuse_current_export() {
+                    let fr = state.locale.starts_with("fr");
+                    let banner = RectF { x: ix, y: card_y, width: iw, height: 32.0 };
+                    let bg = self.make_brush(tokens.brand.with_alpha(0.10))?;
+                    let brd = self.make_brush(tokens.brand.with_alpha(0.45))?;
+                    self.fill_round(banner, 8.0, &bg);
+                    self.stroke_round(banner, 8.0, &brd, 1.0);
+                    let yt_enabled =
+                        openscreen_app::sharing::is_youtube_share_enabled() && !is_gif;
+                    let msg = if yt_enabled {
+                        if fr {
+                            format!(
+                                "✓ Rendu identique prêt ({}) — Copier, Drive et YouTube réutilisent ce fichier sans ré-encoder",
+                                state.export_done_summary_badge()
+                            )
+                        } else {
+                            format!(
+                                "✓ Matching render ready ({}) — Copy, Drive & YouTube skip re-rendering",
+                                state.export_done_summary_badge()
+                            )
+                        }
+                    } else if fr {
+                        format!(
+                            "✓ Rendu identique prêt ({}) — Copier et Drive réutilisent ce fichier sans ré-encoder",
+                            state.export_done_summary_badge()
+                        )
+                    } else {
+                        format!(
+                            "✓ Matching render ready ({}) — Copy & Drive skip re-rendering",
+                            state.export_done_summary_badge()
+                        )
+                    };
+                    self.draw_text_ellipsized(
+                        &msg,
+                        RectF {
+                            x: banner.x + 12.0,
+                            y: banner.y + 7.0,
+                            width: banner.width - 24.0,
+                            height: 18.0,
+                        },
+                        11.5,
+                        DWRITE_FONT_WEIGHT_MEDIUM,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.brand,
+                        &state.locale,
+                    )?;
+                }
+            }
             ExportPhase::Configuring | ExportPhase::Rendering | ExportPhase::Writing => {
-                let card = RectF { x: ix, y: card_y, width: iw, height: 68.0 };
+                let card = RectF { x: ix, y: card_y, width: iw, height: 76.0 };
                 let bg = self.make_brush(tokens.surface_2)?;
                 let brd = self.make_brush(tokens.border_hi)?;
                 self.fill_round(card, 10.0, &bg);
@@ -403,11 +651,25 @@ impl ZeroCopyGpuPipeline {
                     _ => 0.0,
                 };
                 let fr = state.locale.starts_with("fr");
-                let phase_lbl = if state.export_cancel_pending {
-                    if fr { "Annulation de l’export…" } else { "Cancelling export…" }
+                let pending_dest = state
+                    .export_pending_destination
+                    .unwrap_or(state.export_destination);
+                let step_prefix = if pending_dest.share_provider().is_some() {
+                    if fr { "Étape 1/2 · " } else { "Step 1/2 · " }
                 } else {
-                    match state.export_phase {
-                        ExportPhase::Configuring => state.tr("editor.exportDialog.starting", "Getting ready…"),
+                    ""
+                };
+                let phase_lbl_owned: String = if state.export_cancel_pending {
+                    if fr {
+                        "Annulation de l’export…".to_string()
+                    } else {
+                        "Cancelling export…".to_string()
+                    }
+                } else {
+                    let base = match state.export_phase {
+                        ExportPhase::Configuring => {
+                            state.tr("editor.exportDialog.starting", "Getting ready…")
+                        }
                         ExportPhase::Rendering => {
                             if is_gif {
                                 state.tr("editor.exportDialog.renderingGif", "Rendering GIF…")
@@ -415,10 +677,14 @@ impl ZeroCopyGpuPipeline {
                                 state.tr("editor.exportDialog.renderingFrames", "Rendering video…")
                             }
                         }
-                        ExportPhase::Writing => state.tr("editor.exportDialog.writingFile", "Finalizing file…"),
+                        ExportPhase::Writing => {
+                            state.tr("editor.exportDialog.writingFile", "Finalizing file…")
+                        }
                         _ => "",
-                    }
+                    };
+                    format!("{step_prefix}{base}")
                 };
+                let phase_lbl = phase_lbl_owned.as_str();
                 self.draw_text(
                     phase_lbl,
                     RectF { x: card.x + 14.0, y: card.y + 10.0, width: card.width - 90.0, height: 18.0 },
@@ -500,12 +766,9 @@ impl ZeroCopyGpuPipeline {
                 )?;
             }
             ExportPhase::Done => {
-                let card = RectF { x: ix, y: card_y, width: iw, height: 92.0 };
-                let bg = self.make_brush(tokens.brand.with_alpha(0.11))?;
-                let brd = self.make_brush(tokens.brand.with_alpha(0.55))?;
-                self.fill_round(card, 10.0, &bg);
-                self.stroke_round(card, 10.0, &brd, 1.0);
-
+                let fr = state.locale.starts_with("fr");
+                let card_h = crate::dialogs_layout::export_done_card_height(state);
+                let card = RectF { x: ix, y: card_y, width: iw, height: card_h };
                 let path_str = state
                     .export_last_output_path
                     .as_ref()
@@ -520,89 +783,399 @@ impl ZeroCopyGpuPipeline {
                 };
                 let video_hms = crate::dialogs_layout::format_hms(state.export_video_duration_s);
                 let wall_hms = crate::dialogs_layout::format_hms(state.export_elapsed_sec);
-                let of_label = if is_gif {
-                    if state.locale.starts_with("fr") {
-                        "de GIF exporté en"
-                    } else {
-                        "of GIF exported in"
-                    }
+                let short_meta = if size_str.is_empty() {
+                    video_hms.clone()
                 } else {
-                    state.tr("editor.exportDialog.exportedVideoOf", "of video exported in")
-                };
-                let recap_str = format!("{video_hms} {of_label} {wall_hms}");
-                let meta_str = if size_str.is_empty() {
-                    recap_str
-                } else {
-                    format!("{recap_str} · {size_str}")
+                    format!("{video_hms} · {size_str}")
                 };
 
-                let rtl = crate::theme::is_rtl_locale(&state.locale);
-                let title_w = (card.width * 0.34 - 16.0).max(120.0);
-                let meta_w = (card.width - title_w - 40.0).max(120.0);
-                let (title_r, meta_r) = if rtl {
-                    (
-                        RectF {
-                            x: card.x + card.width - 16.0 - title_w,
-                            y: card.y + 10.0,
-                            width: title_w,
-                            height: 18.0,
-                        },
-                        RectF {
-                            x: card.x + 16.0,
-                            y: card.y + 11.0,
-                            width: meta_w,
-                            height: 16.0,
-                        },
-                    )
-                } else {
-                    (
-                        RectF {
-                            x: card.x + 16.0,
-                            y: card.y + 10.0,
-                            width: title_w,
-                            height: 18.0,
-                        },
-                        RectF {
-                            x: card.x + card.width - 16.0 - meta_w,
-                            y: card.y + 11.0,
-                            width: meta_w,
-                            height: 16.0,
-                        },
-                    )
-                };
-                self.draw_text(
-                    if is_gif {state.tr("editor.exportDialog.exportedGif","GIF exported")} else {state.tr("editor.exportDialog.exportedVideo","Video exported")},
-                    title_r,
-                    13.0,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    tokens.brand,
-                    &state.locale,
-                )?;
-                self.draw_text(
-                    &meta_str,
-                    meta_r,
-                    11.5,
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    FontFamilyKind::UiTabular,
-                    TextAlignKind::Trailing,
-                    tokens.muted,
-                    &state.locale,
-                )?;
-                self.draw_text(
-                    &format!("{} {path_str}",state.tr("editor.exportDialog.savedTo","Saved to")),
-                    RectF { x: card.x + 16.0, y: card.y + 30.0, width: card.width - 32.0, height: 16.0 },
-                    11.5,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    tokens.fg,
-                    &state.locale,
-                )?;
+                match state.export_destination {
+                    openscreen_app::sharing::ExportDestination::GoogleDrive
+                    | openscreen_app::sharing::ExportDestination::YouTubeUnlisted => {
+                        let prov_lbl = match state.export_destination {
+                            openscreen_app::sharing::ExportDestination::YouTubeUnlisted => {
+                                if fr { "YouTube (Non répertorié)" } else { "YouTube (Unlisted)" }
+                            }
+                            _ => "Google Drive",
+                        };
+                        let (card_bg, card_brd) = if state.share_phase == SharePhase::Error {
+                            (
+                                RgbaColor::from_hex(0xef4444, 0.12),
+                                RgbaColor::from_hex(0xef4444, 0.55),
+                            )
+                        } else if state.share_phase == SharePhase::Done {
+                            (tokens.brand.with_alpha(0.11), tokens.brand.with_alpha(0.55))
+                        } else {
+                            (tokens.surface_2, tokens.border_hi)
+                        };
+                        let bg = self.make_brush(card_bg)?;
+                        let brd = self.make_brush(card_brd)?;
+                        self.fill_round(card, 10.0, &bg);
+                        self.stroke_round(card, 10.0, &brd, 1.0);
+
+                        match state.share_phase {
+                            SharePhase::Authorizing | SharePhase::Uploading | SharePhase::Idle => {
+                                let pct = if state.share_total_bytes > 0 {
+                                    ((state.share_uploaded_bytes as f64
+                                        / state.share_total_bytes as f64)
+                                        * 100.0)
+                                        .clamp(0.0, 100.0) as f32
+                                } else {
+                                    0.0
+                                };
+                                let status_msg = if state.share_phase == SharePhase::Authorizing {
+                                    if fr {
+                                        format!("Connexion à {prov_lbl} dans votre navigateur…")
+                                    } else {
+                                        format!("Sign in to {prov_lbl} in your browser…")
+                                    }
+                                } else if state.share_total_bytes > 0 {
+                                    if fr {
+                                        format!("Envoi vers {prov_lbl}… {pct:.0}%")
+                                    } else {
+                                        format!("Uploading to {prov_lbl}… {pct:.0}%")
+                                    }
+                                } else if fr {
+                                    format!("Préparation de l'envoi vers {prov_lbl}…")
+                                } else {
+                                    format!("Preparing upload to {prov_lbl}…")
+                                };
+                                self.draw_text(
+                                    &status_msg,
+                                    RectF {
+                                        x: card.x + 16.0,
+                                        y: card.y + 14.0,
+                                        width: (card.width - 170.0).max(160.0),
+                                        height: 18.0,
+                                    },
+                                    13.0,
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    FontFamilyKind::Ui,
+                                    TextAlignKind::Natural,
+                                    tokens.fg_emphasis,
+                                    &state.locale,
+                                )?;
+                                self.draw_text(
+                                    &short_meta,
+                                    RectF {
+                                        x: card.x + card.width - 160.0,
+                                        y: card.y + 15.0,
+                                        width: 144.0,
+                                        height: 16.0,
+                                    },
+                                    11.5,
+                                    DWRITE_FONT_WEIGHT_MEDIUM,
+                                    FontFamilyKind::UiTabular,
+                                    TextAlignKind::Trailing,
+                                    tokens.muted,
+                                    &state.locale,
+                                )?;
+                                let track = RectF {
+                                    x: card.x + 16.0,
+                                    y: card.y + 46.0,
+                                    width: (card.width - 32.0).max(20.0),
+                                    height: 8.0,
+                                };
+                                let track_bg = self.make_brush(tokens.border)?;
+                                let fill_b = self.make_brush(tokens.brand)?;
+                                self.fill_round(track, 4.0, &track_bg);
+                                let fill_w = if state.share_phase == SharePhase::Authorizing
+                                    || state.share_total_bytes == 0
+                                {
+                                    track.width * 0.22
+                                } else {
+                                    (track.width * (pct / 100.0)).max(6.0)
+                                };
+                                self.fill_round(
+                                    RectF {
+                                        x: track.x,
+                                        y: track.y,
+                                        width: fill_w,
+                                        height: track.height,
+                                    },
+                                    4.0,
+                                    &fill_b,
+                                );
+                                let sub_note = if fr {
+                                    "Envoi direct depuis votre ordinateur — aucun serveur OpenScreen"
+                                } else {
+                                    "Uploading directly from your computer — zero OpenScreen server"
+                                };
+                                self.draw_text(
+                                    sub_note,
+                                    RectF {
+                                        x: card.x + 16.0,
+                                        y: card.y + 66.0,
+                                        width: card.width - 32.0,
+                                        height: 16.0,
+                                    },
+                                    11.0,
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                    FontFamilyKind::Ui,
+                                    TextAlignKind::Natural,
+                                    tokens.muted,
+                                    &state.locale,
+                                )?;
+                            }
+                            SharePhase::Done => {
+                                let copied_hdr = if fr {
+                                    "✓ Lien copié dans le presse-papiers"
+                                } else {
+                                    "✓ Link copied to clipboard"
+                                };
+                                self.draw_text(
+                                    copied_hdr,
+                                    RectF {
+                                        x: card.x + 16.0,
+                                        y: card.y + 12.0,
+                                        width: (card.width - 170.0).max(160.0),
+                                        height: 18.0,
+                                    },
+                                    13.0,
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    FontFamilyKind::Ui,
+                                    TextAlignKind::Natural,
+                                    tokens.brand,
+                                    &state.locale,
+                                )?;
+                                self.draw_text(
+                                    &short_meta,
+                                    RectF {
+                                        x: card.x + card.width - 160.0,
+                                        y: card.y + 13.0,
+                                        width: 144.0,
+                                        height: 16.0,
+                                    },
+                                    11.5,
+                                    DWRITE_FONT_WEIGHT_MEDIUM,
+                                    FontFamilyKind::UiTabular,
+                                    TextAlignKind::Trailing,
+                                    tokens.muted,
+                                    &state.locale,
+                                )?;
+                                if let Some(ref url) = state.share_url {
+                                    self.draw_text_ellipsized(
+                                        url,
+                                        RectF {
+                                            x: card.x + 16.0,
+                                            y: card.y + 34.0,
+                                            width: card.width - 32.0,
+                                            height: 18.0,
+                                        },
+                                        12.5,
+                                        DWRITE_FONT_WEIGHT_MEDIUM,
+                                        FontFamilyKind::Ui,
+                                        TextAlignKind::Natural,
+                                        tokens.fg_emphasis,
+                                        &state.locale,
+                                    )?;
+                                }
+                            }
+                            SharePhase::Error => {
+                                let err_hdr = if fr {
+                                    format!("Impossible d'envoyer vers {prov_lbl}")
+                                } else {
+                                    format!("Couldn't upload to {prov_lbl}")
+                                };
+                                self.draw_text(
+                                    &err_hdr,
+                                    RectF {
+                                        x: card.x + 16.0,
+                                        y: card.y + 12.0,
+                                        width: card.width - 32.0,
+                                        height: 18.0,
+                                    },
+                                    13.0,
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    FontFamilyKind::Ui,
+                                    TextAlignKind::Natural,
+                                    RgbaColor::from_hex(0xf87171, 1.0),
+                                    &state.locale,
+                                )?;
+                                let msg = state
+                                    .share_error_message
+                                    .as_deref()
+                                    .unwrap_or("Upload failed");
+                                self.draw_text_wrapped_top(
+                                    msg,
+                                    RectF {
+                                        x: card.x + 16.0,
+                                        y: card.y + 34.0,
+                                        width: card.width - 32.0,
+                                        height: 32.0,
+                                    },
+                                    11.5,
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                    tokens.fg,
+                                    &state.locale,
+                                )?;
+                            }
+                        }
+                    }
+                    openscreen_app::sharing::ExportDestination::CopyClipboard => {
+                        let bg = self.make_brush(tokens.brand.with_alpha(0.11))?;
+                        let brd = self.make_brush(tokens.brand.with_alpha(0.55))?;
+                        self.fill_round(card, 10.0, &bg);
+                        self.stroke_round(card, 10.0, &brd, 1.0);
+
+                        let hdr = if fr {
+                            "✓ Prêt à coller (Ctrl+V) dans Slack, Discord, Mail, GitHub…"
+                        } else {
+                            "✓ Ready to paste (Ctrl+V) into Slack, Discord, Mail, GitHub…"
+                        };
+                        self.draw_text(
+                            hdr,
+                            RectF {
+                                x: card.x + 16.0,
+                                y: card.y + 11.0,
+                                width: (card.width - 170.0).max(160.0),
+                                height: 18.0,
+                            },
+                            12.5,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.brand,
+                            &state.locale,
+                        )?;
+                        self.draw_text(
+                            &short_meta,
+                            RectF {
+                                x: card.x + card.width - 160.0,
+                                y: card.y + 12.0,
+                                width: 144.0,
+                                height: 16.0,
+                            },
+                            11.5,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::UiTabular,
+                            TextAlignKind::Trailing,
+                            tokens.muted,
+                            &state.locale,
+                        )?;
+                        self.draw_text_ellipsized(
+                            &format!(
+                                "{} {path_str}",
+                                state.tr("editor.exportDialog.savedTo", "Saved to")
+                            ),
+                            RectF {
+                                x: card.x + 16.0,
+                                y: card.y + 32.0,
+                                width: card.width - 32.0,
+                                height: 16.0,
+                            },
+                            11.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.muted,
+                            &state.locale,
+                        )?;
+                    }
+                    openscreen_app::sharing::ExportDestination::LocalFile => {
+                        let bg = self.make_brush(tokens.brand.with_alpha(0.11))?;
+                        let brd = self.make_brush(tokens.brand.with_alpha(0.55))?;
+                        self.fill_round(card, 10.0, &bg);
+                        self.stroke_round(card, 10.0, &brd, 1.0);
+
+                        let of_label = if is_gif {
+                            if fr { "de GIF exporté en" } else { "of GIF exported in" }
+                        } else {
+                            state.tr("editor.exportDialog.exportedVideoOf", "of video exported in")
+                        };
+                        let recap_str = format!("{video_hms} {of_label} {wall_hms}");
+                        let meta_str = if size_str.is_empty() {
+                            recap_str
+                        } else {
+                            format!("{recap_str} · {size_str}")
+                        };
+
+                        let rtl = crate::theme::is_rtl_locale(&state.locale);
+                        let title_w = (card.width * 0.34 - 16.0).max(120.0);
+                        let meta_w = (card.width - title_w - 40.0).max(120.0);
+                        let (title_r, meta_r) = if rtl {
+                            (
+                                RectF {
+                                    x: card.x + card.width - 16.0 - title_w,
+                                    y: card.y + 11.0,
+                                    width: title_w,
+                                    height: 18.0,
+                                },
+                                RectF {
+                                    x: card.x + 16.0,
+                                    y: card.y + 12.0,
+                                    width: meta_w,
+                                    height: 16.0,
+                                },
+                            )
+                        } else {
+                            (
+                                RectF {
+                                    x: card.x + 16.0,
+                                    y: card.y + 11.0,
+                                    width: title_w,
+                                    height: 18.0,
+                                },
+                                RectF {
+                                    x: card.x + card.width - 16.0 - meta_w,
+                                    y: card.y + 12.0,
+                                    width: meta_w,
+                                    height: 16.0,
+                                },
+                            )
+                        };
+                        self.draw_text(
+                            if is_gif {
+                                state.tr("editor.exportDialog.exportedGif", "GIF exported")
+                            } else {
+                                state.tr("editor.exportDialog.exportedVideo", "Video exported")
+                            },
+                            title_r,
+                            13.0,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.brand,
+                            &state.locale,
+                        )?;
+                        self.draw_text(
+                            &meta_str,
+                            meta_r,
+                            11.5,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::UiTabular,
+                            TextAlignKind::Trailing,
+                            tokens.muted,
+                            &state.locale,
+                        )?;
+                        self.draw_text_ellipsized(
+                            &format!(
+                                "{} {path_str}",
+                                state.tr("editor.exportDialog.savedTo", "Saved to")
+                            ),
+                            RectF {
+                                x: card.x + 16.0,
+                                y: card.y + 32.0,
+                                width: card.width - 32.0,
+                                height: 16.0,
+                            },
+                            11.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.fg,
+                            &state.locale,
+                        )?;
+                    }
+                }
 
                 if state.export_star_prompt_visible {
-                    let star_card = RectF { x: ix, y: card_y + 102.0, width: iw, height: 70.0 };
+                    let star_card = RectF {
+                        x: ix,
+                        y: card_y + crate::dialogs_layout::export_done_star_offset_y(state),
+                        width: iw,
+                        height: 70.0,
+                    };
                     let sbg = self.make_brush(tokens.surface_2)?;
                     let sbrd = self.make_brush(tokens.border_hi)?;
                     self.fill_round(star_card, 10.0, &sbg);
@@ -620,14 +1193,15 @@ impl ZeroCopyGpuPipeline {
                 }
             }
             ExportPhase::Error => {
-                let card = RectF { x: ix, y: card_y, width: iw, height: 52.0 };
+                let fr = state.locale.starts_with("fr");
+                let card = RectF { x: ix, y: card_y, width: iw, height: 84.0 };
                 let bg = self.make_brush(RgbaColor::from_hex(0xef4444, 0.12))?;
                 let brd = self.make_brush(RgbaColor::from_hex(0xef4444, 0.55))?;
                 self.fill_round(card, 10.0, &bg);
                 self.stroke_round(card, 10.0, &brd, 1.0);
                 self.draw_text(
-                    "Export failed",
-                    RectF { x: card.x + 14.0, y: card.y + 8.0, width: card.width - 28.0, height: 18.0 },
+                    if fr { "L'export a échoué" } else { "Export failed" },
+                    RectF { x: card.x + 14.0, y: card.y + 10.0, width: card.width - 28.0, height: 18.0 },
                     12.5,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     FontFamilyKind::Ui,
@@ -639,18 +1213,166 @@ impl ZeroCopyGpuPipeline {
                     .export_error_message
                     .as_deref()
                     .unwrap_or("An error occurred during export.");
-                self.draw_text(
+                self.draw_text_wrapped_top(
                     msg,
-                    RectF { x: card.x + 14.0, y: card.y + 28.0, width: card.width - 28.0, height: 18.0 },
+                    RectF { x: card.x + 14.0, y: card.y + 32.0, width: card.width - 28.0, height: 42.0 },
                     11.5,
                     DWRITE_FONT_WEIGHT_NORMAL,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
                     tokens.fg,
                     &state.locale,
                 )?;
             }
         }
+        Ok(())
+    }
+
+    /// Draws the Google account link status & privacy card inside `Settings -> Sharing`.
+    unsafe fn draw_settings_sharing_extras(
+        &self,
+        state: &EditorPilotState,
+        body_rect: RectF,
+        scroll_y: f32,
+    ) -> Result<()> {
+        let tokens = state.tokens();
+        let fr = state.locale.starts_with("fr");
+        let show_youtube = openscreen_app::sharing::is_youtube_share_enabled()
+            || state.share_google_youtube_connected;
+        let ix = body_rect.x + 16.0;
+        let iw = (body_rect.width - 32.0).max(200.0);
+        let card_y = body_rect.y + 14.0 + 32.0 - scroll_y;
+        let card = RectF { x: ix, y: card_y, width: iw, height: 112.0 };
+
+        let (bg_col, brd_col) = if state.share_google_connected {
+            (tokens.brand.with_alpha(0.09), tokens.brand.with_alpha(0.45))
+        } else {
+            (tokens.surface_2, tokens.border_hi)
+        };
+        let bg = self.make_brush(bg_col)?;
+        let brd = self.make_brush(brd_col)?;
+        self.fill_round(card, 10.0, &bg);
+        self.stroke_round(card, 10.0, &brd, 1.0);
+
+        let drive_state = if state.share_google_drive_connected {
+            if fr { "Lié ✓" } else { "Linked ✓" }
+        } else if fr {
+            "Non lié"
+        } else {
+            "Not linked"
+        };
+        let dest_status = if show_youtube {
+            let yt_lbl = if fr { "YouTube (Non répertorié)" } else { "YouTube (Unlisted)" };
+            let yt_state = if state.share_google_youtube_connected {
+                if fr { "Lié ✓" } else { "Linked ✓" }
+            } else if fr {
+                "Non lié"
+            } else {
+                "Not linked"
+            };
+            format!("Google Drive: {drive_state}  ·  {yt_lbl}: {yt_state}")
+        } else {
+            format!("Google Drive: {drive_state}")
+        };
+
+        if state.share_google_connected {
+            let mut perms = Vec::new();
+            if state.share_google_drive_connected {
+                perms.push("Google Drive");
+            }
+            if state.share_google_youtube_connected {
+                perms.push(if fr { "YouTube (Non répertorié)" } else { "YouTube (Unlisted)" });
+            }
+            let title = if perms.is_empty() {
+                if fr {
+                    "OpenScreen est lié à votre compte Google"
+                } else {
+                    "OpenScreen is linked to your Google account"
+                }
+                .to_string()
+            } else if fr {
+                format!("Lié pour : {}", perms.join(" · "))
+            } else {
+                format!("Linked for: {}", perms.join(" · "))
+            };
+            self.draw_text(
+                &title,
+                RectF { x: card.x + 14.0, y: card.y + 11.0, width: card.width - 28.0, height: 18.0 },
+                12.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                tokens.brand,
+                &state.locale,
+            )?;
+            self.draw_text_ellipsized(
+                &dest_status,
+                RectF { x: card.x + 14.0, y: card.y + 32.0, width: card.width - 28.0, height: 16.0 },
+                11.5,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                tokens.fg,
+                &state.locale,
+            )?;
+            let body = if fr {
+                "Les jetons OAuth restent stockés localement dans le coffre-fort Windows (aucun serveur OpenScreen). Dissocier coupe uniquement l'accès d'OpenScreen sans vous déconnecter de Google dans votre navigateur."
+            } else {
+                "OAuth tokens stay locally in Windows Credential Manager (zero OpenScreen server). Unlinking removes OpenScreen's access only — it never signs you out of Google in your browser."
+            };
+            self.draw_text_wrapped_top(
+                body,
+                RectF { x: card.x + 14.0, y: card.y + 52.0, width: card.width - 28.0, height: 52.0 },
+                11.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                tokens.muted,
+                &state.locale,
+            )?;
+        } else {
+            let title = if fr {
+                "Aucun compte Google lié"
+            } else {
+                "No Google account linked"
+            };
+            self.draw_text(
+                title,
+                RectF { x: card.x + 14.0, y: card.y + 11.0, width: card.width - 28.0, height: 18.0 },
+                12.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                tokens.fg_emphasis,
+                &state.locale,
+            )?;
+            self.draw_text_ellipsized(
+                &dest_status,
+                RectF { x: card.x + 14.0, y: card.y + 32.0, width: card.width - 28.0, height: 16.0 },
+                11.5,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                tokens.fg,
+                &state.locale,
+            )?;
+            let body = if show_youtube {
+                if fr {
+                    "La connexion s'effectue automatiquement la première fois que vous partagez une vidéo vers Google Drive ou YouTube depuis Exporter et partager. Vos vidéos partent directement de votre PC vers votre compte."
+                } else {
+                    "Sign-in happens automatically the first time you share a video to Google Drive or YouTube from Export & Share. Uploads go directly from your computer to your account."
+                }
+            } else if fr {
+                "La connexion s'effectue automatiquement la première fois que vous partagez une vidéo vers Google Drive depuis Exporter et partager. Vos vidéos partent directement de votre PC vers votre compte."
+            } else {
+                "Sign-in happens automatically the first time you share a video to Google Drive from Export & Share. Uploads go directly from your computer to your account."
+            };
+            self.draw_text_wrapped_top(
+                body,
+                RectF { x: card.x + 14.0, y: card.y + 52.0, width: card.width - 28.0, height: 52.0 },
+                11.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                tokens.muted,
+                &state.locale,
+            )?;
+        }
+
         Ok(())
     }
 

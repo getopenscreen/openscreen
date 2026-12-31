@@ -1434,7 +1434,20 @@ fn refresh_google_access_token_classified(
         Err(err) => return RefreshTokenResult::Transient(err),
     };
     if matches!(resp.status, 400 | 401 | 403) {
-        return RefreshTokenResult::AuthInvalid;
+        let err_code = serde_json::from_slice::<serde_json::Value>(&resp.body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(ToOwned::to_owned));
+        if matches!(
+            err_code.as_deref(),
+            Some("invalid_grant") | Some("unauthorized_client") | Some("access_denied")
+        ) {
+            return RefreshTokenResult::AuthInvalid;
+        }
+        let snippet = truncate_error(&String::from_utf8_lossy(&resp.body));
+        return RefreshTokenResult::Transient(anyhow::anyhow!(
+            "Google OAuth token endpoint rejected request (HTTP {}): {snippet}",
+            resp.status
+        ));
     }
     if !(200..300).contains(&resp.status) {
         let snippet = truncate_error(&String::from_utf8_lossy(&resp.body));
@@ -1897,6 +1910,12 @@ fn upload_to_google_drive(
                 &perm_token,
                 rejected_refresh.as_deref(),
             );
+        } else if perm_resp.status == 404 {
+            if let Some(ref key) = pending_key {
+                if let Ok(mut map) = pending_drive_permissions().lock() {
+                    map.remove(key);
+                }
+            }
         }
         bail!(
             "Uploaded to Drive, but could not enable link sharing (HTTP {}): {}",

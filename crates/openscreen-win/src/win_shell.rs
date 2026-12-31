@@ -1843,16 +1843,15 @@ fn start_google_share_job(
             },
         );
         if let Ok(mut sj) = job_arc.lock() {
-            if cancel_flag.load(Ordering::Acquire) {
-                sj.cancelled = true;
-            } else {
-                match res {
-                    Ok(outcome) => {
-                        sj.finished_url = Some(outcome.url);
-                    }
-                    Err(err) => {
-                        sj.error_msg = Some(format!("{err:#}"));
-                    }
+            match res {
+                Ok(outcome) => {
+                    sj.finished_url = Some(outcome.url);
+                }
+                Err(_) if cancel_flag.load(Ordering::Acquire) => {
+                    sj.cancelled = true;
+                }
+                Err(err) => {
+                    sj.error_msg = Some(format!("{err:#}"));
                 }
             }
         }

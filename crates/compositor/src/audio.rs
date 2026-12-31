@@ -429,6 +429,10 @@ pub const LOUDNESS_TARGET_LUFS: f64 = -16.0;
 /// room noise (a microphone left open over a silent demo) would otherwise come out as loud
 /// hiss; a voice quieter than −28 LUFS lands below the target instead.
 pub const LOUDNESS_MAX_BOOST_DB: f64 = 12.0;
+/// Most the normalisation will lower a file. A brief over-range spike in float audio can
+/// otherwise read as extreme integrated loudness and attenuate the whole recording far
+/// below audibility, so the cut is capped symmetrically with the boost.
+pub const LOUDNESS_MAX_ATTENUATION_DB: f64 = 12.0;
 
 /// ITU-R BS.1770-4 K-weighting at 48 kHz — the pre-filter's high shelf, then the RLB
 /// high-pass — as `[b0, b1, b2, a1, a2]`.
@@ -470,9 +474,12 @@ impl LoudnessMeter {
     #[inline]
     fn push_stereo_sample(&mut self, left: f32, right: f32) {
         let mut energy = 0.0f64;
-        for (sample, state) in [f64::from(left), f64::from(right)]
-            .into_iter()
-            .zip(self.state.iter_mut())
+        for (sample, state) in [
+            f64::from(left.clamp(-1.0, 1.0)),
+            f64::from(right.clamp(-1.0, 1.0)),
+        ]
+        .into_iter()
+        .zip(self.state.iter_mut())
         {
             let mut x = sample;
             for (c, z) in K_WEIGHTING.iter().zip(state.iter_mut()) {
@@ -498,7 +505,10 @@ impl LoudnessMeter {
             let mut energy = 0.0f64;
             for (channel, state) in self.state.iter_mut().enumerate() {
                 let sample = pcm.get(channel).and_then(|plane| plane.get(index));
-                let mut x = f64::from(sample.copied().unwrap_or(0.0));
+                // Float audio can carry over-range samples (a corrupt burst far past
+                // 0 dBFS). An ordinary player clips them, so the meter does too:
+                // otherwise a 20 ms spike dominates the whole file's loudness.
+                let mut x = f64::from(sample.copied().unwrap_or(0.0).clamp(-1.0, 1.0));
                 for (c, z) in K_WEIGHTING.iter().zip(state.iter_mut()) {
                     let y = c[0] * x + z[0];
                     z[0] = c[1] * x - c[3] * y + z[1];
@@ -580,7 +590,8 @@ fn measure_file_loudness_inner(
 /// hot recording, positive up to `LOUDNESS_MAX_BOOST_DB` for a quiet one, 0 for silence.
 fn loudness_gain_for(loudness: Option<f64>) -> f32 {
     loudness.map_or(0.0, |lufs| {
-        (LOUDNESS_TARGET_LUFS - lufs).min(LOUDNESS_MAX_BOOST_DB) as f32
+        (LOUDNESS_TARGET_LUFS - lufs).clamp(-LOUDNESS_MAX_ATTENUATION_DB, LOUDNESS_MAX_BOOST_DB)
+            as f32
     })
 }
 
@@ -3216,6 +3227,29 @@ mod tests {
         // A room-noise recording at −50 LUFS is raised 12 dB, not 34.
         assert_eq!(loudness_gain_for(Some(-50.0)), LOUDNESS_MAX_BOOST_DB as f32);
         assert_eq!(loudness_gain_for(None), 0.0);
+        // An extreme reading is cut 12 dB, not 24: the attenuation has a floor too.
+        assert_eq!(
+            loudness_gain_for(Some(8.0)),
+            -(LOUDNESS_MAX_ATTENUATION_DB as f32)
+        );
+    }
+
+    #[test]
+    fn an_over_range_spike_does_not_dominate_the_whole_file() {
+        // A normal take with a 20 ms burst of extreme float samples in one channel,
+        // as in issue #1890: the burst clips at 0 dBFS instead of reading +52 dBFS,
+        // so the measured loudness stays near the take's own level.
+        let mut pcm = tone_segments(&[(-23.0, 10.0)]);
+        let start = 48000 * 5;
+        for sample in &mut pcm[0][start..start + 960] {
+            *sample = 433.49;
+        }
+        let measured = loudness_of(&pcm).expect("the take has a loudness");
+        assert!(
+            measured < -16.0,
+            "spike pushed loudness to {measured:.2} LUFS"
+        );
+        assert!(loudness_gain_for(Some(measured)) > -12.0);
     }
 
     /// A 16-bit stereo 48 kHz WAV of `pcm`: ffmpeg reads it, so the test walks the same

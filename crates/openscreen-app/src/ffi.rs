@@ -2549,6 +2549,541 @@ pub unsafe extern "C" fn os_app_latest_recording_path(
     }
 }
 
+// ── Zero-Server Sharing Engine (`os_app_share_*`) ───────────────────────────────────────
+
+fn parse_vault_json_map(
+    vault_json_ptr: *const c_char,
+    vault_json_len: usize,
+) -> Result<std::collections::BTreeMap<String, String>, OsStatus> {
+    let Some(raw) = (unsafe { optional_utf8(vault_json_ptr, vault_json_len) }) else {
+        return Ok(std::collections::BTreeMap::new());
+    };
+    serde_json::from_str::<std::collections::BTreeMap<String, String>>(raw).map_err(|err| {
+        OsStatus::err(
+            OsStatusCode::ValidationError,
+            format!("invalid vault_json: {err}"),
+        )
+    })
+}
+
+fn secret_store_from_map(
+    map: &std::collections::BTreeMap<String, String>,
+) -> openscreen_core::secrets::InMemorySecretStore {
+    use openscreen_core::secrets::{InMemorySecretStore, SecretStore, SecretString};
+    let store = InMemorySecretStore::new();
+    for (k, v) in map {
+        if !v.is_empty() {
+            let _ = store.set_secret(k, &SecretString::new(v));
+        }
+    }
+    store
+}
+
+fn snapshot_secret_store(
+    store: &dyn openscreen_core::secrets::SecretStore,
+) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Ok(keys) = store.list_accounts() {
+        for k in keys {
+            if let Ok(Some(sec)) = store.get_secret(&k) {
+                let val = sec.expose();
+                if !val.is_empty() {
+                    out.insert(k, val.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Return sharing capability & account connection status JSON for macOS/native shells:
+/// `{ youtubeEnabled, oauthClientConfigured, driveConnected, youtubeConnected, googleConnected,
+/// missingOAuthMessageEn, missingOAuthMessageFr }`.
+///
+/// # Safety
+/// `config_dir_ptr` and `vault_json_ptr` may be null/0; `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_status_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    vault_json_ptr: *const c_char,
+    vault_json_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_json in os_app_share_status_json",
+        );
+    }
+    let cfg_dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    let vault_map = match parse_vault_json_map(vault_json_ptr, vault_json_len) {
+        Ok(m) => m,
+        Err(st) => return st,
+    };
+    let store = secret_store_from_map(&vault_map);
+    let drive_connected =
+        crate::sharing::is_provider_connected(&store, crate::sharing::ShareProvider::GoogleDrive);
+    let youtube_connected = crate::sharing::is_provider_connected(
+        &store,
+        crate::sharing::ShareProvider::YouTubeUnlisted,
+    );
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ShareStatusPayload {
+        youtube_enabled: bool,
+        oauth_client_configured: bool,
+        drive_connected: bool,
+        youtube_connected: bool,
+        google_connected: bool,
+        #[serde(rename = "missingOAuthMessageEn")]
+        missing_oauth_message_en: String,
+        #[serde(rename = "missingOAuthMessageFr")]
+        missing_oauth_message_fr: String,
+    }
+
+    let payload = ShareStatusPayload {
+        youtube_enabled: crate::sharing::is_youtube_share_enabled(),
+        oauth_client_configured: crate::sharing::resolve_google_oauth_client(&cfg_dir).is_some(),
+        drive_connected,
+        youtube_connected,
+        google_connected: drive_connected || youtube_connected,
+        missing_oauth_message_en: crate::sharing::missing_google_oauth_client_message(
+            &cfg_dir, false,
+        ),
+        missing_oauth_message_fr: crate::sharing::missing_google_oauth_client_message(
+            &cfg_dir, true,
+        ),
+    };
+    write_json_out(&payload, out_json)
+}
+
+/// Build a collision-free quick-export path under `exports_root` for Copy / Drive / YouTube.
+///
+/// # Safety
+/// All pointers must be valid UTF-8 slices / non-null `out_path`.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_default_quick_export_path(
+    exports_root_ptr: *const c_char,
+    exports_root_len: usize,
+    title_ptr: *const c_char,
+    title_len: usize,
+    format_ptr: *const c_char,
+    format_len: usize,
+    out_path: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_path.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_path in os_app_share_default_quick_export_path",
+        );
+    }
+    let Some(root) = (unsafe { optional_utf8(exports_root_ptr, exports_root_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid exports_root in os_app_share_default_quick_export_path",
+        );
+    };
+    let title = unsafe { optional_utf8(title_ptr, title_len) }.unwrap_or("OpenScreen Recording");
+    let format = unsafe { optional_utf8(format_ptr, format_len) }.unwrap_or("mp4");
+    let path = crate::sharing::default_quick_export_path(Path::new(root), title, format);
+    unsafe { *out_path = OsOwnedStr::from_string(path.to_string_lossy().into_owned()) };
+    OsStatus::ok()
+}
+
+/// Build a YouTube description with automatic chapters derived from `doc`'s timeline markers.
+///
+/// # Safety
+/// `doc` and `out_desc` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_youtube_description(
+    doc: *const OsDocument,
+    out_desc: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_desc.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_app_share_youtube_description",
+        );
+    }
+    let desc = crate::sharing::build_youtube_description(unsafe { &*doc }.doc());
+    unsafe { *out_desc = OsOwnedStr::from_string(desc) };
+    OsStatus::ok()
+}
+
+/// Validate a Google Desktop OAuth JSON file at `src_path`, atomically persist it into
+/// `<config_dir>/google-oauth-client.json`, and return the validated `client_id`.
+///
+/// # Safety
+/// `config_dir_ptr` may be null/0; `src_path_ptr` and `out_client_id` must be valid non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_import_oauth_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    src_path_ptr: *const c_char,
+    src_path_len: usize,
+    out_client_id: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_client_id.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_client_id in os_app_share_import_oauth_json",
+        );
+    }
+    let Some(src_path) = (unsafe { optional_utf8(src_path_ptr, src_path_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid src_path in os_app_share_import_oauth_json",
+        );
+    };
+    let cfg_dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    let raw = match std::fs::read_to_string(src_path) {
+        Ok(s) => s,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::IoError,
+                format!("Failed reading OAuth JSON file: {err}"),
+            );
+        }
+    };
+    let cfg = match crate::sharing::parse_google_oauth_client_json(&raw) {
+        Ok(c) => c,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("{err:#}"));
+        }
+    };
+    if let Err(err) = std::fs::create_dir_all(&cfg_dir) {
+        return OsStatus::err(
+            OsStatusCode::IoError,
+            format!("Failed creating config directory: {err}"),
+        );
+    }
+    let dst = cfg_dir.join(crate::sharing::GOOGLE_OAUTH_CLIENT_FILE);
+    if let Err(err) = openscreen_core::store::write_file_atomic(&dst, raw.as_bytes()) {
+        return OsStatus::err(OsStatusCode::IoError, format!("{err:#}"));
+    }
+    unsafe { *out_client_id = OsOwnedStr::from_string(cfg.client_id) };
+    OsStatus::ok()
+}
+
+/// Load persisted share link history from `<config_dir>/share-history.json` as JSON.
+///
+/// # Safety
+/// `config_dir_ptr` may be null/0; `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_history_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_json in os_app_share_history_json",
+        );
+    }
+    let cfg_dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    let entries = crate::sharing::load_share_history(&cfg_dir);
+    write_json_out(&entries, out_json)
+}
+
+/// Best-effort remote revocation (`POST /revoke` using `ShareEndpoints::from_env()`) for all
+/// unique tokens in `vault_json`, returning `{ revokedTokensCount, deletedVaultKeys }` so the
+/// host (e.g. macOS Keychain) can purge every local sharing credential key.
+///
+/// # Safety
+/// `vault_json_ptr` may be null/0; `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_revoke_json(
+    vault_json_ptr: *const c_char,
+    vault_json_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_json in os_app_share_revoke_json",
+        );
+    }
+    let vault_map = match parse_vault_json_map(vault_json_ptr, vault_json_len) {
+        Ok(m) => m,
+        Err(st) => return st,
+    };
+    let store = secret_store_from_map(&vault_map);
+    let unique_tokens = crate::sharing::take_revokable_google_tokens(&store);
+    let endpoints = crate::sharing::ShareEndpoints::from_env();
+    let _ = crate::sharing::disconnect_and_revoke_google_account(&store, &endpoints);
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ShareRevokePayload {
+        revoked_tokens_count: usize,
+        deleted_vault_keys: Vec<String>,
+    }
+
+    let deleted_vault_keys: Vec<String> = crate::sharing::ALL_GOOGLE_SHARE_VAULT_KEYS
+        .iter()
+        .map(|k| (*k).to_string())
+        .collect();
+    write_json_out(
+        &ShareRevokePayload {
+            revoked_tokens_count: unique_tokens.len(),
+            deleted_vault_keys,
+        },
+        out_json,
+    )
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareJobSnapshot {
+    phase: String,
+    uploaded_bytes: u64,
+    total_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<crate::sharing::ShareOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oauth_missing: Option<bool>,
+    updated_vault: std::collections::BTreeMap<String, String>,
+    deleted_vault_keys: Vec<String>,
+}
+
+/// Opaque async sharing upload job handle (`OsShareJob*` in `openscreen_app.h`).
+pub struct OsShareJob {
+    state: Arc<std::sync::Mutex<ShareJobSnapshot>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Start an asynchronous sharing upload job (`publish_export` with `ShareEndpoints::from_env()`
+/// and `open_url_in_system_browser`). Tokens stay strictly in the host OS vault: pass current
+/// vault entries via `vault_json`, and persist `updatedVault` / remove `deletedVaultKeys`
+/// reported by [`os_app_share_job_poll_json`] once the job reaches `"done"` or `"error"`.
+///
+/// # Safety
+/// `config_dir_ptr` and `vault_json_ptr` may be null/0; `req_json_ptr` and `out_job` must be
+/// valid non-null pointers. Caller must free `*out_job` with [`os_app_share_job_destroy`].
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_job_start(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    vault_json_ptr: *const c_char,
+    vault_json_len: usize,
+    req_json_ptr: *const c_char,
+    req_json_len: usize,
+    out_job: *mut *mut OsShareJob,
+) -> OsStatus {
+    if out_job.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_job in os_app_share_job_start",
+        );
+    }
+    let Some(req_raw) = (unsafe { optional_utf8(req_json_ptr, req_json_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid req_json in os_app_share_job_start",
+        );
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ShareJobStartReq {
+        provider: String,
+        file_path: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        description: String,
+    }
+    let parsed_req: ShareJobStartReq = match serde_json::from_str(req_raw) {
+        Ok(r) => r,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid share job request JSON: {err}"),
+            );
+        }
+    };
+    let Some(provider) = crate::sharing::ShareProvider::from_id(&parsed_req.provider) else {
+        return OsStatus::err(
+            OsStatusCode::ValidationError,
+            format!("unknown share provider `{}`", parsed_req.provider),
+        );
+    };
+    let cfg_dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    let initial_vault = match parse_vault_json_map(vault_json_ptr, vault_json_len) {
+        Ok(m) => m,
+        Err(st) => return st,
+    };
+
+    let store = secret_store_from_map(&initial_vault);
+    let initial_phase = if crate::sharing::is_provider_connected(&store, provider) {
+        "initiating"
+    } else {
+        "authorizing"
+    };
+    let state = Arc::new(std::sync::Mutex::new(ShareJobSnapshot {
+        phase: initial_phase.to_string(),
+        uploaded_bytes: 0,
+        total_bytes: 0,
+        outcome: None,
+        error: None,
+        oauth_missing: None,
+        updated_vault: std::collections::BTreeMap::new(),
+        deleted_vault_keys: Vec::new(),
+    }));
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let share_req = crate::sharing::ShareRequest::for_file(
+        provider,
+        PathBuf::from(parsed_req.file_path),
+        parsed_req.title,
+        parsed_req.description,
+    );
+
+    let state_bg = Arc::clone(&state);
+    let cancel_bg = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        if crate::sharing::resolve_google_oauth_client(&cfg_dir).is_none() {
+            if let Ok(mut g) = state_bg.lock() {
+                g.phase = "error".to_string();
+                g.oauth_missing = Some(true);
+                g.error = Some(crate::sharing::missing_google_oauth_client_message(
+                    &cfg_dir, false,
+                ));
+            }
+            return;
+        }
+
+        let endpoints = crate::sharing::ShareEndpoints::from_env();
+        let res = crate::sharing::publish_export(
+            &cfg_dir,
+            &store,
+            &share_req,
+            &endpoints,
+            crate::sharing::open_url_in_system_browser,
+            &cancel_bg,
+            |prog| {
+                if let Ok(mut g) = state_bg.lock() {
+                    match prog {
+                        crate::sharing::ShareProgress::Authorizing => {
+                            g.phase = "authorizing".to_string();
+                        }
+                        crate::sharing::ShareProgress::Initiating => {
+                            g.phase = "initiating".to_string();
+                        }
+                        crate::sharing::ShareProgress::Uploading {
+                            uploaded_bytes,
+                            total_bytes,
+                        } => {
+                            g.phase = "uploading".to_string();
+                            g.uploaded_bytes = uploaded_bytes;
+                            g.total_bytes = total_bytes;
+                        }
+                        crate::sharing::ShareProgress::Finalizing => {
+                            g.phase = "finalizing".to_string();
+                        }
+                    }
+                }
+            },
+        );
+
+        let final_vault = snapshot_secret_store(&store);
+        let mut updated_vault = std::collections::BTreeMap::new();
+        for (k, v) in &final_vault {
+            if initial_vault.get(k) != Some(v) {
+                updated_vault.insert(k.clone(), v.clone());
+            }
+        }
+        let mut deleted_vault_keys: Vec<String> = initial_vault
+            .keys()
+            .filter(|k| !final_vault.contains_key(*k))
+            .cloned()
+            .collect();
+        deleted_vault_keys.sort();
+
+        if let Ok(mut g) = state_bg.lock() {
+            g.updated_vault = updated_vault;
+            g.deleted_vault_keys = deleted_vault_keys;
+            match res {
+                Ok(outcome) => {
+                    g.phase = "done".to_string();
+                    g.outcome = Some(outcome);
+                }
+                Err(err) => {
+                    g.phase = "error".to_string();
+                    g.error = Some(format!("{err:#}"));
+                }
+            }
+        }
+    });
+
+    let job = Box::into_raw(Box::new(OsShareJob { state, cancel }));
+    unsafe { *out_job = job };
+    OsStatus::ok()
+}
+
+/// Poll the current state of an active or completed [`OsShareJob`] as JSON.
+///
+/// # Safety
+/// `job` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_job_poll_json(
+    job: *const OsShareJob,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if job.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_app_share_job_poll_json",
+        );
+    }
+    let snapshot = match unsafe { &*job }.state.lock() {
+        Ok(g) => g.clone(),
+        Err(_) => {
+            return OsStatus::err(OsStatusCode::Internal, "share job mutex poisoned");
+        }
+    };
+    write_json_out(&snapshot, out_json)
+}
+
+/// Request cooperative cancellation of an in-flight [`OsShareJob`].
+///
+/// # Safety
+/// `job` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_job_cancel(job: *const OsShareJob) {
+    if !job.is_null() {
+        unsafe { &*job }
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Cancel and free an [`OsShareJob`] handle.
+///
+/// # Safety
+/// `job` must be null or a pointer returned by [`os_app_share_job_start`].
+#[no_mangle]
+pub unsafe extern "C" fn os_app_share_job_destroy(job: *mut OsShareJob) {
+    if !job.is_null() {
+        let boxed = unsafe { Box::from_raw(job) };
+        boxed
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3063,6 +3598,370 @@ mod tests {
             os_app_mcp_stop_app_channel(rt);
             assert!(!crate::app_channel::discovery_file_path(&dir).exists());
             os_app_mcp_destroy(rt);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_share_status_import_description_revoke_and_async_job_roundtrip() {
+        let _env_guard = crate::sharing::SHARE_ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use openscreen_core::document::{
+            create_empty_document, AssetKind, AxcutAsset, AxcutClip, RegionOrigin,
+        };
+        use openscreen_core::ffi_abi::{os_document_destroy, os_document_parse};
+        use openscreen_core::markers::AxcutTimelineMarker;
+        use openscreen_core::store::next_unique_id;
+
+        let dir = std::env::temp_dir().join(format!("os_ffi_share_{}", next_unique_id("s")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_str = dir.to_string_lossy().into_owned();
+
+        unsafe {
+            // 1) Status before OAuth JSON import
+            let mut st_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_share_status_json(
+                    cfg_str.as_ptr() as *const c_char,
+                    cfg_str.len(),
+                    std::ptr::null(),
+                    0,
+                    &mut st_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let st_val: serde_json::Value = serde_json::from_str(&take_owned_str(st_out)).unwrap();
+            assert_eq!(st_val["googleConnected"], false);
+            assert!(st_val["missingOAuthMessageEn"].is_string());
+            assert!(st_val["missingOAuthMessageFr"].is_string());
+
+            // 1b) Async job reports oauthMissing=true when OAuth client is absent
+            let prev_cid = std::env::var_os("OPENSCREEN_GOOGLE_CLIENT_ID");
+            std::env::remove_var("OPENSCREEN_GOOGLE_CLIENT_ID");
+            if option_env!("OPENSCREEN_GOOGLE_CLIENT_ID").is_none() {
+                let missing_req = serde_json::json!({
+                    "provider": "google-drive",
+                    "filePath": dir.join("missing.mp4").to_string_lossy(),
+                    "title": "No OAuth",
+                    "description": ""
+                })
+                .to_string();
+                let mut miss_job: *mut OsShareJob = std::ptr::null_mut();
+                assert_eq!(
+                    os_app_share_job_start(
+                        cfg_str.as_ptr() as *const c_char,
+                        cfg_str.len(),
+                        std::ptr::null(),
+                        0,
+                        missing_req.as_ptr() as *const c_char,
+                        missing_req.len(),
+                        &mut miss_job,
+                    )
+                    .code,
+                    OsStatusCode::Ok
+                );
+                let miss_snap = loop {
+                    let mut p = OsOwnedStr::empty();
+                    assert_eq!(os_app_share_job_poll_json(miss_job, &mut p).code, OsStatusCode::Ok);
+                    let v: serde_json::Value = serde_json::from_str(&take_owned_str(p)).unwrap();
+                    if v["phase"] == "error" || v["phase"] == "done" {
+                        break v;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                };
+                assert_eq!(miss_snap["phase"], "error");
+                assert_eq!(miss_snap["oauthMissing"], true);
+                os_app_share_job_destroy(miss_job);
+            }
+            if let Some(v) = prev_cid {
+                std::env::set_var("OPENSCREEN_GOOGLE_CLIENT_ID", v);
+            }
+
+            // 2) Default quick export path
+            let title = "My Demo";
+            let fmt = "mp4";
+            let mut qp_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_share_default_quick_export_path(
+                    cfg_str.as_ptr() as *const c_char,
+                    cfg_str.len(),
+                    title.as_ptr() as *const c_char,
+                    title.len(),
+                    fmt.as_ptr() as *const c_char,
+                    fmt.len(),
+                    &mut qp_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let qp = take_owned_str(qp_out);
+            assert!(qp.ends_with(".mp4"), "qp={qp}");
+
+            // 3) YouTube chapter description from OsDocument
+            let mut doc = create_empty_document("p_sh", "Share Doc", "2026-12-31T00:00:00Z");
+            doc.assets.push(AxcutAsset {
+                id: "a1".into(),
+                kind: AssetKind::Video,
+                label: "take.mp4".into(),
+                original_path: "take.mp4".into(),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(30.0),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+            doc.timeline.clips.push(AxcutClip {
+                id: "c1".into(),
+                asset_id: "a1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(30.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 30.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "take".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+                sound: None,
+            });
+            doc.markers.push(AxcutTimelineMarker {
+                id: "m1".into(),
+                asset_id: "a1".into(),
+                t_ms: 12_000.0,
+                label: Some("Feature".into()),
+                color: None,
+            });
+            let doc_json = serde_json::to_string(&doc).unwrap();
+            let mut doc_ptr: *mut OsDocument = std::ptr::null_mut();
+            assert_eq!(
+                os_document_parse(
+                    doc_json.as_ptr() as *const c_char,
+                    doc_json.len(),
+                    &mut doc_ptr
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let mut desc_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_share_youtube_description(doc_ptr, &mut desc_out).code,
+                OsStatusCode::Ok
+            );
+            let desc = take_owned_str(desc_out);
+            assert!(desc.contains("0:00 Intro") && desc.contains("0:12 Feature"), "desc={desc}");
+            os_document_destroy(doc_ptr);
+
+            // 4) Import OAuth JSON
+            let src_oauth = dir.join("downloaded-client.json");
+            std::fs::write(
+                &src_oauth,
+                r#"{"installed":{"client_id":"ffi-cid.apps.googleusercontent.com","client_secret":"ffi-sec"}}"#,
+            )
+            .unwrap();
+            let src_str = src_oauth.to_string_lossy().into_owned();
+            let mut cid_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_share_import_oauth_json(
+                    cfg_str.as_ptr() as *const c_char,
+                    cfg_str.len(),
+                    src_str.as_ptr() as *const c_char,
+                    src_str.len(),
+                    &mut cid_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            assert_eq!(take_owned_str(cid_out), "ffi-cid.apps.googleusercontent.com");
+
+            // 5) Status with Drive connected in vault_json (isolated from YouTube)
+            let vault_json = serde_json::json!({
+                crate::sharing::VAULT_GOOGLE_DRIVE_ACCESS_TOKEN: "acc-drive-ffi",
+                crate::sharing::VAULT_GOOGLE_DRIVE_REFRESH_TOKEN: "ref-drive-ffi",
+                crate::sharing::VAULT_GOOGLE_DRIVE_EXPIRES_AT: "9999999999",
+                crate::sharing::VAULT_GOOGLE_DRIVE_SCOPES: crate::sharing::GOOGLE_DRIVE_SCOPE,
+            })
+            .to_string();
+            let mut st2_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_share_status_json(
+                    cfg_str.as_ptr() as *const c_char,
+                    cfg_str.len(),
+                    vault_json.as_ptr() as *const c_char,
+                    vault_json.len(),
+                    &mut st2_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let st2: serde_json::Value = serde_json::from_str(&take_owned_str(st2_out)).unwrap();
+            assert_eq!(st2["oauthClientConfigured"], true);
+            assert_eq!(st2["driveConnected"], true);
+            assert_eq!(st2["youtubeConnected"], false);
+            assert_eq!(st2["googleConnected"], true);
+
+            // 6) Async job end-to-end against loopback mock server + history + revoke
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = server.local_addr().unwrap().port();
+            let base = format!("http://127.0.0.1:{port}");
+            let base_srv = base.clone();
+            let srv = std::thread::spawn(move || {
+                for _ in 0..4 {
+                    let Ok((mut stream, _)) = server.accept() else {
+                        break;
+                    };
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut req = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let hdr_end = loop {
+                        let n = stream.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break req.len();
+                        }
+                        req.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&req[..hdr_end]).to_string();
+                    let clen: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())?
+                        })
+                        .unwrap_or(0);
+                    while req.len() < hdr_end + clen {
+                        let n = stream.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        req.extend_from_slice(&tmp[..n]);
+                    }
+                    let first = head.lines().next().unwrap_or("");
+                    let resp = if first.starts_with("POST /upload/drive") {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nLocation: {base_srv}/put/ffi-drv\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    } else if first.starts_with("PUT /put/ffi-drv") {
+                        let b = r#"{"id":"drv_ffi_1","webViewLink":"https://drive.google.com/file/d/drv_ffi_1/view"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else if first.starts_with("POST /drive/files/drv_ffi_1/permissions") {
+                        let b = r#"{"id":"anyone"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else if first.starts_with("POST /revoke") {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    };
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            });
+
+            let prev_ep = std::env::var_os("OPENSCREEN_SHARE_LOOPBACK_BASE_URL");
+            std::env::set_var("OPENSCREEN_SHARE_LOOPBACK_BASE_URL", &base);
+
+            let vid = dir.join("demo.mp4");
+            std::fs::write(&vid, vec![0x7au8; 2048]).unwrap();
+            let job_req = serde_json::json!({
+                "provider": "google-drive",
+                "filePath": vid.to_string_lossy(),
+                "title": "FFI Demo",
+                "description": ""
+            })
+            .to_string();
+            let mut job_ptr: *mut OsShareJob = std::ptr::null_mut();
+            assert_eq!(
+                os_app_share_job_start(
+                    cfg_str.as_ptr() as *const c_char,
+                    cfg_str.len(),
+                    vault_json.as_ptr() as *const c_char,
+                    vault_json.len(),
+                    job_req.as_ptr() as *const c_char,
+                    job_req.len(),
+                    &mut job_ptr,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            assert!(!job_ptr.is_null());
+
+            let final_snap = loop {
+                let mut poll_out = OsOwnedStr::empty();
+                assert_eq!(
+                    os_app_share_job_poll_json(job_ptr, &mut poll_out).code,
+                    OsStatusCode::Ok
+                );
+                let v: serde_json::Value =
+                    serde_json::from_str(&take_owned_str(poll_out)).unwrap();
+                let ph = v["phase"].as_str().unwrap_or("");
+                if ph == "done" || ph == "error" {
+                    break v;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            };
+            assert_eq!(final_snap["phase"], "done", "snap={final_snap}");
+            assert_eq!(
+                final_snap["outcome"]["url"],
+                "https://drive.google.com/file/d/drv_ffi_1/view"
+            );
+            os_app_share_job_cancel(job_ptr);
+            os_app_share_job_destroy(job_ptr);
+
+            // 7) History contains the uploaded link
+            let mut hist_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_share_history_json(
+                    cfg_str.as_ptr() as *const c_char,
+                    cfg_str.len(),
+                    &mut hist_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let hist: serde_json::Value = serde_json::from_str(&take_owned_str(hist_out)).unwrap();
+            assert_eq!(hist.as_array().unwrap().len(), 1);
+            assert_eq!(hist[0]["remoteId"], "drv_ffi_1");
+
+            // 8) Revoke returns all canonical keys to delete from host Keychain
+            let mut rev_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_share_revoke_json(
+                    vault_json.as_ptr() as *const c_char,
+                    vault_json.len(),
+                    &mut rev_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let rev: serde_json::Value = serde_json::from_str(&take_owned_str(rev_out)).unwrap();
+            assert_eq!(rev["revokedTokensCount"], 1);
+            assert_eq!(rev["deletedVaultKeys"].as_array().unwrap().len(), 12);
+
+            match prev_ep {
+                Some(v) => std::env::set_var("OPENSCREEN_SHARE_LOOPBACK_BASE_URL", v),
+                None => std::env::remove_var("OPENSCREEN_SHARE_LOOPBACK_BASE_URL"),
+            }
+            let _ = srv.join();
         }
 
         let _ = std::fs::remove_dir_all(&dir);

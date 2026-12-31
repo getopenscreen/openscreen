@@ -81,6 +81,17 @@ pub unsafe fn tag_export_color(ctx: *mut AVCodecContext, matrix: AVColorSpace::T
     (*ctx).color_range = AVColorRange::AVCOL_RANGE_MPEG;
 }
 
+/// Écrit l'en-tête du conteneur MP4/MOV avec `movflags=+faststart` pour placer l'atome
+/// `moov` en tête de fichier lors de `av_write_trailer`. Indispensable pour le streaming
+/// progressif instantané dans le navigateur (Google Drive, YouTube, Slack, CDN).
+pub unsafe fn write_header_faststart(octx: *mut AVFormatContext) -> anyhow::Result<()> {
+    let mut opts: *mut AVDictionary = std::ptr::null_mut();
+    av_dict_set(&mut opts, c"movflags".as_ptr(), c"+faststart".as_ptr(), 0);
+    let ret = avformat_write_header(octx, &mut opts);
+    av_dict_free(&mut opts);
+    averr(ret, "write_header")
+}
+
 #[cfg(test)]
 mod tests {
     /// Les constantes Rust doivent valoir EXACTEMENT ce que les macros ffmpeg valent

@@ -561,6 +561,50 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertTrue(notice.message.contains("3"))
         XCTAssertEqual(notice.durationMs, 1_800)
         XCTAssertEqual(notice.shortcutLabel, "Shift + Option + M")
+
+        // 6. Zero-server sharing C-ABI wrappers (`os_app_share_*`)
+        let initialShareStatus = try OpenScreenAppServices.shareStatus(configDir: tmpDir, vault: [:])
+        XCTAssertFalse(initialShareStatus.googleConnected)
+        XCTAssertFalse(initialShareStatus.missingOAuthMessageEn.isEmpty)
+        XCTAssertFalse(initialShareStatus.missingOAuthMessageFr.isEmpty)
+
+        let quickPath = try OpenScreenAppServices.shareDefaultQuickExportPath(
+            exportsRoot: tmpDir,
+            title: "Bridge Share Demo",
+            format: "mp4"
+        )
+        XCTAssertEqual(quickPath.pathExtension, "mp4")
+
+        let oauthSrc = tmpDir.appendingPathComponent("oauth-import.json")
+        try #"{"installed":{"client_id":"swift-cid.apps.googleusercontent.com","client_secret":"swift-sec"}}"#
+            .write(to: oauthSrc, atomically: true, encoding: .utf8)
+        let importedClientId = try OpenScreenAppServices.shareImportOAuthJSON(
+            configDir: tmpDir,
+            sourcePath: oauthSrc
+        )
+        XCTAssertEqual(importedClientId, "swift-cid.apps.googleusercontent.com")
+
+        let driveVault: [String: String] = [
+            OpenScreenShareVaultKeys.driveAccessToken: "swift-drive-acc",
+            OpenScreenShareVaultKeys.driveRefreshToken: "swift-drive-ref",
+            OpenScreenShareVaultKeys.driveExpiresAt: "9999999999",
+            OpenScreenShareVaultKeys.driveScopes: "https://www.googleapis.com/auth/drive.file",
+        ]
+        let connectedStatus = try OpenScreenAppServices.shareStatus(configDir: tmpDir, vault: driveVault)
+        XCTAssertTrue(connectedStatus.oauthClientConfigured)
+        XCTAssertTrue(connectedStatus.driveConnected)
+        XCTAssertFalse(connectedStatus.youtubeConnected)
+        XCTAssertTrue(connectedStatus.googleConnected)
+
+        let shareHistory = try OpenScreenAppServices.shareHistory(configDir: tmpDir)
+        XCTAssertTrue(shareHistory.isEmpty)
+
+        let ytDesc = try markerDoc.shareYouTubeDescription()
+        XCTAssertTrue(ytDesc.contains("0:00 Intro"))
+
+        let revokeResult = try OpenScreenAppServices.shareRevoke(vault: [:])
+        XCTAssertEqual(revokeResult.revokedTokensCount, 0)
+        XCTAssertEqual(revokeResult.deletedVaultKeys.count, OpenScreenShareVaultKeys.all.count)
     }
 
     func testNativeWebcamSegmenterBridgeAndMetalMaskContract() throws {

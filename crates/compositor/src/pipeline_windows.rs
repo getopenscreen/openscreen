@@ -674,7 +674,7 @@ unsafe fn run_c0_inner(screen: &str, out: &str, gpu: &Gpu) -> Result<Stats> {
                     "avio_open",
                 )?;
                 sn_fmt_set_pb(octx, pb);
-                averr(avformat_write_header(octx, ptr::null_mut()), "write_header")?;
+                write_header_faststart(octx)?;
             }
 
             (*frame).pts = frames as i64;
@@ -1447,7 +1447,7 @@ unsafe fn run_c1_inner(
     let mut pb: *mut AVIOContext = ptr::null_mut();
     averr(avio_open(&mut pb, outc.as_ptr(), AVIO_FLAG_WRITE as i32), "avio_open")?;
     sn_fmt_set_pb(octx, pb);
-    averr(avformat_write_header(octx, ptr::null_mut()), "write_header")?;
+    write_header_faststart(octx)?;
 
     let opkt = av_packet_alloc();
     let mut frames: u64 = 0;
@@ -1967,7 +1967,7 @@ unsafe fn run_multi_inner(
     let mut pb: *mut AVIOContext = ptr::null_mut();
     averr(avio_open(&mut pb, outc.as_ptr(), AVIO_FLAG_WRITE as i32), "avio_open")?;
     sn_fmt_set_pb(octx, pb);
-    averr(avformat_write_header(octx, ptr::null_mut()), "write_header")?;
+    write_header_faststart(octx)?;
 
     let opkt = av_packet_alloc();
     let _opkt = PacketGuard(opkt);

@@ -1724,8 +1724,8 @@
 				{
 					"id": "ed-export-credit-and-share",
 					"type": "click",
-					"description": "Open Export dialog (verify 'Made with OpenScreen' credit defaults OFF), enable it, export MP4, inspect last 3 exported seconds and Done card",
-					"expect": "Credit appears in preview and final 3s of exported video without modifying the saved .openscreen project; Export Done card shows Copy file path and Share on X (opening x.com/intent/post with ref=made-with) ONLY when exported with credit enabled"
+					"description": "Open Export & Share dialog (verify 'Made with OpenScreen' credit defaults OFF and zero 'Share on X' button exists anywhere), enable credit, export MP4, inspect last 3 exported seconds and post-export actions",
+					"expect": "Credit appears in preview and final 3s of exported video without modifying the saved .openscreen project; Export modal & completion card offer Copy (Ctrl+V / Cmd+V) and Copy file path with zero 'Share on X' anywhere"
 				}
 			],
 			"rubric": ["pills-clips-no-regression", "export-ffprobe-parity", "os-chrome"],
@@ -2427,6 +2427,76 @@
 			"assertions": {
 				"minDurationSec": 3,
 				"requirePreviewExportParity": true
+			}
+		},
+		{
+			"id": "EXP-SHARE-01",
+			"group": "Export & Compositor",
+			"surface": "MIT Zero-Server Export & Share Workflow — Copy, Google Drive, YouTube Flag, Smart Cache & Settings -> Sharing",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/compositor/src/ffi.rs",
+				"crates/compositor/src/pipeline_windows.rs",
+				"crates/compositor/src/pipeline_macos.rs",
+				"crates/compositor/src/pipeline_linux.rs",
+				"crates/openscreen-app/src/sharing.rs",
+				"crates/openscreen-app/src/ffi.rs",
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/openscreen-cli/src/lib.rs",
+				"native/macos/OpenScreenCoreBridge/**",
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"crates/openscreen-win/src/gpu_dialogs.rs",
+				"crates/openscreen-win/src/ui_model.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/**",
+				"native/linux/openscreen-linux/src/widgets/dialogs.rs",
+				"native/linux/openscreen-linux/src/widgets/app.rs",
+				".github/workflows/release-native.yml"
+			],
+			"platforms": [
+				"windows",
+				"macos",
+				"linux"
+			],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "exp-share-settings-promotion",
+					"type": "click",
+					"description": "Open unified Settings via TopBar gear button (topbar.settings), keyboard shortcut Ctrl+, / Cmd+,, and Wordmark menu 'Settings…', then navigate to Settings -> Sharing (dlg.settings.sharing)",
+					"expect": "Settings modal opens cleanly (renamed from 'AI Settings') across all 3 triggers; Sharing tab shows linked Google Drive / YouTube status, OS credential vault note, Unlink & revoke action, and Google permissions link"
+				},
+				{
+					"id": "exp-share-direct-copy-faststart",
+					"type": "export",
+					"description": "Open Export & Share modal (confirm zero 'Share on X' anywhere and confirm YouTube Unlisted footer button is hidden by default when OPENSCREEN_ENABLE_YOUTUBE_SHARE is unset/0 or when format is GIF), click Copy (Ctrl+V / Cmd+V) (dlg.export.copy_video), and inspect the rendered MP4 box order and OS clipboard",
+					"expect": "Unified floating progress/result overlay completes without OS Save dialog, copies the real video file onto the OS file-list clipboard for direct Ctrl+V / Cmd+V paste, and exported MP4 writes +faststart (moov atom before mdat)"
+				},
+				{
+					"id": "exp-share-smart-cache-invalidation",
+					"type": "export",
+					"description": "Trigger Copy or Google Drive a second time with unchanged document and export settings, then toggle 'Made with OpenScreen' credit (or edit timeline) and trigger again",
+					"expect": "Unchanged ExportRenderFingerprint reuses the cached render immediately without re-encoding; changing export settings or document invalidates the fingerprint and forces a fresh render"
+				},
+				{
+					"id": "exp-share-oauth-drive-youtube-revoke",
+					"type": "export",
+					"description": "Run with OPENSCREEN_SHARE_LOOPBACK_BASE_URL pointing to a local mock OAuth/Drive/YouTube server and OPENSCREEN_ENABLE_YOUTUBE_SHARE=1: upload to Google Drive (drive.file only), upload a marker-annotated video to YouTube Unlisted, click Settings -> Sharing -> Unlink & revoke, and run `openscreen-cli share --history --json`",
+					"expect": "Drive requests only drive.file and stores under openscreen.share.google.drive.*; YouTube requests ONLY youtube.upload with zero drive.file and zero include_granted_scopes (preserving Google Brand Accounts) and includes timeline chapters in description; Settings -> Sharing -> Unlink sends remote POST /revoke for all unique tokens and purges all OS vault keys; openscreen-cli share --history --json lists both shared links"
+				}
+			],
+			"rubric": [
+				"os-chrome",
+				"export-ffprobe-parity",
+				"modals-responsive-unclipped"
+			],
+			"assertions": {
+				"minDurationSec": 3,
+				"requireFaststartMoovBeforeMdat": true,
+				"forbidShareOnX": true
 			}
 		}
 	]

@@ -1844,7 +1844,7 @@ pub fn open_url_in_system_browser(url: &str) -> Result<()> {
         if ret <= 32 {
             bail!("ShellExecuteW failed to open browser (code {ret})");
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -1853,7 +1853,7 @@ pub fn open_url_in_system_browser(url: &str) -> Result<()> {
             .arg(trimmed)
             .spawn()
             .context("Failed launching default browser via `open`")?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

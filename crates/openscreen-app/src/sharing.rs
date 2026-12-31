@@ -965,6 +965,52 @@ fn save_fresh_oauth_provider_tokens_checked(
     save_provider_tokens(store, provider, tokens)
 }
 
+/// Disconnect a provider ONLY when the stored credentials still match the rejected access or
+/// refresh token, under a single `GOOGLE_VAULT_LOCK` acquisition, so a stale 401/refresh failure
+/// from an older job can never delete credentials written by a newer connection.
+fn disconnect_provider_if_matching(
+    store: &dyn SecretStore,
+    provider: ShareProvider,
+    rejected_access_token: &str,
+    rejected_refresh_token: Option<&str>,
+) -> Result<()> {
+    let _guard = GOOGLE_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(Some(current)) = load_provider_tokens(store, provider) else {
+        return Ok(());
+    };
+    let access_matches = !rejected_access_token.is_empty() && current.access_token == rejected_access_token;
+    let refresh_matches = match (rejected_refresh_token, current.refresh_token.as_deref()) {
+        (Some(rej), Some(cur)) if !rej.is_empty() => cur == rej,
+        _ => false,
+    };
+    if !access_matches && !refresh_matches {
+        return Ok(());
+    }
+    let mut errors = Vec::new();
+    delete_ns(store, provider.vault_namespace(), &mut errors);
+    if let Ok(Some(mut legacy)) = load_tokens_from_ns(store, LEGACY_VAULT_NS) {
+        if legacy.scopes.remove(provider.required_scope()) {
+            if legacy.scopes.is_empty() {
+                delete_ns(store, LEGACY_VAULT_NS, &mut errors);
+            } else {
+                let joined = legacy.scopes.into_iter().collect::<Vec<_>>().join(" ");
+                if let Err(err) =
+                    store.set_secret(LEGACY_VAULT_NS.scopes, &SecretString::new(joined))
+                {
+                    errors.push(format!("{}: {err:#}", LEGACY_VAULT_NS.scopes));
+                }
+            }
+        }
+    }
+    if !errors.is_empty() {
+        bail!(
+            "Failed clearing some stored Google credentials: {}",
+            errors.join("; ")
+        );
+    }
+    Ok(())
+}
+
 /// Purge a single provider's vault keys (and strip its scope from any legacy key entry
 /// so stale revoked legacy credentials cannot be re-read on subsequent uploads).
 pub fn disconnect_provider_account(store: &dyn SecretStore, provider: ShareProvider) -> Result<()> {
@@ -1548,7 +1594,9 @@ fn initiate_with_401_recovery(
     match try_init(&access_token)? {
         UploadInitOutcome::SessionUri(uri) => Ok((access_token, uri)),
         UploadInitOutcome::Unauthorized => {
-            if let Ok(Some(existing)) = load_provider_tokens(store, provider) {
+            let mut rejected_refresh: Option<String> = None;
+            if let Some(existing) = load_provider_tokens(store, provider)? {
+                rejected_refresh = existing.refresh_token.clone();
                 if existing.refresh_token.is_some() {
                     match refresh_google_access_token_classified(endpoints, client, &existing) {
                         RefreshTokenResult::Refreshed(refreshed) => {
@@ -1573,7 +1621,12 @@ fn initiate_with_401_recovery(
                     }
                 }
             }
-            let _ = disconnect_provider_account(store, provider);
+            let _ = disconnect_provider_if_matching(
+                store,
+                provider,
+                &access_token,
+                rejected_refresh.as_deref(),
+            );
             let name = provider.display_name(false);
             bail!(
                 "Your {name} authorization expired or was revoked (HTTP 401). Saved credentials were cleared — click {name} again to reconnect."
@@ -1697,12 +1750,15 @@ fn upload_to_google_drive(
             Duration::from_secs(30),
         )
     };
-    let mut perm_resp = send_perm(&active_token)?;
+    let mut perm_token = active_token;
+    let mut perm_resp = send_perm(&perm_token)?;
+    let mut rejected_refresh: Option<String> = None;
     if perm_resp.status == 401 {
         if cancel.load(Ordering::Acquire) {
             bail!("Upload cancelled before enabling link sharing (private file uploaded to Drive)");
         }
-        if let Ok(Some(existing)) = load_provider_tokens(store, ShareProvider::GoogleDrive) {
+        if let Some(existing) = load_provider_tokens(store, ShareProvider::GoogleDrive)? {
+            rejected_refresh = existing.refresh_token.clone();
             if existing.refresh_token.is_some() {
                 match refresh_google_access_token_classified(endpoints, client, &existing) {
                     RefreshTokenResult::Refreshed(refreshed) => {
@@ -1719,7 +1775,8 @@ fn upload_to_google_drive(
                             if cancel.load(Ordering::Acquire) {
                                 bail!("Upload cancelled before enabling link sharing (private file uploaded to Drive)");
                             }
-                            perm_resp = send_perm(&refreshed.access_token)?;
+                            perm_token = refreshed.access_token;
+                            perm_resp = send_perm(&perm_token)?;
                         }
                     }
                     RefreshTokenResult::Transient(err) => {
@@ -1728,7 +1785,12 @@ fn upload_to_google_drive(
                         );
                     }
                     RefreshTokenResult::AuthInvalid => {
-                        let _ = disconnect_provider_account(store, ShareProvider::GoogleDrive);
+                        let _ = disconnect_provider_if_matching(
+                            store,
+                            ShareProvider::GoogleDrive,
+                            &perm_token,
+                            rejected_refresh.as_deref(),
+                        );
                     }
                 }
             }
@@ -1736,7 +1798,12 @@ fn upload_to_google_drive(
     }
     if !(200..300).contains(&perm_resp.status) {
         if perm_resp.status == 401 {
-            let _ = disconnect_provider_account(store, ShareProvider::GoogleDrive);
+            let _ = disconnect_provider_if_matching(
+                store,
+                ShareProvider::GoogleDrive,
+                &perm_token,
+                rejected_refresh.as_deref(),
+            );
         }
         bail!(
             "Uploaded to Drive, but could not enable link sharing (HTTP {}): {}",

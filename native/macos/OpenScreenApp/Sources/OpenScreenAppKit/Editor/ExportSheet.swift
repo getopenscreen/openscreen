@@ -548,6 +548,7 @@ public final class NativeExportCoordinator: ObservableObject {
     private var activeShareJob: OpenScreenShareJob?
     private weak var activeShareServices: AppServicesStore?
     private var activeShareUnlinkGeneration: UInt64 = 0
+    private var activeShareJobOrder: UInt64 = 0
 
     public init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
@@ -672,6 +673,7 @@ public final class NativeExportCoordinator: ObservableObject {
         let job = activeShareJob
         let services = activeShareServices
         let expectedUnlinkGen = activeShareUnlinkGeneration
+        let expectedJobOrder = activeShareJobOrder
         activeShareJob = nil
         activeShareServices = nil
         sharePollTask?.cancel()
@@ -681,7 +683,8 @@ public final class NativeExportCoordinator: ObservableObject {
         guard let services else { return }
         // Drain the cancelled job to its terminal snapshot off the main actor so any OAuth
         // token additions/refreshes/deletions performed before cancellation persist to Keychain
-        // (unless the user unlinked Google afterward) without touching dismissed UI or clipboard.
+        // (unless the user unlinked Google or a newer job already saved credentials) without
+        // touching dismissed UI or clipboard.
         Task.detached(priority: .utility) {
             for _ in 0..<250 {
                 guard let snap = try? job.poll() else { break }
@@ -691,7 +694,8 @@ public final class NativeExportCoordinator: ObservableObject {
                             services.applyShareVaultDelta(
                                 updatedVault: snap.updatedVault,
                                 deletedVaultKeys: snap.deletedVaultKeys,
-                                expectedUnlinkGeneration: expectedUnlinkGen
+                                expectedUnlinkGeneration: expectedUnlinkGen,
+                                jobOrder: expectedJobOrder
                             )
                         }
                     }
@@ -903,7 +907,9 @@ public final class NativeExportCoordinator: ObservableObject {
         shareErrorMessage = nil
         shareOAuthMissing = false
 
-        let unlinkGen = services.shareUnlinkGeneration
+        let session = services.beginShareJobSession()
+        let unlinkGen = session.unlinkGeneration
+        let jobOrder = session.jobOrder
         let vault = services.readShareVaultSnapshot()
         let request = ShareJobRequestDTO(
             provider: provider,
@@ -921,6 +927,7 @@ public final class NativeExportCoordinator: ObservableObject {
             activeShareJob = job
             activeShareServices = services
             activeShareUnlinkGeneration = unlinkGen
+            activeShareJobOrder = jobOrder
 
             sharePollTask = Task { @MainActor [weak self, weak services] in
                 while !Task.isCancelled {
@@ -943,7 +950,8 @@ public final class NativeExportCoordinator: ObservableObject {
                                 services?.applyShareVaultDelta(
                                     updatedVault: snap.updatedVault,
                                     deletedVaultKeys: snap.deletedVaultKeys,
-                                    expectedUnlinkGeneration: unlinkGen
+                                    expectedUnlinkGeneration: unlinkGen,
+                                    jobOrder: jobOrder
                                 )
                             } else {
                                 services?.refreshShareStatus()

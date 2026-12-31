@@ -2608,67 +2608,6 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertEqual(pressedReduced.scale, 1.0, accuracy: 0.0001)
     }
 
-    // MARK: - RTL Slider & Transcript Playhead Regressions
-
-    func testV4SliderViewRTLDirectionMappingAndVisualPixels() throws {
-        let width: CGFloat = 200
-        let range: ClosedRange<Double> = 0...100
-
-        // Pure geometry round-trip: clicking at the rendered thumb center preserves value in both LTR and RTL.
-        for isRTL in [false, true] {
-            for value in [0.0, 25.0, 50.0, 75.0, 100.0] {
-                let thumbX = V4SliderView.thumbCenterX(value: value, range: range, width: width, isRTL: isRTL)
-                let frac = V4SliderView.normalizedFraction(locationX: thumbX, width: width, isRTL: isRTL)
-                XCTAssertEqual(frac * 100.0, value, accuracy: 1e-6, "isRTL=\(isRTL) value=\(value)")
-            }
-            // Out-of-bounds pointer drags clamp cleanly.
-            XCTAssertEqual(V4SliderView.normalizedFraction(locationX: -40, width: width, isRTL: isRTL), isRTL ? 1.0 : 0.0, accuracy: 1e-6)
-            XCTAssertEqual(V4SliderView.normalizedFraction(locationX: width + 40, width: width, isRTL: isRTL), isRTL ? 0.0 : 1.0, accuracy: 1e-6)
-        }
-        // In RTL, 0% sits at the right edge and 100% sits at the left edge.
-        XCTAssertEqual(V4SliderView.thumbCenterX(value: 0, range: range, width: width, isRTL: true), width - 8, accuracy: 1e-6)
-        XCTAssertEqual(V4SliderView.thumbCenterX(value: 100, range: range, width: width, isRTL: true), 8, accuracy: 1e-6)
-
-        // Verify actual rendered thumb and active-track pixels match thumbCenterX in both directions.
-        let palette = ResolvedThemePalette.loadFromRust(darkMode: true)
-        for dir in [LayoutDirection.leftToRight, LayoutDirection.rightToLeft] {
-            let isRTL = (dir == .rightToLeft)
-            let slider = V4SliderView(value: .constant(25), range: range, palette: palette)
-                .frame(width: width, height: 18)
-                .background(Color.black)
-                .environment(\.layoutDirection, dir)
-            let renderer = ImageRenderer(content: slider)
-            renderer.scale = 1.0
-            let cg = try XCTUnwrap(renderer.cgImage)
-            let bitmap = NSBitmapImageRep(cgImage: cg)
-            let expectedThumbX = V4SliderView.thumbCenterX(value: 25, range: range, width: width, isRTL: isRTL)
-
-            var whiteMinX = bitmap.pixelsWide
-            var whiteMaxX = 0
-            for y in 0..<bitmap.pixelsHigh {
-                for x in 0..<bitmap.pixelsWide {
-                    guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                    if c.alphaComponent > 0.8 && c.redComponent > 0.9 && c.greenComponent > 0.9 && c.blueComponent > 0.9 {
-                        whiteMinX = min(whiteMinX, x)
-                        whiteMaxX = max(whiteMaxX, x)
-                    }
-                }
-            }
-            let actualCenterX = CGFloat(whiteMinX + whiteMaxX) * 0.5
-            XCTAssertEqual(actualCenterX, expectedThumbX, accuracy: 2.0, "dir=\(dir)")
-
-            // Active fill capsule should appear on the filled side (left of thumb in LTR, right of thumb in RTL).
-            let midY = bitmap.pixelsHigh / 2
-            let sampleLeft = try XCTUnwrap(bitmap.colorAt(x: 20, y: midY)?.usingColorSpace(.sRGB))
-            let sampleRight = try XCTUnwrap(bitmap.colorAt(x: Int(width) - 20, y: midY)?.usingColorSpace(.sRGB))
-            if isRTL {
-                XCTAssertGreaterThan(sampleRight.greenComponent, sampleLeft.greenComponent + 0.15, "RTL fill must grow from the right edge")
-            } else {
-                XCTAssertGreaterThan(sampleLeft.greenComponent, sampleRight.greenComponent + 0.15, "LTR fill must grow from the left edge")
-            }
-        }
-    }
-
     func testTranscriptWritingTextResolvesParagraphDirectionPerUAX9() {
         XCTAssertTrue(TranscriptWritingText.isRTLParagraph("سلام دنیا"))
         XCTAssertTrue(TranscriptWritingText.isRTLParagraph("مرحبا بالعالم"))

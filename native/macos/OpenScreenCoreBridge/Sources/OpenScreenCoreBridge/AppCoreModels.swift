@@ -1441,3 +1441,194 @@ public struct HotkeyNoticePayloadDTO: Codable, Equatable, Sendable {
 }
 
 public typealias HotkeyNoticePayload = HotkeyNoticePayloadDTO
+
+// MARK: - Zero-Server Sharing Engine (`os_app_share_*`) DTOs
+
+public enum OpenScreenShareVaultKeys {
+    public static let driveAccessToken = "openscreen.share.google.drive.access_token"
+    public static let driveRefreshToken = "openscreen.share.google.drive.refresh_token"
+    public static let driveExpiresAt = "openscreen.share.google.drive.expires_at"
+    public static let driveScopes = "openscreen.share.google.drive.scopes"
+
+    public static let youtubeAccessToken = "openscreen.share.google.youtube.access_token"
+    public static let youtubeRefreshToken = "openscreen.share.google.youtube.refresh_token"
+    public static let youtubeExpiresAt = "openscreen.share.google.youtube.expires_at"
+    public static let youtubeScopes = "openscreen.share.google.youtube.scopes"
+
+    public static let legacyAccessToken = "openscreen.share.google.access_token"
+    public static let legacyRefreshToken = "openscreen.share.google.refresh_token"
+    public static let legacyExpiresAt = "openscreen.share.google.expires_at"
+    public static let legacyScopes = "openscreen.share.google.scopes"
+
+    public static let all: [String] = [
+        driveAccessToken,
+        driveRefreshToken,
+        driveExpiresAt,
+        driveScopes,
+        youtubeAccessToken,
+        youtubeRefreshToken,
+        youtubeExpiresAt,
+        youtubeScopes,
+        legacyAccessToken,
+        legacyRefreshToken,
+        legacyExpiresAt,
+        legacyScopes,
+    ]
+}
+
+public enum ShareProviderDTO: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
+    case googleDrive = "google-drive"
+    case youtubeUnlisted = "youtube-unlisted"
+
+    public var id: String { rawValue }
+}
+
+public struct ShareStatusDTO: Codable, Equatable, Sendable {
+    public let youtubeEnabled: Bool
+    public let oauthClientConfigured: Bool
+    public let driveConnected: Bool
+    public let youtubeConnected: Bool
+    public let googleConnected: Bool
+    public let missingOAuthMessageEn: String
+    public let missingOAuthMessageFr: String
+
+    public init(
+        youtubeEnabled: Bool = false,
+        oauthClientConfigured: Bool = false,
+        driveConnected: Bool = false,
+        youtubeConnected: Bool = false,
+        googleConnected: Bool = false,
+        missingOAuthMessageEn: String = "",
+        missingOAuthMessageFr: String = ""
+    ) {
+        self.youtubeEnabled = youtubeEnabled
+        self.oauthClientConfigured = oauthClientConfigured
+        self.driveConnected = driveConnected
+        self.youtubeConnected = youtubeConnected
+        self.googleConnected = googleConnected
+        self.missingOAuthMessageEn = missingOAuthMessageEn
+        self.missingOAuthMessageFr = missingOAuthMessageFr
+    }
+}
+
+public struct ShareOutcomeDTO: Codable, Equatable, Sendable {
+    public let provider: ShareProviderDTO
+    public let url: String
+    public let remoteId: String
+    public let title: String
+    public let bytes: UInt64
+    public let createdAt: String
+
+    public init(
+        provider: ShareProviderDTO,
+        url: String,
+        remoteId: String,
+        title: String,
+        bytes: UInt64,
+        createdAt: String
+    ) {
+        self.provider = provider
+        self.url = url
+        self.remoteId = remoteId
+        self.title = title
+        self.bytes = bytes
+        self.createdAt = createdAt
+    }
+}
+
+public struct ShareHistoryEntryDTO: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let provider: ShareProviderDTO
+    public let title: String
+    public let url: String
+    public let remoteId: String
+    public let bytes: UInt64
+    public let createdAt: String
+
+    public init(
+        id: String,
+        provider: ShareProviderDTO,
+        title: String,
+        url: String,
+        remoteId: String,
+        bytes: UInt64,
+        createdAt: String
+    ) {
+        self.id = id
+        self.provider = provider
+        self.title = title
+        self.url = url
+        self.remoteId = remoteId
+        self.bytes = bytes
+        self.createdAt = createdAt
+    }
+}
+
+public struct ShareRevokeResultDTO: Codable, Equatable, Sendable {
+    public let revokedTokensCount: Int
+    public let deletedVaultKeys: [String]
+
+    public init(revokedTokensCount: Int = 0, deletedVaultKeys: [String] = []) {
+        self.revokedTokensCount = revokedTokensCount
+        self.deletedVaultKeys = deletedVaultKeys
+    }
+}
+
+public struct ShareJobRequestDTO: Codable, Equatable, Sendable {
+    public let provider: ShareProviderDTO
+    public let filePath: String
+    public let title: String
+    public let description: String
+
+    public init(
+        provider: ShareProviderDTO,
+        filePath: String,
+        title: String,
+        description: String = ""
+    ) {
+        self.provider = provider
+        self.filePath = filePath
+        self.title = title
+        self.description = description
+    }
+}
+
+public enum ShareJobPhaseDTO: String, Codable, Equatable, Sendable {
+    case authorizing
+    case initiating
+    case uploading
+    case finalizing
+    case done
+    case error
+}
+
+public struct ShareJobSnapshotDTO: Codable, Equatable, Sendable {
+    public let phase: ShareJobPhaseDTO
+    public let uploadedBytes: UInt64
+    public let totalBytes: UInt64
+    public let outcome: ShareOutcomeDTO?
+    public let error: String?
+    public let oauthMissing: Bool?
+    public let updatedVault: [String: String]
+    public let deletedVaultKeys: [String]
+
+    public init(
+        phase: ShareJobPhaseDTO,
+        uploadedBytes: UInt64 = 0,
+        totalBytes: UInt64 = 0,
+        outcome: ShareOutcomeDTO? = nil,
+        error: String? = nil,
+        oauthMissing: Bool? = nil,
+        updatedVault: [String: String] = [:],
+        deletedVaultKeys: [String] = []
+    ) {
+        self.phase = phase
+        self.uploadedBytes = uploadedBytes
+        self.totalBytes = totalBytes
+        self.outcome = outcome
+        self.error = error
+        self.oauthMissing = oauthMissing
+        self.updatedVault = updatedVault
+        self.deletedVaultKeys = deletedVaultKeys
+    }
+}

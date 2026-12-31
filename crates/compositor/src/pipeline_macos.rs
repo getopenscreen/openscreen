@@ -1415,10 +1415,7 @@ fn run_multi_inner(
     // qui manquait, pas la machinerie.
     let mut audio_encoder = unsafe { AacEncoder::open(octx)? };
     unsafe {
-        crate::ffi::averr(
-            crate::ffi::avformat_write_header(octx, ptr::null_mut()),
-            "write_header",
-        )?;
+        crate::ffi::write_header_faststart(octx)?;
     }
     // Un PCM par clip, assemblé après la marche vidéo : c'est elle qui dit combien de
     // frames chaque clip a réellement produit, donc combien d'audio lui revient.

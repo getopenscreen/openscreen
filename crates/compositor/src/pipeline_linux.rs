@@ -1074,10 +1074,7 @@ fn run_multi_inner(
         // Meme si aucun clip n'a d'audio, on ecrit une piste silencieuse -- parite
         // avec Windows/macOS, qui muxent toujours l'AAC.
         audio_encoder = AacEncoder::open(octx)?;
-        crate::ffi::averr(
-            crate::ffi::avformat_write_header(octx, ptr::null_mut()),
-            "write_header",
-        )?;
+        crate::ffi::write_header_faststart(octx)?;
         opkt = crate::ffi::av_packet_alloc();
     }
     // A partir d'ici le muxer est un seul objet, et il part avec l'encodeur.

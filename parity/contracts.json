@@ -845,7 +845,7 @@
 			}
 		},
 		{
-			"id": "export-credit-share-x",
+			"id": "export-credit-copy-video",
 			"commandId": "dlg.export.made_with_credit",
 			"states": ["EDChromaTouchCtxCredit"],
 			"platforms": {
@@ -854,13 +854,15 @@
 						"crates/openscreen-win/src/win_shell.rs",
 						"crates/openscreen-win/src/dialogs_layout.rs"
 					],
-					"pattern": "with_made_with_credit|made_with_share_url|dlg\\.exportShareX",
-					"min": 3
+					"pattern": "with_made_with_credit",
+					"min": 1,
+					"forbid": ["dlg\\.exportShareX", "Share on X"]
 				},
 				"macos": {
 					"files": ["native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ExportSheet.swift"],
-					"pattern": "clonedWithMadeWithCredit[\\s\\S]*exportDoneShareOnXButton",
-					"min": 1
+					"pattern": "clonedWithMadeWithCredit",
+					"min": 1,
+					"forbid": ["exportDoneShareOnXButton", "Share on X"]
 				},
 				"linux": {
 					"files": [
@@ -868,8 +870,9 @@
 						"native/linux/openscreen-linux/src/ui_state.rs",
 						"native/linux/openscreen-linux/src/exporter.rs"
 					],
-					"pattern": "made_with_share_url|with_made_with_credit|effective_export_doc",
-					"min": 3
+					"pattern": "with_made_with_credit|effective_export_doc",
+					"min": 2,
+					"forbid": ["made_with_share_url", "Share on X"]
 				}
 			}
 		},
@@ -880,18 +883,77 @@
 			"platforms": {
 				"windows": {
 					"files": ["crates/openscreen-win/tests/ui_spec_parity.rs"],
-					"pattern": "\"lay\\.bg_keying_method\"|\"cur\\.touch_trail\"|\"tr\\.remove_all_silences\"|\"tl\\.auto_enhance\\.cut_audio_silences\"|\"tl\\.transport_clock_toggle\"|\"media\\.card_context_menu\"|\"tl\\.clip_context_menu\"|\"dlg\\.export\\.made_with_credit\"|\"dlg\\.export\\.share_on_x\"|\"tray\\.recordings_folder\"",
-					"min": 10
+					"pattern": "\"lay\\.bg_keying_method\"|\"cur\\.touch_trail\"|\"tr\\.remove_all_silences\"|\"tl\\.auto_enhance\\.cut_audio_silences\"|\"tl\\.transport_clock_toggle\"|\"media\\.card_context_menu\"|\"tl\\.clip_context_menu\"|\"dlg\\.export\\.made_with_credit\"|\"dlg\\.export\\.copy_video\"|\"tray\\.recordings_folder\"",
+					"min": 10,
+					"forbid": ["\"dlg\\.export\\.share_on_x\""]
 				},
 				"macos": {
 					"files": ["native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift"],
-					"pattern": "\"lay\\.bg_keying_method\"|\"cur\\.touch_trail\"|\"tr\\.remove_all_silences\"|\"tl\\.auto_enhance\\.cut_audio_silences\"|\"tl\\.transport_clock_toggle\"|\"media\\.card_context_menu\"|\"tl\\.clip_context_menu\"|\"dlg\\.export\\.made_with_credit\"|\"dlg\\.export\\.share_on_x\"|\"tray\\.recordings_folder\"",
-					"min": 10
+					"pattern": "\"lay\\.bg_keying_method\"|\"cur\\.touch_trail\"|\"tr\\.remove_all_silences\"|\"tl\\.auto_enhance\\.cut_audio_silences\"|\"tl\\.transport_clock_toggle\"|\"media\\.card_context_menu\"|\"tl\\.clip_context_menu\"|\"dlg\\.export\\.made_with_credit\"|\"dlg\\.export\\.copy_video\"|\"tray\\.recordings_folder\"",
+					"min": 10,
+					"forbid": ["\"dlg\\.export\\.share_on_x\""]
 				},
 				"linux": {
 					"files": ["native/linux/openscreen-linux/src/ui_parity.rs"],
-					"pattern": "\"lay\\.bg_keying_method\"|\"cur\\.touch_trail\"|\"tr\\.remove_all_silences\"|\"tl\\.auto_enhance\\.cut_audio_silences\"|\"tl\\.transport_clock_toggle\"|\"media\\.card_context_menu\"|\"tl\\.clip_context_menu\"|\"dlg\\.export\\.made_with_credit\"|\"dlg\\.export\\.share_on_x\"|\"tray\\.recordings_folder\"",
-					"min": 10
+					"pattern": "\"lay\\.bg_keying_method\"|\"cur\\.touch_trail\"|\"tr\\.remove_all_silences\"|\"tl\\.auto_enhance\\.cut_audio_silences\"|\"tl\\.transport_clock_toggle\"|\"media\\.card_context_menu\"|\"tl\\.clip_context_menu\"|\"dlg\\.export\\.made_with_credit\"|\"dlg\\.export\\.copy_video\"|\"tray\\.recordings_folder\"",
+					"min": 10,
+					"forbid": ["\"dlg\\.export\\.share_on_x\""]
+				}
+			}
+		},
+		{
+			"id": "export-share-ui-spec",
+			"catalogId": "dlg.export.share_destinations",
+			"states": ["ExpShare"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/tests/ui_spec_parity.rs"],
+					"pattern": "\"dlg\\.export\\.copy_video\"|\"dlg\\.export\\.share_destinations\"|\"dlg\\.settings\\.sharing\"|\"topbar\\.settings\"",
+					"min": 4,
+					"forbid": ["\"dlg\\.export\\.share_on_x\""]
+				},
+				"macos": {
+					"files": ["native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift"],
+					"pattern": "\"dlg\\.export\\.copy_video\"|\"dlg\\.export\\.share_destinations\"|\"dlg\\.settings\\.sharing\"|\"topbar\\.settings\"",
+					"min": 4,
+					"forbid": ["\"dlg\\.export\\.share_on_x\""]
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/ui_parity.rs"],
+					"pattern": "\"dlg\\.export\\.copy_video\"|\"dlg\\.export\\.share_destinations\"|\"dlg\\.settings\\.sharing\"|\"topbar\\.settings\"",
+					"min": 4,
+					"forbid": ["\"dlg\\.export\\.share_on_x\""]
+				}
+			}
+		},
+		{
+			"id": "export-share-engine",
+			"commandId": "dlg.export.share_destinations",
+			"states": ["ExpShare"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/src/win_shell.rs"],
+					"pattern": "openscreen_app::sharing",
+					"min": 1,
+					"forbid": ["Share on X"]
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ExportSheet.swift",
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift"
+					],
+					"pattern": "OpenScreenShareJob|shareStatus|shareRevoke",
+					"min": 1,
+					"forbid": ["Share on X"]
+				},
+				"linux": {
+					"files": [
+						"native/linux/openscreen-linux/src/widgets/dialogs.rs",
+						"native/linux/openscreen-linux/src/widgets/app.rs"
+					],
+					"pattern": "openscreen_app::sharing",
+					"min": 1,
+					"forbid": ["Share on X"]
 				}
 			}
 		},

@@ -425,6 +425,77 @@ public final class OpenScreenAcpRuntime: @unchecked Sendable {
     }
 }
 
+// MARK: - Zero-Server Sharing Async Upload Job (`os_app_share_job_*`)
+
+/// Thread-safe Swift wrapper around `OsShareJob*` backed by Rust `openscreen_app::sharing`.
+/// macOS keeps 100% of tokens in `KeychainSecretStore`, passing a snapshot map into `init`
+/// and persisting `updatedVault` / purging `deletedVaultKeys` once `poll()` finishes.
+public final class OpenScreenShareJob: @unchecked Sendable {
+    internal let handle: OpaquePointer
+
+    public init(
+        configDir: URL? = nil,
+        vault: [String: String],
+        request: ShareJobRequestDTO
+    ) throws {
+        let vaultData = try bridgeEncoder.encode(vault)
+        let reqData = try bridgeEncoder.encode(request)
+        guard let vaultJSON = String(data: vaultData, encoding: .utf8),
+              let reqJSON = String(data: reqData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        var rawHandle: OpaquePointer?
+        try vaultJSON.withCString { vaultPtr in
+            try reqJSON.withCString { reqPtr in
+                if let dir = configDir?.path, !dir.isEmpty {
+                    try dir.withCString { dirPtr in
+                        try checkStatus(
+                            os_app_share_job_start(
+                                dirPtr, dir.utf8.count,
+                                vaultPtr, vaultJSON.utf8.count,
+                                reqPtr, reqJSON.utf8.count,
+                                &rawHandle
+                            )
+                        )
+                    }
+                } else {
+                    try checkStatus(
+                        os_app_share_job_start(
+                            nil, 0,
+                            vaultPtr, vaultJSON.utf8.count,
+                            reqPtr, reqJSON.utf8.count,
+                            &rawHandle
+                        )
+                    )
+                }
+            }
+        }
+        guard let rawHandle else {
+            throw OpenScreenCoreError.status(
+                code: Internal,
+                message: "os_app_share_job_start returned null handle"
+            )
+        }
+        self.handle = rawHandle
+    }
+
+    deinit {
+        os_app_share_job_destroy(handle)
+    }
+
+    public func poll() throws -> ShareJobSnapshotDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_share_job_poll_json(handle, &owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ShareJobSnapshotDTO.self, from: data)
+    }
+
+    public func cancel() {
+        os_app_share_job_cancel(handle)
+    }
+}
+
 // MARK: - Shared Rust `openscreen-app` Services (`os_app_*`)
 
 public enum OpenScreenAppServices {
@@ -1186,6 +1257,125 @@ public enum OpenScreenAppServices {
         guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         return try bridgeDecoder.decode(HotkeyNoticePayloadDTO.self, from: data)
     }
+
+    // MARK: Zero-Server Sharing Engine (`os_app_share_*`)
+
+    public static func shareStatus(
+        configDir: URL? = nil,
+        vault: [String: String] = [:]
+    ) throws -> ShareStatusDTO {
+        let vaultData = try bridgeEncoder.encode(vault)
+        guard let vaultJSON = String(data: vaultData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try vaultJSON.withCString { vaultPtr in
+            if let dir = configDir?.path, !dir.isEmpty {
+                try dir.withCString { dirPtr in
+                    try checkStatus(
+                        os_app_share_status_json(
+                            dirPtr, dir.utf8.count,
+                            vaultPtr, vaultJSON.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            } else {
+                try checkStatus(
+                    os_app_share_status_json(
+                        nil, 0,
+                        vaultPtr, vaultJSON.utf8.count,
+                        &owned
+                    )
+                )
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ShareStatusDTO.self, from: data)
+    }
+
+    public static func shareDefaultQuickExportPath(
+        exportsRoot: URL,
+        title: String,
+        format: String
+    ) throws -> URL {
+        let root = exportsRoot.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try root.withCString { rootPtr in
+            try title.withCString { titlePtr in
+                try format.withCString { fmtPtr in
+                    try checkStatus(
+                        os_app_share_default_quick_export_path(
+                            rootPtr, root.utf8.count,
+                            titlePtr, title.utf8.count,
+                            fmtPtr, format.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            }
+        }
+        return URL(fileURLWithPath: consumeOwnedString(owned))
+    }
+
+    public static func shareImportOAuthJSON(
+        configDir: URL? = nil,
+        sourcePath: URL
+    ) throws -> String {
+        let src = sourcePath.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try src.withCString { srcPtr in
+            if let dir = configDir?.path, !dir.isEmpty {
+                try dir.withCString { dirPtr in
+                    try checkStatus(
+                        os_app_share_import_oauth_json(
+                            dirPtr, dir.utf8.count,
+                            srcPtr, src.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            } else {
+                try checkStatus(
+                    os_app_share_import_oauth_json(
+                        nil, 0,
+                        srcPtr, src.utf8.count,
+                        &owned
+                    )
+                )
+            }
+        }
+        return consumeOwnedString(owned)
+    }
+
+    public static func shareHistory(configDir: URL? = nil) throws -> [ShareHistoryEntryDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        if let dir = configDir?.path, !dir.isEmpty {
+            try dir.withCString { dirPtr in
+                try checkStatus(os_app_share_history_json(dirPtr, dir.utf8.count, &owned))
+            }
+        } else {
+            try checkStatus(os_app_share_history_json(nil, 0, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([ShareHistoryEntryDTO].self, from: data)
+    }
+
+    public static func shareRevoke(vault: [String: String]) throws -> ShareRevokeResultDTO {
+        let vaultData = try bridgeEncoder.encode(vault)
+        guard let vaultJSON = String(data: vaultData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try vaultJSON.withCString { vaultPtr in
+            try checkStatus(os_app_share_revoke_json(vaultPtr, vaultJSON.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ShareRevokeResultDTO.self, from: data)
+    }
 }
 
 // MARK: - OpenScreenDocument Transcript Extensions (`os_app_transcript_*`)
@@ -1305,6 +1495,13 @@ public extension OpenScreenDocument {
         let json = consumeOwnedString(owned)
         guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         return try bridgeDecoder.decode([ProjectedTimelineMarkerDTO].self, from: data)
+    }
+
+    /// Build a YouTube description with automatic clickable chapters from timeline markers.
+    func shareYouTubeDescription() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_share_youtube_description(handle, &owned))
+        return consumeOwnedString(owned)
     }
 
     /// Pure-Rust adaptive RMS silence scan across timeline clip audio without requiring Whisper (`#1721`).

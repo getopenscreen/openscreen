@@ -57,6 +57,10 @@ jobs:
       - name: Build native Windows release binaries
         shell: pwsh
         working-directory: crates
+        env:
+          OPENSCREEN_GOOGLE_CLIENT_ID: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_ID }}
+          OPENSCREEN_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_SECRET }}
+          OPENSCREEN_ENABLE_YOUTUBE_SHARE: ${{ vars.OPENSCREEN_ENABLE_YOUTUBE_SHARE || '0' }}
         run: |
           $env:CARGO_ENCODED_RUSTFLAGS = @(
             '-C', 'target-feature=+crt-static',
@@ -160,6 +164,10 @@ jobs:
           security find-identity -v -p codesigning "$KEYCHAIN_PATH"
           rm -f "$RUNNER_TEMP/certificate.p12"
       - name: Build Rust static library & CLI tools
+        env:
+          OPENSCREEN_GOOGLE_CLIENT_ID: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_ID }}
+          OPENSCREEN_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_SECRET }}
+          OPENSCREEN_ENABLE_YOUTUBE_SHARE: ${{ vars.OPENSCREEN_ENABLE_YOUTUBE_SHARE || '0' }}
         run: |
           cd crates
           cargo build --locked --release -p openscreen-cli --features compositor-bridge
@@ -238,6 +246,9 @@ jobs:
           chmod +x "${RUNNER_TEMP}/appimagetool"
       - env:
           APPIMAGETOOL: ${{ runner.temp }}/appimagetool
+          OPENSCREEN_GOOGLE_CLIENT_ID: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_ID }}
+          OPENSCREEN_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_SECRET }}
+          OPENSCREEN_ENABLE_YOUTUBE_SHARE: ${{ vars.OPENSCREEN_ENABLE_YOUTUBE_SHARE || '0' }}
         run: bash native/linux/scripts/package-linux-native.sh
       - uses: actions/upload-artifact@v7
         with:

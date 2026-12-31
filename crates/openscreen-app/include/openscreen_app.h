@@ -11,6 +11,7 @@ extern "C" {
 
 typedef struct OsMcpRuntime OsMcpRuntime;
 typedef struct OsAcpController OsAcpController;
+typedef struct OsShareJob OsShareJob;
 
 const char *os_app_version(void);
 
@@ -402,6 +403,51 @@ struct OsStatus os_app_latest_recording_path(
     const char *recordings_dir_ptr,
     size_t recordings_dir_len,
     struct OsOwnedStr *out_path);
+
+struct OsStatus os_app_share_status_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *vault_json_ptr,
+    size_t vault_json_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_share_default_quick_export_path(
+    const char *exports_root_ptr,
+    size_t exports_root_len,
+    const char *title_ptr,
+    size_t title_len,
+    const char *format_ptr,
+    size_t format_len,
+    struct OsOwnedStr *out_path);
+struct OsStatus os_app_share_youtube_description(
+    const struct OsDocument *doc,
+    struct OsOwnedStr *out_desc);
+struct OsStatus os_app_share_import_oauth_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *src_path_ptr,
+    size_t src_path_len,
+    struct OsOwnedStr *out_client_id);
+struct OsStatus os_app_share_history_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_share_revoke_json(
+    const char *vault_json_ptr,
+    size_t vault_json_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_share_job_start(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *vault_json_ptr,
+    size_t vault_json_len,
+    const char *req_json_ptr,
+    size_t req_json_len,
+    struct OsShareJob **out_job);
+struct OsStatus os_app_share_job_poll_json(
+    const struct OsShareJob *job,
+    struct OsOwnedStr *out_json);
+void os_app_share_job_cancel(const struct OsShareJob *job);
+void os_app_share_job_destroy(struct OsShareJob *job);
 
 #ifdef __cplusplus
 }

@@ -13,13 +13,13 @@
 //!   written in plaintext JSON on disk.
 //! - **Local share history** persisted atomically in `<configDir>/share-history.json`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -317,6 +317,22 @@ impl ExportRenderFingerprint {
     }
 }
 
+/// Returns `(file_size_bytes, modified_nanos_since_epoch)` for a regular file so smart-cache
+/// reuse and retry-after-permission-failure can detect external modifications on disk.
+pub fn file_identity_stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), mtime_nanos))
+}
+
 /// Returns true iff `last_path` still exists on disk AND was produced with the exact same
 /// document and export settings as `current`.
 pub fn can_reuse_export(
@@ -324,13 +340,35 @@ pub fn can_reuse_export(
     last_fingerprint: Option<&ExportRenderFingerprint>,
     last_path: Option<&Path>,
 ) -> bool {
+    can_reuse_export_verified(current, last_fingerprint, last_path, None)
+}
+
+/// Same as [`can_reuse_export`], and when `expected_file_stamp` is `Some`, also verifies that
+/// the cached file's on-disk size and modification timestamp have not changed since render.
+pub fn can_reuse_export_verified(
+    current: &ExportRenderFingerprint,
+    last_fingerprint: Option<&ExportRenderFingerprint>,
+    last_path: Option<&Path>,
+    expected_file_stamp: Option<(u64, u128)>,
+) -> bool {
     let Some(prev) = last_fingerprint else {
         return false;
     };
     if prev != current {
         return false;
     }
-    last_path.is_some_and(|p| p.is_file())
+    let Some(path) = last_path else {
+        return false;
+    };
+    let Some(actual_stamp) = file_identity_stamp(path) else {
+        return false;
+    };
+    if let Some(expected) = expected_file_stamp {
+        if actual_stamp != expected {
+            return false;
+        }
+    }
+    true
 }
 
 /// Builds a collision-free path under `<exports_root>` for frictionless destinations
@@ -933,6 +971,35 @@ pub fn save_provider_tokens(
 /// response arriving after an explicit unlink on the same store can never resurrect deleted
 /// credentials.
 static GOOGLE_VAULT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Preserves `(file_id, web_view_link)` for Drive uploads whose binary PUT succeeded but whose
+/// `POST /permissions` failed, keyed by `(canonical_path, size, mtime_nanos, account_tag)`, so
+/// clicking Retry completes link sharing on the existing uploaded file instead of uploading a
+/// duplicate copy, while switching Google accounts automatically misses the cache.
+type PendingDriveKey = (PathBuf, u64, u128, String);
+static PENDING_DRIVE_PERMISSIONS: OnceLock<Mutex<HashMap<PendingDriveKey, (String, String)>>> =
+    OnceLock::new();
+
+fn pending_drive_permissions() -> &'static Mutex<HashMap<PendingDriveKey, (String, String)>> {
+    PENDING_DRIVE_PERMISSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pending_drive_file_key(
+    path: &Path,
+    store: &dyn SecretStore,
+    access_token: &str,
+) -> Option<PendingDriveKey> {
+    let (sz, mt) = file_identity_stamp(path)?;
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let identity_secret = load_provider_tokens(store, ShareProvider::GoogleDrive)
+        .ok()
+        .flatten()
+        .and_then(|t| t.refresh_token.filter(|r| !r.is_empty()))
+        .unwrap_or_else(|| access_token.to_string());
+    let digest = sha256_bytes(identity_secret.as_bytes());
+    let account_tag: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    Some((canon, sz, mt, account_tag))
+}
 
 fn save_refreshed_provider_tokens_checked(
     store: &dyn SecretStore,
@@ -1651,82 +1718,108 @@ fn upload_to_google_drive(
         bail!("Cannot share an empty file");
     }
 
-    on_progress(ShareProgress::Initiating);
-    let file_name = req
-        .file_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("{}.mp4", req.title.trim()));
-    let meta_body = serde_json::to_vec(&serde_json::json!({
-        "name": file_name,
-        "mimeType": req.mime_type,
-    }))?;
-    let len_str = total_bytes.to_string();
+    let pending_key = pending_drive_file_key(&req.file_path, store, &access_token);
+    let reused_pending = pending_key.as_ref().and_then(|k| {
+        pending_drive_permissions()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(k).cloned())
+    });
 
-    let (active_token, session_uri) = initiate_with_401_recovery(
-        endpoints,
-        client,
-        store,
-        ShareProvider::GoogleDrive,
-        access_token,
-        cancel,
-        |tok| {
-            let auth_hdr = format!("Bearer {tok}");
-            let init = http_exchange(
-                "POST",
-                &endpoints.drive_upload_url,
-                &[
-                    ("Authorization", auth_hdr.as_str()),
-                    ("Content-Type", "application/json; charset=UTF-8"),
-                    ("X-Upload-Content-Type", req.mime_type.as_str()),
-                    ("X-Upload-Content-Length", len_str.as_str()),
-                ],
-                Some(&meta_body),
-                Duration::from_secs(30),
-            )?;
-            if init.status == 401 {
-                return Ok(UploadInitOutcome::Unauthorized);
+    let (active_token, file_id, web_view_link) = if let Some((existing_id, existing_url)) =
+        reused_pending
+    {
+        (access_token, existing_id, existing_url)
+    } else {
+        on_progress(ShareProgress::Initiating);
+        let file_name = req
+            .file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("{}.mp4", req.title.trim()));
+        let meta_body = serde_json::to_vec(&serde_json::json!({
+            "name": file_name,
+            "mimeType": req.mime_type,
+        }))?;
+        let len_str = total_bytes.to_string();
+
+        let (active_token, session_uri) = initiate_with_401_recovery(
+            endpoints,
+            client,
+            store,
+            ShareProvider::GoogleDrive,
+            access_token,
+            cancel,
+            |tok| {
+                let auth_hdr = format!("Bearer {tok}");
+                let init = http_exchange(
+                    "POST",
+                    &endpoints.drive_upload_url,
+                    &[
+                        ("Authorization", auth_hdr.as_str()),
+                        ("Content-Type", "application/json; charset=UTF-8"),
+                        ("X-Upload-Content-Type", req.mime_type.as_str()),
+                        ("X-Upload-Content-Length", len_str.as_str()),
+                    ],
+                    Some(&meta_body),
+                    Duration::from_secs(30),
+                )?;
+                if init.status == 401 {
+                    return Ok(UploadInitOutcome::Unauthorized);
+                }
+                if !(200..300).contains(&init.status) {
+                    bail!(
+                        "Google Drive upload init failed (HTTP {}): {}",
+                        init.status,
+                        truncate_error(&String::from_utf8_lossy(&init.body))
+                    );
+                }
+                let uri = init
+                    .location
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Google Drive did not return a resumable upload Location URL")
+                    })?;
+                Ok(UploadInitOutcome::SessionUri(uri))
+            },
+        )?;
+
+        let final_resp = upload_file_resumable_chunks(
+            &session_uri,
+            &req.file_path,
+            &req.mime_type,
+            total_bytes,
+            cancel,
+            on_progress,
+        )?;
+
+        let val: serde_json::Value = serde_json::from_slice(&final_resp.body)
+            .context("Invalid JSON returned by Google Drive after upload")?;
+        let file_id = val
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Google Drive response missing file id"))?
+            .to_string();
+        let web_view_link = val
+            .get("webViewLink")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("https://drive.google.com/file/d/{file_id}/view"));
+
+        // Persist the uploaded file_id before attempting `POST /permissions` so a transient
+        // permission failure or late cancel allows Retry to finish link sharing without
+        // uploading a duplicate file.
+        if let Some(ref key) = pending_key {
+            if let Ok(mut map) = pending_drive_permissions().lock() {
+                map.insert(key.clone(), (file_id.clone(), web_view_link.clone()));
             }
-            if !(200..300).contains(&init.status) {
-                bail!(
-                    "Google Drive upload init failed (HTTP {}): {}",
-                    init.status,
-                    truncate_error(&String::from_utf8_lossy(&init.body))
-                );
-            }
-            let uri = init
-                .location
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Google Drive did not return a resumable upload Location URL")
-                })?;
-            Ok(UploadInitOutcome::SessionUri(uri))
-        },
-    )?;
-
-    let final_resp = upload_file_resumable_chunks(
-        &session_uri,
-        &req.file_path,
-        &req.mime_type,
-        total_bytes,
-        cancel,
-        on_progress,
-    )?;
-
-    if cancel.load(Ordering::Acquire) {
-        bail!("Upload cancelled before enabling link sharing (private file uploaded to Drive)");
-    }
-
-    let val: serde_json::Value = serde_json::from_slice(&final_resp.body)
-        .context("Invalid JSON returned by Google Drive after upload")?;
-    let file_id = val
-        .get("id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Google Drive response missing file id"))?
-        .to_string();
+        }
+        (active_token, file_id, web_view_link)
+    };
 
     if cancel.load(Ordering::Acquire) {
         bail!("Upload cancelled before enabling link sharing (private file uploaded to Drive)");
@@ -1812,16 +1905,15 @@ fn upload_to_google_drive(
         );
     }
 
-    let url = val
-        .get("webViewLink")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("https://drive.google.com/file/d/{file_id}/view"));
+    if let Some(ref key) = pending_key {
+        if let Ok(mut map) = pending_drive_permissions().lock() {
+            map.remove(key);
+        }
+    }
 
     Ok(ShareOutcome {
         provider: ShareProvider::GoogleDrive,
-        url,
+        url: web_view_link,
         remote_id: file_id,
         title: req.title.clone(),
         bytes: total_bytes,
@@ -4233,6 +4325,118 @@ mod tests {
                 .unwrap()
                 .access_token,
             "fresh-perm-acc"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drive_permissions_failure_retry_reuses_uploaded_file_id_without_reuploading() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let base_srv = base.clone();
+
+        let put_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let put_cnt = Arc::clone(&put_count);
+        let perm_attempt = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let perm_att = Arc::clone(&perm_attempt);
+
+        // Attempt 1: POST /upload/drive -> PUT /put/reuse -> POST /permissions (503 fails)
+        // Attempt 2 (Retry): goes STRAIGHT to POST /permissions (200 OK) with ZERO second PUT!
+        let srv = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (head, _) = read_http_request(&mut stream);
+                let first = head.lines().next().unwrap_or("");
+                let resp = if first.starts_with("POST /upload/drive") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nLocation: {base_srv}/put/reuse\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else if first.starts_with("PUT /put/reuse") {
+                    put_cnt.fetch_add(1, Ordering::SeqCst);
+                    let b = r#"{"id":"drv_reuse_id","webViewLink":"https://drive.google.com/file/d/drv_reuse_id/view"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if first.starts_with("POST /drive/files/drv_reuse_id/permissions") {
+                    let n = perm_att.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    } else {
+                        let b = r#"{"id":"anyoneWithLink"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    }
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-perm-retry-test-{}",
+            openscreen_core::store::next_unique_id("r")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(GOOGLE_OAUTH_CLIENT_FILE),
+            r#"{"installed":{"client_id":"cid","client_secret":"csec"}}"#,
+        )
+        .unwrap();
+        let video_path = dir.join("clip.mp4");
+        fs::write(&video_path, vec![0x77u8; 512]).unwrap();
+
+        let store = InMemorySecretStore::new();
+        save_provider_tokens(
+            &store,
+            ShareProvider::GoogleDrive,
+            &GoogleOAuthTokens {
+                access_token: "drive-acc".into(),
+                refresh_token: Some("drive-ref".into()),
+                expires_at_epoch_sec: 9_999_999_999,
+                scopes: BTreeSet::from([GOOGLE_DRIVE_SCOPE.to_string()]),
+            },
+        )
+        .unwrap();
+
+        let endpoints = ShareEndpoints::from_loopback_base_url(&base).unwrap();
+        let req = ShareRequest::for_file(ShareProvider::GoogleDrive, video_path, "Clip", "");
+        let err1 = publish_export(
+            &dir,
+            &store,
+            &req,
+            &endpoints,
+            |_| panic!("should not launch browser"),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err1:#}").contains("503"), "err1={err1:#}");
+
+        let ok2 = publish_export(
+            &dir,
+            &store,
+            &req,
+            &endpoints,
+            |_| panic!("should not launch browser"),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        srv.join().unwrap();
+
+        assert_eq!(ok2.url, "https://drive.google.com/file/d/drv_reuse_id/view");
+        assert_eq!(
+            put_count.load(Ordering::SeqCst),
+            1,
+            "Retry must finish POST /permissions on drv_reuse_id without uploading a second copy"
         );
         let _ = fs::remove_dir_all(&dir);
     }

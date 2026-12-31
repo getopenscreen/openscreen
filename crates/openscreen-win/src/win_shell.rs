@@ -4433,6 +4433,8 @@ impl Win32PilotSession {
                 let share_vault = open_native_vault();
                 self.ctx.state.refresh_google_share_status(share_vault.as_ref());
                 if let Some(out_p) = job.last_output_path.take() {
+                    self.ctx.state.export_last_file_stamp =
+                        openscreen_app::sharing::file_identity_stamp(&out_p);
                     self.ctx.state.export_last_output_path = Some(out_p);
                 }
                 if !was_cancel_pending {

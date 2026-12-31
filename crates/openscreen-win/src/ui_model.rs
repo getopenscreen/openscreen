@@ -4767,6 +4767,7 @@ pub struct EditorPilotState {
     pub export_destination: openscreen_app::sharing::ExportDestination,
     pub export_pending_destination: Option<openscreen_app::sharing::ExportDestination>,
     pub export_last_fingerprint: Option<openscreen_app::sharing::ExportRenderFingerprint>,
+    pub export_last_file_stamp: Option<(u64, u128)>,
     pub share_phase: SharePhase,
     pub share_provider: Option<openscreen_app::sharing::ShareProvider>,
     pub share_uploaded_bytes: u64,
@@ -5542,6 +5543,7 @@ impl EditorPilotState {
             export_destination: openscreen_app::sharing::ExportDestination::LocalFile,
             export_pending_destination: None,
             export_last_fingerprint: None,
+            export_last_file_stamp: None,
             share_phase: SharePhase::Idle,
             share_provider: None,
             share_uploaded_bytes: 0,
@@ -7282,10 +7284,11 @@ impl EditorPilotState {
     }
 
     pub fn can_reuse_current_export(&self) -> bool {
-        openscreen_app::sharing::can_reuse_export(
+        openscreen_app::sharing::can_reuse_export_verified(
             &self.current_export_fingerprint(),
             self.export_last_fingerprint.as_ref(),
             self.export_last_output_path.as_deref(),
+            self.export_last_file_stamp,
         )
     }
 

@@ -169,19 +169,43 @@ public struct CachedExportRender: Equatable, Sendable {
     public let videoDurationSec: Double
     public let wallDurationSec: Double
     public let fileSizeBytes: UInt64
+    public let fileModifiedAt: Date?
 
     public init(
         fingerprint: ExportRenderFingerprint,
         url: URL,
         videoDurationSec: Double,
         wallDurationSec: Double,
-        fileSizeBytes: UInt64
+        fileSizeBytes: UInt64,
+        fileModifiedAt: Date? = nil
     ) {
         self.fingerprint = fingerprint
         self.url = url
         self.videoDurationSec = videoDurationSec
         self.wallDurationSec = wallDurationSec
         self.fileSizeBytes = fileSizeBytes
+        self.fileModifiedAt = fileModifiedAt
+            ?? ((try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date)
+    }
+
+    public func matchesDiskFile(
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> Bool {
+        guard fileExists(url.path) else { return false }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return true
+        }
+        if fileSizeBytes > 0,
+           let actualSize = attrs[.size] as? UInt64,
+           actualSize != fileSizeBytes {
+            return false
+        }
+        if let expectedMod = fileModifiedAt,
+           let actualMod = attrs[.modificationDate] as? Date,
+           abs(actualMod.timeIntervalSince(expectedMod)) > 0.001 {
+            return false
+        }
+        return true
     }
 }
 
@@ -549,6 +573,8 @@ public final class NativeExportCoordinator: ObservableObject {
     private weak var activeShareServices: AppServicesStore?
     private var activeShareUnlinkGeneration: UInt64 = 0
     private var activeShareJobOrder: UInt64 = 0
+    private var activeShareProvider: ShareProviderDTO?
+    private var lastCommittedCache: CachedExportRender?
 
     public init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
@@ -586,8 +612,14 @@ public final class NativeExportCoordinator: ObservableObject {
         controller: AppDocumentController? = nil,
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) -> CachedExportRender? {
+        if let committed = lastCommittedCache,
+           committed.fingerprint == fingerprint,
+           committed.matchesDiskFile(fileExists: fileExists) {
+            return committed
+        }
         if let localFP = lastRenderFingerprint,
            let localURL = lastCachedURL,
+           lastCommittedCache == nil,
            ExportRenderFingerprint.canReuse(
                current: fingerprint,
                lastFingerprint: localFP,
@@ -603,12 +635,8 @@ public final class NativeExportCoordinator: ObservableObject {
             )
         }
         if let cached = controller?.lastExportCache,
-           ExportRenderFingerprint.canReuse(
-               current: fingerprint,
-               lastFingerprint: cached.fingerprint,
-               lastURL: cached.url,
-               fileExists: fileExists
-           ) {
+           cached.fingerprint == fingerprint,
+           cached.matchesDiskFile(fileExists: fileExists) {
             return cached
         }
         return nil
@@ -674,8 +702,10 @@ public final class NativeExportCoordinator: ObservableObject {
         let services = activeShareServices
         let expectedUnlinkGen = activeShareUnlinkGeneration
         let expectedJobOrder = activeShareJobOrder
+        let jobProvider = activeShareProvider
         activeShareJob = nil
         activeShareServices = nil
+        activeShareProvider = nil
         sharePollTask?.cancel()
         sharePollTask = nil
         guard let job else { return }
@@ -683,8 +713,8 @@ public final class NativeExportCoordinator: ObservableObject {
         guard let services else { return }
         // Drain the cancelled job to its terminal snapshot off the main actor so any OAuth
         // token additions/refreshes/deletions performed before cancellation persist to Keychain
-        // (unless the user unlinked Google or a newer job already saved credentials) without
-        // touching dismissed UI or clipboard.
+        // (unless the user unlinked Google or a newer job for the same provider saved credentials)
+        // without touching dismissed UI or clipboard.
         Task.detached(priority: .utility) {
             for _ in 0..<250 {
                 guard let snap = try? job.poll() else { break }
@@ -695,7 +725,8 @@ public final class NativeExportCoordinator: ObservableObject {
                                 updatedVault: snap.updatedVault,
                                 deletedVaultKeys: snap.deletedVaultKeys,
                                 expectedUnlinkGeneration: expectedUnlinkGen,
-                                jobOrder: expectedJobOrder
+                                jobOrder: expectedJobOrder,
+                                provider: jobProvider
                             )
                         }
                     }
@@ -928,6 +959,7 @@ public final class NativeExportCoordinator: ObservableObject {
             activeShareServices = services
             activeShareUnlinkGeneration = unlinkGen
             activeShareJobOrder = jobOrder
+            activeShareProvider = provider
 
             sharePollTask = Task { @MainActor [weak self, weak services] in
                 while !Task.isCancelled {
@@ -951,7 +983,8 @@ public final class NativeExportCoordinator: ObservableObject {
                                     updatedVault: snap.updatedVault,
                                     deletedVaultKeys: snap.deletedVaultKeys,
                                     expectedUnlinkGeneration: unlinkGen,
-                                    jobOrder: jobOrder
+                                    jobOrder: jobOrder,
+                                    provider: provider
                                 )
                             } else {
                                 services?.refreshShareStatus()
@@ -971,6 +1004,7 @@ public final class NativeExportCoordinator: ObservableObject {
                             }
                             self.activeShareJob = nil
                             self.activeShareServices = nil
+                            self.activeShareProvider = nil
                             self.sharePollTask = nil
                             return
                         }
@@ -980,6 +1014,7 @@ public final class NativeExportCoordinator: ObservableObject {
                         self.shareErrorMessage = error.localizedDescription
                         self.activeShareJob = nil
                         self.activeShareServices = nil
+                        self.activeShareProvider = nil
                         self.sharePollTask = nil
                         return
                     }
@@ -1104,13 +1139,15 @@ public final class NativeExportCoordinator: ObservableObject {
                     self.exportedURL = destinationURL
                     self.lastRenderFingerprint = effectiveFingerprint
                     self.lastCachedURL = destinationURL
-                    controller?.lastExportCache = CachedExportRender(
+                    let committed = CachedExportRender(
                         fingerprint: effectiveFingerprint,
                         url: destinationURL,
                         videoDurationSec: self.lastVideoDurationSec,
                         wallDurationSec: elapsed,
                         fileSizeBytes: bytes
                     )
+                    self.lastCommittedCache = committed
+                    controller?.lastExportCache = committed
                     self.recordSuccessfulExport()
                     self.statusText = LocalizationManager.shared.string("export.complete")
                     self.activeRender = nil

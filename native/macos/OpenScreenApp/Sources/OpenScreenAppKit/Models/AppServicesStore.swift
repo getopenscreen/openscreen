@@ -1694,12 +1694,13 @@ public final class AppServicesStore: ObservableObject {
     public private(set) var lastShareUnlinkError: String?
     public private(set) var lastShareVaultSyncError: String?
     private var nextShareJobOrder: UInt64 = 0
-    private var latestAppliedShareJobOrder: UInt64 = 0
+    private var latestAppliedShareJobOrderByProvider: [ShareProviderDTO: UInt64] = [:]
+    private var latestAppliedShareJobOrderGlobal: UInt64 = 0
     private var pendingShareVaultUpdates: [String: String] = [:]
     private var pendingShareVaultDeletes: Set<String> = []
 
     /// Mint a monotonically increasing share-job order token alongside the current unlink
-    /// generation so unlink invalidation and job-order superseding stay strictly independent.
+    /// generation so unlink invalidation and per-provider job ordering stay strictly independent.
     public func beginShareJobSession() -> (jobOrder: UInt64, unlinkGeneration: UInt64) {
         nextShareJobOrder &+= 1
         return (nextShareJobOrder, shareUnlinkGeneration)
@@ -1711,7 +1712,8 @@ public final class AppServicesStore: ObservableObject {
         deletedVaultKeys: [String],
         to store: SecretStoreProtocol? = nil,
         expectedUnlinkGeneration: UInt64? = nil,
-        jobOrder: UInt64? = nil
+        jobOrder: UInt64? = nil,
+        provider: ShareProviderDTO? = nil
     ) -> Bool {
         if let expected = expectedUnlinkGeneration, expected != shareUnlinkGeneration {
             // An explicit unlink occurred after this share job started; never write stale
@@ -1719,11 +1721,15 @@ public final class AppServicesStore: ObservableObject {
             refreshShareStatus(from: store)
             return true
         }
-        if let order = jobOrder, order < latestAppliedShareJobOrder {
-            // A newer share job already applied its credential delta; skip overwriting it with
-            // an older cancelled job's drained snapshot.
-            refreshShareStatus(from: store)
-            return true
+        if let order = jobOrder {
+            let latestOrder = provider.map { latestAppliedShareJobOrderByProvider[$0] ?? 0 }
+                ?? latestAppliedShareJobOrderGlobal
+            if order < latestOrder {
+                // A newer share job for the same provider already applied its credential delta;
+                // skip overwriting it with an older cancelled job's drained snapshot.
+                refreshShareStatus(from: store)
+                return true
+            }
         }
         let target = store ?? secretStore
         // Merge any previously failed pending updates/deletes so transient Keychain errors
@@ -1767,9 +1773,14 @@ public final class AppServicesStore: ObservableObject {
 
         pendingShareVaultUpdates = nextFailedUpdates
         pendingShareVaultDeletes = nextFailedDeletes
-        if let order = jobOrder, (!updatedVault.isEmpty || !deletedVaultKeys.isEmpty),
-           order > latestAppliedShareJobOrder {
-            latestAppliedShareJobOrder = order
+        if let order = jobOrder, (!updatedVault.isEmpty || !deletedVaultKeys.isEmpty) {
+            if let provider {
+                if order > (latestAppliedShareJobOrderByProvider[provider] ?? 0) {
+                    latestAppliedShareJobOrderByProvider[provider] = order
+                }
+            } else if order > latestAppliedShareJobOrderGlobal {
+                latestAppliedShareJobOrderGlobal = order
+            }
         }
         if let firstError {
             lastShareVaultSyncError = "Could not save sharing credentials to Keychain: \(firstError.localizedDescription)"

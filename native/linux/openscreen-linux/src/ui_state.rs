@@ -1286,6 +1286,8 @@ pub struct ExportDialogState {
     #[serde(skip)]
     pub last_render_path: Option<std::path::PathBuf>,
     #[serde(skip)]
+    pub last_render_file_stamp: Option<(u64, u128)>,
+    #[serde(skip)]
     pub last_render_video_duration_ms: u64,
     #[serde(skip)]
     pub last_render_wall_ms: u64,
@@ -1315,6 +1317,7 @@ impl Default for ExportDialogState {
             exporting: false,
             last_render_fingerprint: None,
             last_render_path: None,
+            last_render_file_stamp: None,
             last_render_video_duration_ms: 0,
             last_render_wall_ms: 0,
         }
@@ -1421,10 +1424,11 @@ impl ExportDialogState {
     }
 
     pub fn can_reuse_render(&self, doc: &AxcutDocument) -> bool {
-        openscreen_app::sharing::can_reuse_export(
+        openscreen_app::sharing::can_reuse_export_verified(
             &self.current_render_fingerprint(doc),
             self.last_render_fingerprint.as_ref(),
             self.last_render_path.as_deref(),
+            self.last_render_file_stamp,
         )
     }
 
@@ -1435,6 +1439,7 @@ impl ExportDialogState {
         video_duration_s: f64,
         wall_s: f64,
     ) {
+        self.last_render_file_stamp = openscreen_app::sharing::file_identity_stamp(&path);
         self.last_render_fingerprint = Some(fingerprint);
         self.last_render_path = Some(path);
         self.last_render_video_duration_ms = (video_duration_s.max(0.0) * 1000.0).round() as u64;

@@ -1916,7 +1916,8 @@ pub fn build_export_dialog_with_sharing(
         });
     }
 
-    let show_error_overlay: Rc<dyn Fn(&str, &str, bool, bool)> = {
+    type ErrorOverlayCallback = Rc<dyn Fn(&str, &str, bool, bool)>;
+    let show_error_overlay: ErrorOverlayCallback = {
         let scrim = overlay_scrim.clone();
         let stack = overlay_stack.clone();
         let ov_title = overlay_title_lbl.clone();

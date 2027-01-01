@@ -1956,10 +1956,40 @@ pub enum HudPopoverKind {
     LanguageMenu,
 }
 
+pub use crate::win_design::HudGlassTheme;
+
+/// Live global-hotkey display labels synced from `ShortcutMap` for HUD tooltips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudShortcutHints {
+    pub start_recording: String,
+    pub stop_recording: String,
+    pub pause_resume: String,
+    pub add_marker: String,
+}
+
+impl Default for HudShortcutHints {
+    fn default() -> Self {
+        Self {
+            start_recording: "Shift+Alt+R".to_string(),
+            stop_recording: "Shift+Alt+S".to_string(),
+            pause_resume: "Shift+Alt+P".to_string(),
+            add_marker: "Shift+Alt+M".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudSettingsTab {
+    #[default]
+    Devices,
+    General,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HudPopoverAction {
     Close,
     SwitchSourceTab(HudSourceTab),
+    SwitchSettingsTab(HudSettingsTab),
     RefreshSources,
     SelectSource(usize),
     SelectMic(usize),
@@ -1969,6 +1999,11 @@ pub enum HudPopoverAction {
     ToggleAutoZoom,
     ToggleKeystrokes,
     ToggleEchoCancellation,
+    CycleHudTheme,
+    ToggleBarLayout,
+    OpenLanguageMenuFromSettings,
+    OpenGlobalHotkeys,
+    HideHudFromSettings,
     CheckForUpdates,
     SelectLocale(String),
 }
@@ -1982,6 +2017,7 @@ pub enum HudPopoverItemKind {
     RadioRow,
     ToggleRow,
     QualityChip,
+    ActionRow { use_arrow: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2064,6 +2100,7 @@ pub struct HudPilotState {
     pub managed_install_channel: bool,
     pub marker_count: usize,
     pub source_chosen: bool,
+    pub source_is_window: bool,
     pub notes_open: bool,
     pub source_label: String,
     pub locale_label: String,
@@ -2122,6 +2159,18 @@ pub struct HudPilotState {
     pub pre_vertical_bar_pos: Option<(f32, f32)>,
     /// Live Windows OS accessibility preferences (`EnableTransparency` / `SPI_GETHIGHCONTRAST`).
     pub accessibility: AccessibilityPrefs,
+    /// `true` when sampled desktop pixels behind the HUD bar are dark (luminance < 0.45).
+    pub adaptive_dark_backdrop: bool,
+    /// `true` while dragging the bar (renders magnetic center snap guide).
+    pub is_dragging: bool,
+    /// `true` once smart tooltip delay (`250ms` cold, `0ms` warm sibling) has elapsed.
+    pub tooltip_visible: bool,
+    /// Active capsule tab inside the Settings popover (`Devices` default | `General`).
+    pub settings_tab: HudSettingsTab,
+    /// User-selected glass preset (`Adaptive` default | `SolidWhite` | `LiquidWhite`).
+    pub glass_theme: HudGlassTheme,
+    /// Live global-hotkey labels sourced from `ShortcutMap` (shown only on actions with real bindings).
+    pub shortcut_hints: HudShortcutHints,
 }
 
 impl HudPilotState {
@@ -2179,6 +2228,7 @@ impl HudPilotState {
             managed_install_channel: false,
             marker_count: 0,
             source_chosen: false,
+            source_is_window: false,
             notes_open: false,
             source_label: "Screen".into(),
             locale_label: "EN".into(),
@@ -2230,6 +2280,12 @@ impl HudPilotState {
             bar_pinned: false,
             pre_vertical_bar_pos: None,
             accessibility: AccessibilityPrefs::default(),
+            adaptive_dark_backdrop: false,
+            is_dragging: false,
+            tooltip_visible: false,
+            settings_tab: HudSettingsTab::Devices,
+            glass_theme: HudGlassTheme::Adaptive,
+            shortcut_hints: HudShortcutHints::default(),
         };
         hud.recompute_layout();
         hud
@@ -2308,7 +2364,7 @@ impl HudPilotState {
             return None;
         }
         let pr = self.popover_rect?;
-        let header_h = 38.0_f32;
+        let header_h = 74.0_f32;
         let footer_h = self.device_settings_footer_reserve();
         Some(RectF {
             x: pr.x + 2.0,
@@ -2486,30 +2542,30 @@ impl HudPilotState {
         self.reanchor_canvas_in_work_area(work);
     }
 
-    /// Pivot Horizontal ↔ Vertical IN PLACE around the orientation toggle button, clamping the
-    /// resulting pill cleanly inside `work` (no teleport, no off-screen clipping at 720p!).
+    /// Pivot Horizontal ↔ Vertical IN PLACE around the bar center (present in both layouts),
+    /// clamping the resulting pill cleanly inside `work` (no teleport, no off-screen clipping at 720p!).
     pub fn toggle_orientation_in_place(&mut self, work: RectF, margin: f32) {
         if !self.vertical_layout {
             // Leaving horizontal mode: remember where the horizontal bar sat so toggling back
             // restores it instead of jumping upward from a clamped vertical pivot (`hud_05`).
             let saved_h = (self.bar_rect.x, self.bar_rect.y);
-            let pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-            let pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+            let pivot_x = self.bar_rect.x + self.bar_rect.width * 0.5;
+            let pivot_y = self.bar_rect.y + self.bar_rect.height * 0.5;
             self.bounds.width = HUD_CANVAS_W.min(work.width.max(320.0));
             self.bounds.height = HUD_CANVAS_H.min(work.height.max(240.0));
             self.vertical_layout = true;
             self.bar_pinned = false;
             self.recompute_layout();
-            let new_pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-            let new_pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+            let new_pivot_x = self.bar_rect.x + self.bar_rect.width * 0.5;
+            let new_pivot_y = self.bar_rect.y + self.bar_rect.height * 0.5;
             let target_x = self.bar_rect.x + (pivot_x - new_pivot_x);
             let target_y = self.bar_rect.y + (pivot_y - new_pivot_y);
             self.move_bar_to_screen(target_x, target_y, work, margin);
             self.pre_vertical_bar_pos = Some(saved_h);
         } else {
             let restore = self.pre_vertical_bar_pos.take();
-            let pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-            let pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+            let pivot_x = self.bar_rect.x + self.bar_rect.width * 0.5;
+            let pivot_y = self.bar_rect.y + self.bar_rect.height * 0.5;
             self.bounds.width = HUD_CANVAS_W.min(work.width.max(320.0));
             self.bounds.height = HUD_CANVAS_H.min(work.height.max(240.0));
             self.vertical_layout = false;
@@ -2518,8 +2574,8 @@ impl HudPilotState {
             let (target_x, target_y) = if let Some((hx, hy)) = restore {
                 (hx, hy)
             } else {
-                let new_pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-                let new_pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+                let new_pivot_x = self.bar_rect.x + self.bar_rect.width * 0.5;
+                let new_pivot_y = self.bar_rect.y + self.bar_rect.height * 0.5;
                 (
                     self.bar_rect.x + (pivot_x - new_pivot_x),
                     self.bar_rect.y + (pivot_y - new_pivot_y),
@@ -2563,16 +2619,16 @@ impl HudPilotState {
             && !self.managed_install_channel;
 
         if !self.vertical_layout {
-            let src_extra = if self.source_chosen || self.source_label.chars().count() > 6 {
-                let extra_chars = self.source_label.chars().count().saturating_sub(6) as f32;
-                (18.0 + extra_chars * 6.5).clamp(18.0, 56.0)
+            // Compact Full-Pill Adaptive Smart Glass horizontal layout:
+            // Idle:      [Screen ▾] | [Sys] [Mic] [Cam] [Eye?] [Cursor] | [●] [Studio] [Notes] [⚙️] [×]
+            // Recording: [Screen ▾] | [Sys] [Mic] [Cam] [Eye?] [Cursor] | [■ 00:00] [⏸] [↺] [Notes] [⚙️] [×]
+            // Empty padding anywhere inside `bar_rect` drags the bar with silent center snap.
+            let cam_extra = if show_cam_eye { 41.0 } else { 0.0 };
+            let bar_w = if active_take {
+                540.0 + cam_extra
             } else {
-                0.0
+                453.0 + cam_extra
             };
-            let cam_extra = if show_cam_eye { 34.0 } else { 0.0 };
-            let rec_extra = if active_take { 148.0 } else { 0.0 };
-            let upd_extra = if show_update { 108.0 } else { 0.0 };
-            let bar_w = 666.0 + src_extra + cam_extra + rec_extra + upd_extra;
             let bar_h = 54.0;
             let (bx, by) = if self.bar_pinned && prev_bar.width > 0.0 {
                 (prev_bar.x.round(), prev_bar.y.round())
@@ -2589,71 +2645,60 @@ impl HudPilotState {
                 divs.push(RectF { x: bx + rel_x, y: div_y, width: 1.0, height: 20.0 });
             };
 
-            self.drag_btn = RectF { x: bx + 12.0, y: by + 10.0, width: 28.0, height: 34.0 };
-            push_div(&mut self.dividers, 46.5);
-            self.layout_toggle_btn = RectF { x: bx + 52.0, y: by + 10.0, width: 32.0, height: 34.0 };
-            self.source_btn =
-                RectF { x: bx + 90.0, y: by + 10.0, width: 88.0 + src_extra, height: 34.0 };
-            push_div(&mut self.dividers, 186.5 + src_extra);
-            self.sys_audio_btn =
-                RectF { x: bx + 194.0 + src_extra, y: by + 10.0, width: 32.0, height: 34.0 };
+            let btn_y = by + 9.0;
+            self.drag_btn = zero;
+            self.layout_toggle_btn = zero;
+            self.device_group_rect = zero;
+            self.update_btn = zero;
+            self.locale_btn = zero;
+            self.hide_btn = zero;
 
-            let dg_w = 106.0 + cam_extra;
-            self.device_group_rect =
-                RectF { x: bx + 235.0 + src_extra, y: by + 8.0, width: dg_w, height: 38.0 };
-            self.mic_btn =
-                RectF { x: bx + 238.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
-            self.camera_btn =
-                RectF { x: bx + 272.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
+            self.source_btn = RectF { x: bx + 9.0, y: btn_y, width: 50.0, height: 36.0 };
+            push_div(&mut self.dividers, 65.5);
+
+            self.sys_audio_btn = RectF { x: bx + 72.0, y: btn_y, width: 36.0, height: 36.0 };
+            self.mic_btn = RectF { x: bx + 113.0, y: btn_y, width: 36.0, height: 36.0 };
+            self.camera_btn = RectF { x: bx + 154.0, y: btn_y, width: 36.0, height: 36.0 };
             if show_cam_eye {
-                self.camera_preview_btn =
-                    RectF { x: bx + 306.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.device_settings_btn =
-                    RectF { x: bx + 340.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
+                self.camera_preview_btn = RectF { x: bx + 195.0, y: btn_y, width: 36.0, height: 36.0 };
             } else {
                 self.camera_preview_btn = zero;
-                self.device_settings_btn =
-                    RectF { x: bx + 306.0 + src_extra, y: by + 11.0, width: 32.0, height: 32.0 };
             }
-
-            let ox = src_extra + cam_extra;
-            self.cursor_btn = RectF { x: bx + 349.0 + ox, y: by + 10.0, width: 35.0, height: 34.0 };
-            push_div(&mut self.dividers, 388.5 + ox);
+            self.cursor_btn =
+                RectF { x: bx + 195.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+            push_div(&mut self.dividers, 237.5 + cam_extra);
 
             if active_take {
-                self.record_btn = RectF { x: bx + 394.0 + ox, y: by + 10.0, width: 82.0, height: 34.0 };
+                self.record_btn =
+                    RectF { x: bx + 244.0 + cam_extra, y: btn_y, width: 82.0, height: 36.0 };
                 self.studio_btn = zero;
-                self.pause_btn = RectF { x: bx + 482.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.restart_btn = RectF { x: bx + 516.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.cancel_btn = RectF { x: bx + 550.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.marker_btn = RectF { x: bx + 584.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.notes_btn = RectF { x: bx + 619.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
-                push_div(&mut self.dividers, 658.5 + ox);
-                self.update_btn = zero;
-                self.locale_btn = RectF { x: bx + 666.0 + ox, y: by + 10.0, width: 58.0, height: 34.0 };
-                push_div(&mut self.dividers, 729.5 + ox);
-                self.hide_btn = RectF { x: bx + 734.0 + ox, y: by + 10.0, width: 32.0, height: 34.0 };
-                self.close_btn = RectF { x: bx + 770.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                self.pause_btn =
+                    RectF { x: bx + 331.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.restart_btn =
+                    RectF { x: bx + 372.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.cancel_btn = zero;
+                self.marker_btn = zero;
+                self.notes_btn =
+                    RectF { x: bx + 413.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.device_settings_btn =
+                    RectF { x: bx + 454.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.close_btn =
+                    RectF { x: bx + 495.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
             } else {
-                self.record_btn = RectF { x: bx + 394.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
-                self.studio_btn = RectF { x: bx + 433.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                self.record_btn =
+                    RectF { x: bx + 244.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.studio_btn =
+                    RectF { x: bx + 285.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
                 self.pause_btn = zero;
                 self.restart_btn = zero;
                 self.cancel_btn = zero;
                 self.marker_btn = zero;
-                self.notes_btn = RectF { x: bx + 471.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
-                push_div(&mut self.dividers, 510.5 + ox);
-                if show_update {
-                    self.update_btn =
-                        RectF { x: bx + 518.0 + ox, y: by + 11.0, width: 102.0, height: 32.0 };
-                } else {
-                    self.update_btn = zero;
-                }
-                let uox = ox + upd_extra;
-                self.locale_btn = RectF { x: bx + 518.0 + uox, y: by + 10.0, width: 58.0, height: 34.0 };
-                push_div(&mut self.dividers, 581.5 + uox);
-                self.hide_btn = RectF { x: bx + 586.0 + uox, y: by + 10.0, width: 32.0, height: 34.0 };
-                self.close_btn = RectF { x: bx + 622.0 + uox, y: by + 10.0, width: 34.0, height: 34.0 };
+                self.notes_btn =
+                    RectF { x: bx + 326.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.device_settings_btn =
+                    RectF { x: bx + 367.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.close_btn =
+                    RectF { x: bx + 408.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
             }
             // Mirror horizontal HUD controls for RTL locales (Persian/Arabic) so the floating
             // recording bar flips cleanly right-to-left in lockstep with macOS/Linux (`I18N-RTL-FA`).
@@ -2990,7 +3035,7 @@ impl HudPilotState {
             HudPopoverKind::DeviceSettings => {
                 let rtl = self.is_rtl();
                 let pw = 360.0_f32;
-                let header_h = 38.0_f32;
+                let header_h = 74.0_f32;
                 let mic_rows = mics.len().max(1) as f32;
                 let cam_rows = cams.len().max(1) as f32;
                 let row_h = 24.0_f32;
@@ -3008,14 +3053,19 @@ impl HudPilotState {
                 } else {
                     cam_rows * row_step + 30.0 + pv_h + 8.0
                 };
-                let body_content_h = 20.0
-                    + mic_rows * row_step
-                    + 56.0
-                    + cam_section_h
-                    + if show_auto_zoom { toggle_step } else { 0.0 }
-                    + toggle_step
-                    + if show_aec { toggle_step } else { 0.0 }
-                    + 6.0;
+                let body_content_h = match self.settings_tab {
+                    HudSettingsTab::Devices => {
+                        20.0
+                            + mic_rows * row_step
+                            + 56.0
+                            + cam_section_h
+                            + if show_auto_zoom { toggle_step } else { 0.0 }
+                            + toggle_step
+                            + if show_aec { toggle_step } else { 0.0 }
+                            + 6.0
+                    }
+                    HudSettingsTab::General => 5.0 * 34.0 + 16.0,
+                };
                 let full_content_h = header_h + body_content_h + footer_reserve;
                 let max_h = (self.bounds.height - 92.0).clamp(240.0, 602.0);
                 let ph = full_content_h.min(max_h);
@@ -3035,8 +3085,7 @@ impl HudPilotState {
                 let inset_left = pr.x + 12.0 + if rtl { scroll_gutter } else { 0.0 };
                 let inset_w = (pr.width - 24.0 - scroll_gutter).max(80.0);
 
-                // Push sticky header & footer items FIRST so they always win clicks over
-                // partially clipped scrollable rows in `hit_screen`.
+                // Push sticky header, capsule tabs & footer items FIRST so they always win clicks.
                 self.popover_items.push(HudPopoverItem {
                     id: "hud.pop.close".into(),
                     label: self.tr("launch.deviceSettings.close", "Close"),
@@ -3050,6 +3099,31 @@ impl HudPilotState {
                     active: false,
                     kind: HudPopoverItemKind::CloseButton,
                     action: HudPopoverAction::Close,
+                });
+                let tab_w = (pr.width - 32.0) * 0.5;
+                let tab_y = pr.y + 40.0;
+                let (dev_tab_x, gen_tab_x) = if rtl {
+                    (pr.x + 12.0 + tab_w + 8.0, pr.x + 12.0)
+                } else {
+                    (pr.x + 12.0, pr.x + 12.0 + tab_w + 8.0)
+                };
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.settingsTab.devices".into(),
+                    label: self.tr("launch.settings.tabDevices", "Devices"),
+                    sublabel: String::new(),
+                    rect: RectF { x: dev_tab_x, y: tab_y, width: tab_w, height: 28.0 },
+                    active: self.settings_tab == HudSettingsTab::Devices,
+                    kind: HudPopoverItemKind::Tab,
+                    action: HudPopoverAction::SwitchSettingsTab(HudSettingsTab::Devices),
+                });
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.settingsTab.general".into(),
+                    label: self.tr("launch.settings.tabGeneral", "General"),
+                    sublabel: String::new(),
+                    rect: RectF { x: gen_tab_x, y: tab_y, width: tab_w, height: 28.0 },
+                    active: self.settings_tab == HudSettingsTab::General,
+                    kind: HudPopoverItemKind::Tab,
+                    action: HudPopoverAction::SwitchSettingsTab(HudSettingsTab::General),
                 });
                 if show_check_updates {
                     self.popover_items.push(HudPopoverItem {
@@ -3091,6 +3165,78 @@ impl HudPilotState {
                     kind: HudPopoverItemKind::QualityChip,
                     action: HudPopoverAction::ToggleCountdown,
                 });
+
+                if self.settings_tab == HudSettingsTab::General {
+                    self.popover_mic_meter_rect = None;
+                    self.popover_cam_preview_rect = None;
+                    let mut gy = vis_top + 8.0 - scroll;
+                    let theme_val = match self.glass_theme {
+                        HudGlassTheme::Adaptive => {
+                            self.tr("launch.settings.themeAdaptive", "Adaptive")
+                        }
+                        HudGlassTheme::SolidWhite => {
+                            self.tr("launch.settings.themeSolidWhite", "Solid Glass")
+                        }
+                        HudGlassTheme::LiquidWhite => {
+                            self.tr("launch.settings.themeLiquidWhite", "Liquid Glass")
+                        }
+                    };
+                    let layout_val = if self.vertical_layout {
+                        self.tr("launch.settings.layoutVertical", "Vertical")
+                    } else {
+                        self.tr("launch.settings.layoutHorizontal", "Horizontal")
+                    };
+                    let rows = [
+                        (
+                            "hud.pop.general.theme",
+                            self.tr("launch.settings.theme", "Theme"),
+                            theme_val,
+                            false,
+                            HudPopoverAction::CycleHudTheme,
+                        ),
+                        (
+                            "hud.pop.general.layout",
+                            self.tr("launch.settings.barLayout", "Bar Layout"),
+                            layout_val,
+                            false,
+                            HudPopoverAction::ToggleBarLayout,
+                        ),
+                        (
+                            "hud.pop.general.language",
+                            self.tr("launch.language", "Language"),
+                            locale_display_name(&self.active_locale).to_string(),
+                            false,
+                            HudPopoverAction::OpenLanguageMenuFromSettings,
+                        ),
+                        (
+                            "hud.pop.general.hotkeys",
+                            self.tr("launch.settings.globalHotkeys", "Global Hotkeys"),
+                            self.tr("common.actions.edit", "Edit"),
+                            true,
+                            HudPopoverAction::OpenGlobalHotkeys,
+                        ),
+                        (
+                            "hud.pop.general.hide",
+                            self.tr("launch.tooltips.hideHUD", "Hide recording bar"),
+                            String::new(),
+                            false,
+                            HudPopoverAction::HideHudFromSettings,
+                        ),
+                    ];
+                    for (id, label, sublabel, use_arrow, action) in rows {
+                        self.popover_items.push(HudPopoverItem {
+                            id: id.into(),
+                            label,
+                            sublabel,
+                            rect: RectF { x: row_left, y: gy, width: row_w, height: 30.0 },
+                            active: false,
+                            kind: HudPopoverItemKind::ActionRow { use_arrow },
+                            action,
+                        });
+                        gy += 34.0;
+                    }
+                    return;
+                }
 
                 let mut y = vis_top + 20.0 - scroll;
                 if mics.is_empty() {
@@ -3215,9 +3361,14 @@ impl HudPilotState {
                 let ph = 320.0_f32;
                 let mut pr = anchor_box(self.bounds, self.bar_rect, self.vertical_layout, pw, ph);
                 if !self.vertical_layout {
-                    // Align above Language button cleanly
+                    // Align above Language button when visible, otherwise above Settings.
+                    let anchor = if self.locale_btn.width > 0.0 {
+                        self.locale_btn
+                    } else {
+                        self.device_settings_btn
+                    };
                     pr.x = safe_clamp_pos(
-                        self.locale_btn.x + self.locale_btn.width * 0.5 - pw * 0.5,
+                        anchor.x + anchor.width * 0.5 - pw * 0.5,
                         self.bounds.x + 8.0,
                         self.bounds.x + self.bounds.width - pw - 8.0,
                     )
@@ -3267,6 +3418,7 @@ impl HudPilotState {
                     let is_sticky = matches!(
                         item.action,
                         HudPopoverAction::Close
+                            | HudPopoverAction::SwitchSettingsTab(_)
                             | HudPopoverAction::CheckForUpdates
                             | HudPopoverAction::ToggleCountdown
                     );
@@ -3346,8 +3498,11 @@ impl HudPilotState {
         if self.locale_btn.contains(gx, gy) {
             return Some((HudHitAction::ToggleLanguageMenu, self.locale_btn));
         }
-        if self.drag_btn.contains(gx, gy) || (!locked && self.bar_rect.contains(gx, gy)) || self.bar_rect.contains(gx, gy) {
-            return Some((HudHitAction::DragBar, self.drag_btn));
+        if self.drag_btn.width > 0.0 && self.drag_btn.contains(gx, gy)
+            || (!locked && self.bar_rect.contains(gx, gy))
+            || self.bar_rect.contains(gx, gy)
+        {
+            return Some((HudHitAction::DragBar, self.bar_rect));
         }
         None
     }
@@ -3371,11 +3526,47 @@ impl HudPilotState {
                 | HudHitAction::ToggleSysAudio
                 | HudHitAction::ToggleMic
                 | HudHitAction::ToggleCamera
-                | HudHitAction::OpenDeviceSettings
                 | HudHitAction::ToggleCursor
                 | HudHitAction::ToggleLanguageMenu
                 | HudHitAction::OpenStudio
         )
+    }
+
+    pub fn is_popover_action_locked(&self, act: &HudPopoverAction) -> bool {
+        if self.saving {
+            return !matches!(act, HudPopoverAction::Close);
+        }
+        if !self.recording {
+            return false;
+        }
+        !matches!(
+            act,
+            HudPopoverAction::Close
+                | HudPopoverAction::SwitchSettingsTab(_)
+                | HudPopoverAction::CycleHudTheme
+                | HudPopoverAction::ToggleBarLayout
+                | HudPopoverAction::HideHudFromSettings
+        )
+    }
+
+    pub fn tooltip_shortcut_for(&self, act: &HudHitAction) -> Option<String> {
+        let pick = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        match act {
+            HudHitAction::ToggleRecord if !self.saving => {
+                if self.recording {
+                    pick(&self.shortcut_hints.stop_recording)
+                } else {
+                    pick(&self.shortcut_hints.start_recording)
+                }
+            }
+            HudHitAction::PauseResume if self.recording && !self.saving => {
+                pick(&self.shortcut_hints.pause_resume)
+            }
+            HudHitAction::AddMarker if self.recording && !self.paused && !self.saving => {
+                pick(&self.shortcut_hints.add_marker)
+            }
+            _ => None,
+        }
     }
 
     pub fn tooltip_text_for(&self, act: &HudHitAction) -> Option<String> {
@@ -3428,9 +3619,7 @@ impl HudPilotState {
                     self.tr("launch.floatingCamera.show", "Show camera preview")
                 }
             }
-            HudHitAction::OpenDeviceSettings => {
-                self.tr("launch.deviceSettings.title", "Device settings")
-            }
+            HudHitAction::OpenDeviceSettings => self.tr("launch.settings.title", "Settings"),
             HudHitAction::ToggleCursor => {
                 if self.editable_cursor {
                     self.tr(
@@ -3480,7 +3669,16 @@ impl HudPilotState {
                 }
             }
             HudHitAction::OpenStudio => self.tr("launch.tooltips.openStudio", "Open Studio"),
-            HudHitAction::ToggleNotes => self.tr("launch.tooltips.openNotes", "Speaker notes"),
+            HudHitAction::ToggleNotes => {
+                if self.notes_open {
+                    self.tr("launch.tooltips.closeNotes", "Close Notes")
+                } else {
+                    self.tr(
+                        "launch.tooltips.openNotes",
+                        "Open Notes: text to read while you record",
+                    )
+                }
+            }
             HudHitAction::ToggleLanguageMenu => self
                 .tr("launch.languageWithName", "Language: {{language}}")
                 .replace("{{language}}", locale_display_name(&self.active_locale)),
@@ -20316,8 +20514,9 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         value: val,
         children: Vec::new(),
     };
-    let mut children = vec![
-        btn(
+    let mut children = Vec::new();
+    if hud.drag_btn.width > 0.0 {
+        children.push(btn(
             "hud.drag",
             &hud.tr_bi(
                 "launch.tooltips.dragBar",
@@ -20326,8 +20525,10 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
             ),
             hud.drag_btn,
             None,
-        ),
-        btn(
+        ));
+    }
+    if hud.layout_toggle_btn.width > 0.0 {
+        children.push(btn(
             "hud.orientation",
             &if hud.vertical_layout {
                 hud.tr("launch.tooltips.useHorizontalTray", "Switch to horizontal bar")
@@ -20336,7 +20537,9 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
             },
             hud.layout_toggle_btn,
             Some(hud.vertical_layout.to_string()),
-        ),
+        ));
+    }
+    children.extend([
         btn(
             "hud.source",
             &format!("{}: {}", hud.tr("editor.rec.source", "Source"), hud.source_label),
@@ -20361,7 +20564,7 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
             hud.camera_btn,
             Some(hud.camera_enabled.to_string()),
         ),
-    ];
+    ]);
     if hud.camera_preview_btn.width > 0.0 {
         children.push(btn(
             "hud.cameraPreview",
@@ -20401,34 +20604,42 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         ),
     ]);
     if hud.recording {
-        children.push(btn(
-            "hud.pause",
-            &if hud.paused {
-                hud.tr("launch.tooltips.resumeRecording", "Resume recording")
-            } else {
-                hud.tr("launch.tooltips.pauseRecording", "Pause recording")
-            },
-            hud.pause_btn,
-            Some(hud.paused.to_string()),
-        ));
-        children.push(btn(
-            "hud.restart",
-            &hud.tr("launch.tooltips.restartRecording", "Restart recording"),
-            hud.restart_btn,
-            None,
-        ));
-        children.push(btn(
-            "hud.cancel",
-            &hud.tr("launch.tooltips.cancelRecording", "Cancel recording"),
-            hud.cancel_btn,
-            None,
-        ));
-        children.push(btn(
-            "hud.marker",
-            &hud.tr("shortcuts.actions.addMarker", "Add marker"),
-            hud.marker_btn,
-            Some(hud.marker_count.to_string()),
-        ));
+        if hud.pause_btn.width > 0.0 {
+            children.push(btn(
+                "hud.pause",
+                &if hud.paused {
+                    hud.tr("launch.tooltips.resumeRecording", "Resume recording")
+                } else {
+                    hud.tr("launch.tooltips.pauseRecording", "Pause recording")
+                },
+                hud.pause_btn,
+                Some(hud.paused.to_string()),
+            ));
+        }
+        if hud.restart_btn.width > 0.0 {
+            children.push(btn(
+                "hud.restart",
+                &hud.tr("launch.tooltips.restartRecording", "Restart recording"),
+                hud.restart_btn,
+                None,
+            ));
+        }
+        if hud.cancel_btn.width > 0.0 {
+            children.push(btn(
+                "hud.cancel",
+                &hud.tr("launch.tooltips.cancelRecording", "Cancel recording"),
+                hud.cancel_btn,
+                None,
+            ));
+        }
+        if hud.marker_btn.width > 0.0 {
+            children.push(btn(
+                "hud.marker",
+                &hud.tr("shortcuts.actions.addMarker", "Add marker"),
+                hud.marker_btn,
+                Some(hud.marker_count.to_string()),
+            ));
+        }
     } else {
         children.push(btn(
             "hud.openStudio",
@@ -20443,18 +20654,22 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         hud.notes_btn,
         Some(hud.notes_open.to_string()),
     ));
-    children.push(btn(
-        "hud.language",
-        &format!("{}: {}", hud.tr("launch.language", "Language"), hud.locale_label),
-        hud.locale_btn,
-        Some(hud.locale_label.clone()),
-    ));
-    children.push(btn(
-        "hud.hide",
-        &hud.tr("launch.tooltips.hideHUD", "Hide recording bar"),
-        hud.hide_btn,
-        None,
-    ));
+    if hud.locale_btn.width > 0.0 {
+        children.push(btn(
+            "hud.language",
+            &format!("{}: {}", hud.tr("launch.language", "Language"), hud.locale_label),
+            hud.locale_btn,
+            Some(hud.locale_label.clone()),
+        ));
+    }
+    if hud.hide_btn.width > 0.0 {
+        children.push(btn(
+            "hud.hide",
+            &hud.tr("launch.tooltips.hideHUD", "Hide recording bar"),
+            hud.hide_btn,
+            None,
+        ));
+    }
     children.push(btn(
         "hud.quit",
         &hud.tr("launch.tooltips.closeApp", "Quit OpenScreen"),
@@ -22938,7 +23153,7 @@ mod zoom_3d_parity_tests {
         assert_eq!(hud.locale_label, "FA");
         assert_eq!(hud.source_label, "صفحه‌نمایش");
         assert!(
-            hud.drag_btn.x > hud.close_btn.x && hud.source_btn.x > hud.record_btn.x,
+            hud.source_btn.x > hud.close_btn.x && hud.source_btn.x > hud.record_btn.x,
             "horizontal HUD bar must flip right-to-left under Persian locale"
         );
         hud.sync_popover_layout(&[], 0, &mics8, 0, &cams1, 0);

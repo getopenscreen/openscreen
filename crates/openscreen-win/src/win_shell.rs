@@ -27,8 +27,8 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateBitmap, CreateDIBSection, DeleteObject,
-    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
+    ClientToScreen, CreateBitmap, CreateDIBSection, DeleteObject, GetDC, GetMonitorInfoW,
+    GetPixel, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ReleaseDC, ScreenToClient,
     BITMAPINFO, BITMAPV5HEADER, BI_BITFIELDS, DIB_RGB_COLORS, HDC, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
@@ -972,9 +972,13 @@ pub fn acquire_single_instance(
     Some(SingleInstanceGuard { handle })
 }
 
+fn content_protection_disabled_by_env() -> bool {
+    std::env::var("OPENSCREEN_DISABLE_CONTENT_PROTECTION")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 pub fn apply_hud_content_protection(hwnd: HWND, protect: bool) -> Result<()> {
-    let disabled_by_env = std::env::var("OPENSCREEN_DISABLE_CONTENT_PROTECTION")
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let disabled_by_env = content_protection_disabled_by_env();
     let flag = if protect && !disabled_by_env {
         WDA_EXCLUDEFROMCAPTURE
     } else {
@@ -2210,6 +2214,9 @@ struct EditorWindowCtx {
     hud_needs_paint: bool,
     hud_drag: Option<(f32, f32)>,
     hud_last_timer_paint: Instant,
+    hud_hover_since: Option<Instant>,
+    hud_tip_warm_until: Option<Instant>,
+    hud_last_backdrop_sample: Instant,
     cached_layout: Option<(u32, u32, i32, Rc<crate::ui_model::EditorLayout>)>,
     cached_layout_overlays_sec: Option<f64>,
     layout_dirty: bool,
@@ -2694,7 +2701,35 @@ fn paint_hud_window(
     }
 }
 
+fn sync_hud_shortcut_hints(
+    hud: &mut HudPilotState,
+    shortcuts: &crate::shortcuts_store::ShortcutMap,
+) {
+    use crate::shortcuts_store::ShortcutActionId;
+    hud.shortcut_hints = crate::ui_model::HudShortcutHints {
+        start_recording: shortcuts
+            .binding_for(ShortcutActionId::StartRecording)
+            .format_keycap(),
+        stop_recording: shortcuts
+            .binding_for(ShortcutActionId::StopRecording)
+            .format_keycap(),
+        pause_resume: shortcuts
+            .binding_for(ShortcutActionId::PauseResumeRecording)
+            .format_keycap(),
+        add_marker: shortcuts
+            .binding_for(ShortcutActionId::AddMarker)
+            .format_keycap(),
+    };
+}
+
 fn sync_hud_popover(ctx: &mut EditorWindowCtx) {
+    sync_hud_shortcut_hints(&mut ctx.hud, &ctx.state.shortcuts);
+    ctx.hud.source_is_window = ctx.state.rec_source_chosen
+        && ctx
+            .state
+            .rec_sources
+            .get(ctx.state.rec_source_idx)
+            .is_some_and(|s| s.source_type == "window");
     ctx.hud.sync_popover_layout(
         &ctx.state.rec_sources,
         ctx.state.rec_source_idx,
@@ -3841,13 +3876,16 @@ impl Win32PilotSession {
         hud.managed_install_channel = state.install_channel.platform_owns_updates();
         hud.countdown_sec = state.rec_countdown_sec;
         hud.camera_quality = state.rec_camera_quality.clone();
+        sync_hud_shortcut_hints(&mut hud, &state.shortcuts);
         sync_audio_settings_to_mixer(&state, &audio);
         if state.rec_source_chosen {
             if let Some(src) = state.rec_sources.get(state.rec_source_idx) {
                 hud.source_label = format_hud_source_label(&src.label);
+                hud.source_is_window = src.source_type == "window";
             }
         } else {
             hud.source_label = default_hud_source_label(&hud.active_locale);
+            hud.source_is_window = false;
         }
         hud.recompute_layout();
         let hud_px_x = (hud.bounds.x * init_scale).round() as i32;
@@ -4101,6 +4139,9 @@ impl Win32PilotSession {
             hud_needs_paint: true,
             hud_drag: None,
             hud_last_timer_paint: Instant::now(),
+            hud_hover_since: None,
+            hud_tip_warm_until: None,
+            hud_last_backdrop_sample: Instant::now(),
             cached_layout: Some((
                 client_w,
                 client_h,
@@ -4352,8 +4393,23 @@ impl Win32PilotSession {
                     (None, None)
                 };
                 if next_hov != self.ctx.hud.hover_action {
-                    self.ctx.hud.hover_action = next_hov;
+                    let warm = self
+                        .ctx
+                        .hud_tip_warm_until
+                        .is_some_and(|until| Instant::now() < until);
+                    self.ctx.hud.hover_action = next_hov.clone();
                     self.ctx.hud.hover_rect = next_rect;
+                    if next_hov.is_some() {
+                        self.ctx.hud.tooltip_visible = warm || self.ctx.hud.tooltip_visible;
+                        self.ctx.hud_hover_since = Some(Instant::now());
+                    } else {
+                        if self.ctx.hud.tooltip_visible {
+                            self.ctx.hud_tip_warm_until =
+                                Some(Instant::now() + std::time::Duration::from_millis(350));
+                        }
+                        self.ctx.hud.tooltip_visible = false;
+                        self.ctx.hud_hover_since = None;
+                    }
                     self.ctx.hud_needs_paint = true;
                 }
             }
@@ -5535,14 +5591,19 @@ impl Win32PilotSession {
             && matches!(self.ctx.hud.open_popover, HudPopoverKind::DeviceSettings);
         let editor_vis = unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool();
 
-        // Persistent event-driven WASAPI VU meter bound to the exact SELECTED microphone device
+        // Persistent event-driven WASAPI VU meter bound to the exact SELECTED microphone device.
+        // Stays active for a visible HUD with mic enabled (not just Settings open), while yielding
+        // cleanly during countdown/startup/active capture handoff to `wgc-capture.exe`.
         let want_mic_meter = self.ctx.capture.is_none()
+            && !self.ctx.capture_starting
+            && self.ctx.rec_countdown_pending.is_none()
             && self.ctx.narration_mic.is_none()
             && !self.ctx.hud.saving
             && ((editor_vis
                 && self.ctx.state.mode == EditorWorkspaceMode::Rec
                 && self.ctx.state.rec_mic)
-                || (hud_dev_open && !self.ctx.state.rec_mic_devices.is_empty()));
+                || ((hud_dev_open || (hud_vis && self.ctx.hud.mic_enabled))
+                    && !self.ctx.state.rec_mic_devices.is_empty()));
         if want_mic_meter {
             let selected_ep = self
                 .ctx
@@ -5561,16 +5622,20 @@ impl Win32PilotSession {
                 {
                     self.ctx.needs_render = true;
                 }
-                if hud_dev_open {
+                if hud_vis && (hud_dev_open || self.ctx.hud.mic_enabled) {
                     self.ctx.hud_needs_paint = true;
                 }
             }
         } else {
             self.ctx.mic_ctrl.set_desired(None);
             if self.ctx.narration_mic.is_none()
-                && self.ctx.state.rec_mic_level > 0.0 {
+                && (self.ctx.state.rec_mic_level > 0.0 || self.ctx.hud.mic_level > 0.0)
+            {
                 self.ctx.state.rec_mic_level = 0.0;
                 self.ctx.hud.mic_level = 0.0;
+                if hud_vis {
+                    self.ctx.hud_needs_paint = true;
+                }
             }
         }
 
@@ -6063,21 +6128,42 @@ impl Win32PilotSession {
             update_tray_icon(self.editor_hwnd, self.ctx.tray_icon_idle, "OpenScreen");
             self.ctx.hud_needs_paint = true;
         }
-        if hud_vis && self.ctx.hud_needs_paint {
-            paint_hud_window(
-                self.hud_hwnd,
-                &self.ctx.gpu,
-                &self.ctx.hud_presenter,
-                &self.ctx.hud,
-                self.ctx.state.rec_camera_preview_png.as_deref(),
-            );
-            let hud_scale = window_dpi(self.hud_hwnd) / 96.0;
-            let _ = self.ctx.hud_uia.sync_root(
-                &build_hud_uia_tree(&self.ctx.hud),
-                client_screen_origin(self.hud_hwnd),
-                hud_scale,
-            );
-            self.ctx.hud_needs_paint = false;
+        if hud_vis {
+            if let Some(since) = self.ctx.hud_hover_since {
+                if !self.ctx.hud.tooltip_visible && since.elapsed().as_millis() >= 250 {
+                    self.ctx.hud.tooltip_visible = true;
+                    self.ctx.hud_needs_paint = true;
+                }
+            }
+            if !self.ctx.hud.accessibility.prefers_opaque()
+                && !content_protection_disabled_by_env()
+                && self.ctx.hud.glass_theme == crate::win_design::HudGlassTheme::Adaptive
+                && self.ctx.hud_last_backdrop_sample.elapsed().as_millis() >= 500
+            {
+                let scale = (window_dpi(self.hud_hwnd) / 96.0).max(1.0);
+                let is_dark = sample_hud_backdrop_is_dark(self.ctx.hud.bar_rect, scale);
+                if is_dark != self.ctx.hud.adaptive_dark_backdrop {
+                    self.ctx.hud.adaptive_dark_backdrop = is_dark;
+                    self.ctx.hud_needs_paint = true;
+                }
+                self.ctx.hud_last_backdrop_sample = Instant::now();
+            }
+            if self.ctx.hud_needs_paint {
+                paint_hud_window(
+                    self.hud_hwnd,
+                    &self.ctx.gpu,
+                    &self.ctx.hud_presenter,
+                    &self.ctx.hud,
+                    self.ctx.state.rec_camera_preview_png.as_deref(),
+                );
+                let hud_scale = window_dpi(self.hud_hwnd) / 96.0;
+                let _ = self.ctx.hud_uia.sync_root(
+                    &build_hud_uia_tree(&self.ctx.hud),
+                    client_screen_origin(self.hud_hwnd),
+                    hud_scale,
+                );
+                self.ctx.hud_needs_paint = false;
+            }
         }
         let has_new_video_frame =
             !self.ctx.state.export_running && self.ctx.gpu.has_unrendered_video_frame();
@@ -6979,6 +7065,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             ctx.state.rec_source_idx = idx;
                             ctx.state.rec_source_chosen = true;
                             ctx.hud.source_chosen = true;
+                            ctx.hud.source_is_window = src.source_type == "window";
                             ctx.hud.source_label = format_hud_source_label(&src.label);
                             ctx.hud.recompute_layout();
                         }
@@ -13234,6 +13321,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         .apply_panel_action(InspectorControlAction::SelectRecordSourceById(id));
                     ctx.hud.source_chosen = ctx.state.rec_source_chosen;
                     if let Some(src) = ctx.state.rec_sources.get(ctx.state.rec_source_idx) {
+                        ctx.hud.source_is_window = src.source_type == "window";
                         ctx.hud.source_label = format_hud_source_label(&src.label);
                         ctx.hud.recompute_layout();
                         ctx.hud_needs_paint = true;
@@ -17228,6 +17316,9 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 let sx = pt.x as f32 / scale;
                 let sy = pt.y as f32 / scale;
                 ctx.hud_drag = Some((sx - ctx.hud.bar_rect.x, sy - ctx.hud.bar_rect.y));
+                ctx.hud.is_dragging = true;
+                ctx.hud.tooltip_visible = false;
+                ctx.hud_hover_since = None;
                 if ctx.hud.open_popover != HudPopoverKind::None {
                     ctx.hud.open_popover = HudPopoverKind::None;
                     sync_hud_popover(ctx);
@@ -17295,7 +17386,11 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             if matches!(ctx.hud.open_popover, HudPopoverKind::DeviceSettings) {
                 ctx.hud.open_popover = HudPopoverKind::None;
             } else {
-                spawn_async_device_refresh(ctx);
+                if ctx.hud.recording {
+                    ctx.hud.settings_tab = crate::ui_model::HudSettingsTab::General;
+                } else {
+                    spawn_async_device_refresh(ctx);
+                }
                 ctx.hud.popover_scroll_y = 0.0;
                 ctx.hud.open_popover = HudPopoverKind::DeviceSettings;
             }
@@ -17421,7 +17516,11 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 sync_live_camera_stream(ctx);
             }
         },
-        HudHitAction::PopoverItem(pop_act) => match pop_act {
+        HudHitAction::PopoverItem(pop_act) => {
+            if ctx.hud.is_popover_action_locked(&pop_act) {
+                return;
+            }
+            match pop_act {
             HudPopoverAction::Close => {
                 ctx.hud.open_popover = HudPopoverKind::None;
                 sync_hud_popover(ctx);
@@ -17455,6 +17554,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                     ctx.state.rec_source_idx = idx;
                     ctx.state.rec_source_chosen = true;
                     ctx.hud.source_chosen = true;
+                    ctx.hud.source_is_window = src.source_type == "window";
                     ctx.hud.source_label = format_hud_source_label(&src.label);
                     ctx.hud.recompute_layout();
                 }
@@ -17544,6 +17644,56 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 ctx.hud_needs_paint = true;
                 ctx.needs_render = true;
             }
+            HudPopoverAction::SwitchSettingsTab(tab) => {
+                ctx.hud.settings_tab = tab;
+                ctx.hud.popover_scroll_y = 0.0;
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+            }
+            HudPopoverAction::CycleHudTheme => {
+                ctx.hud.glass_theme = ctx.hud.glass_theme.next();
+                if ctx.hud.glass_theme == crate::win_design::HudGlassTheme::Adaptive
+                    && !ctx.hud.accessibility.prefers_opaque()
+                    && !content_protection_disabled_by_env()
+                {
+                    let scale = (window_dpi(ctx.hud_hwnd) / 96.0).max(1.0);
+                    ctx.hud.adaptive_dark_backdrop =
+                        sample_hud_backdrop_is_dark(ctx.hud.bar_rect, scale);
+                }
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+            }
+            HudPopoverAction::ToggleBarLayout => {
+                execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::ToggleLayout);
+            }
+            HudPopoverAction::OpenLanguageMenuFromSettings => {
+                ctx.hud.popover_scroll_y = 0.0;
+                ctx.hud.open_popover = HudPopoverKind::LanguageMenu;
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+            }
+            HudPopoverAction::OpenGlobalHotkeys => unsafe {
+                ctx.hud.open_popover = HudPopoverKind::None;
+                sync_hud_popover(ctx);
+                ctx.state.shortcuts_draft = Some(ctx.state.shortcuts.clone());
+                ctx.state.shortcut_conflict_error = None;
+                ctx.state.shortcut_pending_swap = None;
+                ctx.state.capturing_shortcut = None;
+                ctx.state.dialog = ActiveDialog::Shortcuts;
+                ctx.state.dialog_scroll_y = 0.0;
+                ctx.state.clip_picker_open = false;
+                let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
+                let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
+                let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(ctx.editor_hwnd);
+                sync_floating_camera_preview(ctx);
+                sync_live_camera_stream(ctx);
+                ctx.layout_dirty = true;
+                ctx.needs_render = true;
+            },
+            HudPopoverAction::HideHudFromSettings => {
+                execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::HideHud);
+            }
             HudPopoverAction::CheckForUpdates => {
                 if !ctx.hud.managed_install_channel && ctx.capture.is_none() {
                     ctx.hud.open_popover = HudPopoverKind::None;
@@ -17559,7 +17709,42 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 ctx.hud.open_popover = HudPopoverKind::None;
                 sync_hud_popover(ctx);
             }
-        },
+        }
+        }
+    }
+}
+
+/// Sample 5 desktop pixels behind `bar_rect` to drive Adaptive Smart Glass polarity.
+/// Because `hud_hwnd` uses `WDA_EXCLUDEFROMCAPTURE`, `GetDC(None)` reads what sits behind the pill.
+fn sample_hud_backdrop_is_dark(bar_rect: crate::ui_model::RectF, scale: f32) -> bool {
+    if content_protection_disabled_by_env() {
+        return false;
+    }
+    let hdc = unsafe { GetDC(None) };
+    if hdc.0.is_null() {
+        return false;
+    }
+    let y = ((bar_rect.y + bar_rect.height * 0.5) * scale).round() as i32;
+    let mut lum_sum = 0.0_f32;
+    let mut count = 0_u32;
+    for frac in [0.15_f32, 0.32, 0.50, 0.68, 0.85] {
+        let x = ((bar_rect.x + bar_rect.width * frac) * scale).round() as i32;
+        let cref = unsafe { GetPixel(hdc, x, y) };
+        if cref.0 != u32::MAX {
+            let r = (cref.0 & 0xff) as f32 / 255.0;
+            let g = ((cref.0 >> 8) & 0xff) as f32 / 255.0;
+            let b = ((cref.0 >> 16) & 0xff) as f32 / 255.0;
+            lum_sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            count += 1;
+        }
+    }
+    unsafe {
+        let _ = ReleaseDC(None, hdc);
+    }
+    if count == 0 {
+        false
+    } else {
+        (lum_sum / count as f32) < 0.45
     }
 }
 
@@ -17656,7 +17841,14 @@ unsafe extern "system" fn hud_wnd_proc(
                         let (scale, work) = hud_monitor_work_area(hwnd);
                         let sx = pt.x as f32 / scale;
                         let sy = pt.y as f32 / scale;
-                        ctx.hud.move_bar_to_screen(sx - off_x, sy - off_y, work, 4.0);
+                        let mut target_x = sx - off_x;
+                        let bar_center = target_x + ctx.hud.bar_rect.width * 0.5;
+                        let work_center = work.x + work.width * 0.5;
+                        if (bar_center - work_center).abs() < 22.0 {
+                            target_x = work_center - ctx.hud.bar_rect.width * 0.5;
+                        }
+                        ctx.hud.move_bar_to_screen(target_x, sy - off_y, work, 4.0);
+                        ctx.hud.is_dragging = true;
                         sync_hud_window_pos(hwnd, &ctx.hud, scale);
                         if ctx.cam_preview.visible && ctx.cam_preview.custom_pos.is_none() {
                             reposition_floating_camera_preview(ctx, false);
@@ -17676,17 +17868,37 @@ unsafe extern "system" fn hud_wnd_proc(
                     None => (None, None),
                 };
                 if next_hov != ctx.hud.hover_action {
-                    ctx.hud.hover_action = next_hov;
+                    let warm = ctx
+                        .hud_tip_warm_until
+                        .is_some_and(|until| Instant::now() < until);
+                    ctx.hud.hover_action = next_hov.clone();
                     ctx.hud.hover_rect = next_rect;
+                    if next_hov.is_some() {
+                        ctx.hud.tooltip_visible = warm || ctx.hud.tooltip_visible;
+                        ctx.hud_hover_since = Some(Instant::now());
+                    } else {
+                        if ctx.hud.tooltip_visible {
+                            ctx.hud_tip_warm_until =
+                                Some(Instant::now() + std::time::Duration::from_millis(350));
+                        }
+                        ctx.hud.tooltip_visible = false;
+                        ctx.hud_hover_since = None;
+                    }
                     ctx.hud_needs_paint = true;
                 }
                 return LRESULT(0);
             }
             WM_MOUSELEAVE => {
                 ctx.hud_tracking_mouse = false;
+                if ctx.hud.tooltip_visible {
+                    ctx.hud_tip_warm_until =
+                        Some(Instant::now() + std::time::Duration::from_millis(350));
+                }
                 let dirty = ctx.hud.hover_action.take().is_some()
                     | ctx.hud.hover_rect.take().is_some()
-                    | ctx.hud.pressed_action.take().is_some();
+                    | ctx.hud.pressed_action.take().is_some()
+                    | std::mem::take(&mut ctx.hud.tooltip_visible);
+                ctx.hud_hover_since = None;
                 if dirty {
                     ctx.hud_needs_paint = true;
                 }
@@ -17696,6 +17908,14 @@ unsafe extern "system" fn hud_wnd_proc(
                 let was_drag = ctx.hud_drag.take().is_some();
                 let was_pressed = ctx.hud.pressed_action.take().is_some();
                 if was_drag {
+                    ctx.hud.is_dragging = false;
+                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                    if !ctx.hud.accessibility.prefers_opaque()
+                        && !content_protection_disabled_by_env()
+                    {
+                        ctx.hud.adaptive_dark_backdrop =
+                            sample_hud_backdrop_is_dark(ctx.hud.bar_rect, scale);
+                    }
                     unsafe {
                         let _ = ReleaseCapture();
                     }
@@ -17711,6 +17931,7 @@ unsafe extern "system" fn hud_wnd_proc(
                 let was_drag = ctx.hud_drag.take().is_some();
                 let was_pressed = ctx.hud.pressed_action.take().is_some();
                 if was_drag {
+                    ctx.hud.is_dragging = false;
                     if msg == WM_CANCELMODE {
                         unsafe {
                             let _ = ReleaseCapture();

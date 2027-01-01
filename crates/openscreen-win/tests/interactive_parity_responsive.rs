@@ -16,7 +16,8 @@ use openscreen_win::ui_model::{
     inspector_help_popover_rect, nearest_cam_anchor, resolve_editor_cursor, resolve_editor_tooltip,
     resolve_hud_cursor, settings_sync_help_popover_rect, ActiveDialog, ActiveDrag, CamAnchorKind,
     CamLayoutPreset, CropHandleKind, EditorPilotState, EditorWorkspaceMode, ExportPhase,
-    HudHitAction, HudPilotState, HudPopoverAction, HudPopoverKind, InspectorControlAction,
+    HudHitAction, HudPilotState, HudPopoverAction, HudPopoverKind, HudSettingsTab,
+    InspectorControlAction,
     InspectorFacet, NativeCursorKind, RectF, SettingsTab, TimelinePillKind, TimelineToolKind,
     TranscriptSubtab, UiControlHit,
 };
@@ -885,12 +886,12 @@ fn hud_top_edge_drag_in_place_pivot_popover_flip_and_device_settings_parity() {
         false,
     );
 
-    // 1. Drag handle resolves GrabMove, clickable buttons resolve Hand
+    // 1. Empty bar padding resolves GrabMove (horizontal bar drags from any empty area), clickable buttons resolve Hand
     assert_eq!(
         resolve_hud_cursor(
             &hud,
-            hud.drag_btn.x - hud.bounds.x + 4.0,
-            hud.drag_btn.y - hud.bounds.y + 4.0
+            hud.bar_rect.x - hud.bounds.x + 62.0,
+            hud.bar_rect.y - hud.bounds.y + 27.0
         ),
         NativeCursorKind::GrabMove
     );
@@ -965,4 +966,80 @@ fn hud_top_edge_drag_in_place_pivot_popover_flip_and_device_settings_parity() {
         "Horizontal HUD after V->H pivot must stay inside work area: {:?}",
         hud.bar_rect
     );
+
+    // 5. Horizontal pivot after dragging (pre_vertical_bar_pos = None) keeps bar near pivot
+    hud.vertical_layout = true;
+    hud.recompute_layout();
+    hud.move_bar_to_screen(520.0, 200.0, work_720, 8.0);
+    let dragged_cx = hud.bar_rect.x + hud.bar_rect.width * 0.5;
+    hud.toggle_orientation_in_place(work_720, 8.0);
+    let pivoted_cx = hud.bar_rect.x + hud.bar_rect.width * 0.5;
+    assert!(
+        (pivoted_cx - dragged_cx).abs() < 4.0,
+        "V->H pivot after drag must stay anchored around bar center: dragged={dragged_cx}, pivoted={pivoted_cx}"
+    );
+
+    // 6. Horizontal LanguageMenu anchors near Settings button instead of screen x=0
+    hud.open_popover = HudPopoverKind::LanguageMenu;
+    hud.sync_popover_layout(&[], 0, &[], 0, &[], 0);
+    let lang_pop = hud.popover_rect.expect("LanguageMenu popover rect");
+    let settings_cx = hud.device_settings_btn.x + hud.device_settings_btn.width * 0.5;
+    let lang_cx = lang_pop.x + lang_pop.width * 0.5;
+    assert!(
+        (lang_cx - settings_cx).abs() < 120.0,
+        "LanguageMenu must anchor near Settings: settings_cx={settings_cx}, lang_cx={lang_cx}"
+    );
+    hud.open_popover = HudPopoverKind::None;
+
+    // 7. Recording unlocks Settings (for General actions) while locking device mutations
+    hud.recording = true;
+    assert!(!hud.is_action_locked(&HudHitAction::OpenDeviceSettings));
+    assert!(hud.is_popover_action_locked(&HudPopoverAction::SelectMic(0)));
+    assert!(!hud.is_popover_action_locked(&HudPopoverAction::ToggleBarLayout));
+    assert!(!hud.is_popover_action_locked(&HudPopoverAction::HideHudFromSettings));
+    assert_eq!(
+        hud.tooltip_shortcut_for(&HudHitAction::ToggleRecord).as_deref(),
+        Some("Shift+Alt+S")
+    );
+    assert_eq!(
+        hud.tooltip_shortcut_for(&HudHitAction::PauseResume).as_deref(),
+        Some("Shift+Alt+P")
+    );
+    assert_eq!(hud.tooltip_shortcut_for(&HudHitAction::ToggleMic), None);
+    assert_eq!(hud.tooltip_shortcut_for(&HudHitAction::CloseHud), None);
+    assert_eq!(hud.tooltip_shortcut_for(&HudHitAction::ToggleCursor), None);
+    hud.recording = false;
+    hud.saving = true;
+    assert!(hud.is_action_locked(&HudHitAction::OpenDeviceSettings));
+    hud.saving = false;
+
+    // 8. French locale translates Settings title, tabs, General rows, and Notes tooltips
+    hud.set_locale("fr");
+    assert_eq!(
+        hud.tooltip_text_for(&HudHitAction::OpenDeviceSettings).as_deref(),
+        Some("Paramètres")
+    );
+    hud.notes_open = true;
+    assert_eq!(
+        hud.tooltip_text_for(&HudHitAction::ToggleNotes).as_deref(),
+        Some("Fermer les notes")
+    );
+    hud.notes_open = false;
+    hud.open_popover = HudPopoverKind::DeviceSettings;
+    hud.settings_tab = HudSettingsTab::General;
+    hud.sync_popover_layout(&[], 0, &[], 0, &[], 0);
+    assert!(hud
+        .popover_items
+        .iter()
+        .any(|it| it.id == "hud.pop.settingsTab.devices" && it.label == "Périphériques"));
+    assert!(hud
+        .popover_items
+        .iter()
+        .any(|it| it.id == "hud.pop.settingsTab.general" && it.label == "Général"));
+    assert!(hud
+        .popover_items
+        .iter()
+        .any(|it| it.id == "hud.pop.general.hotkeys"
+            && it.label == "Raccourcis globaux"
+            && !it.sublabel.is_empty()));
 }

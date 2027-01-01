@@ -21,13 +21,14 @@ use crate::camera_preview::{
     CameraPreviewButton, FloatingCameraState, CAMERA_PREVIEW_RADIUS, CAMERA_PREVIEW_SIZES,
 };
 use crate::lucide_data::VectorIcon;
-use crate::theme::{CornerRadiusScale, RgbaColor};
+use crate::theme::RgbaColor;
 use crate::ui_model::{
-    HudHitAction, HudPilotState, HudPopoverAction, HudPopoverItemKind, HudPopoverKind, RectF,
+    HudHitAction, HudPilotState, HudPopoverAction, HudPopoverItemKind, HudPopoverKind,
+    HudSettingsTab, RectF,
 };
 use crate::win_design::{
-    resolve_fluent_hud_bar_surface, resolve_fluent_hud_popover_surface,
-    resolve_fluent_hud_tooltip_surface,
+    resolve_adaptive_hud_popover_surface, resolve_adaptive_hud_tooltip_surface,
+    resolve_hud_bar_surface,
 };
 use crate::win_gpu::{d2d_rect, FontFamilyKind, TextAlignKind, ZeroCopyGpuPipeline};
 
@@ -145,44 +146,93 @@ impl ZeroCopyGpuPipeline {
 
         let profile = hud.design_profile();
         let radii = profile.radii;
-        let r_bar = radii.hud_bar;
-        let r_btn = radii.hud_button;
+        let bar = local(hud.bar_rect);
+        let r_bar = bar.width.min(bar.height) * 0.5;
+        let r_btn = 17.0_f32;
         let r_pop = radii.popover;
-        let r_tip = radii.tooltip;
-        let r_capsule = CornerRadiusScale::concentric_inner(r_bar, 4.0, r_btn);
+        let r_capsule = 19.0_f32;
         let opaque = profile.accessibility.prefers_opaque();
-        let bar_surface = resolve_fluent_hud_bar_surface(hud.accessibility);
+        let dark_glass = hud
+            .glass_theme
+            .is_dark_glass(opaque, hud.adaptive_dark_backdrop);
+        let bar_surface = resolve_hud_bar_surface(
+            hud.accessibility,
+            hud.glass_theme,
+            hud.adaptive_dark_backdrop,
+        );
 
-        let capsule_brd_b = self.make_brush(if opaque {
-            RgbaColor::from_hex(0x94a3b8, 1.0)
+        let capsule_brd_b = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0xffffff, 0.24)
         } else {
-            RgbaColor::from_hex(0xffffff, 0.12)
+            RgbaColor::from_hex(0x0f172a, if opaque { 0.24 } else { 0.11 })
         })?;
-        let div_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.22 } else { 0.10 }))?;
-        let hover_wash_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.16 } else { 0.10 }))?;
-        let press_wash_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.24 } else { 0.18 }))?;
-        let quit_hover_b = self.make_brush(RgbaColor::from_hex(0xf87171, if opaque { 0.30 } else { 0.18 }))?;
-        let quit_press_b = self.make_brush(RgbaColor::from_hex(0xf87171, if opaque { 0.42 } else { 0.30 }))?;
+        let div_b = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0xffffff, 0.16)
+        } else {
+            RgbaColor::from_hex(0x0f172a, if opaque { 0.18 } else { 0.12 })
+        })?;
+        let hover_wash_b = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0xffffff, 0.18)
+        } else {
+            RgbaColor::from_hex(0x0f172a, if opaque { 0.12 } else { 0.08 })
+        })?;
+        let press_wash_b = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0xffffff, if opaque { 0.26 } else { 0.24 })
+        } else {
+            RgbaColor::from_hex(0x0f172a, if opaque { 0.20 } else { 0.15 })
+        })?;
+        let quit_hover_b = self.make_brush(RgbaColor::from_hex(
+            0xff3b30,
+            if opaque { 0.22 } else if dark_glass { 0.24 } else { 0.12 },
+        ))?;
+        let quit_press_b = self.make_brush(RgbaColor::from_hex(
+            0xff3b30,
+            if opaque { 0.32 } else if dark_glass { 0.34 } else { 0.22 },
+        ))?;
         let brand_b = self.make_brush(crate::theme::BRAND)?;
         let brand_hov_b = self.make_brush(crate::theme::ThemeTokens::dark().brand_lo)?;
         let brand_press_b = self.make_brush(RgbaColor::from_hex(0x00734a, 1.0))?;
-        let brand_soft_b = self.make_brush(crate::theme::BRAND.with_alpha(if opaque { 0.32 } else { 0.18 }))?;
-        let rec_sq_b = self.make_brush(RgbaColor::from_hex(0x302227, if opaque { 1.0 } else { 0.92 }))?;
-        let rec_sq_hov_b = self.make_brush(RgbaColor::from_hex(0x42262d, if opaque { 1.0 } else { 0.96 }))?;
-        let rec_sq_press_b = self.make_brush(RgbaColor::from_hex(0x522a33, if opaque { 1.0 } else { 0.98 }))?;
-        let rec_brd_b = self.make_brush(RgbaColor::from_hex(0x472d34, 1.0))?;
-        let rec_dot_b = self.make_brush(RgbaColor::from_hex(0xf87171, 1.0))?;
-        let amber_b = self.make_brush(RgbaColor::from_hex(0xfbbf24, 1.0))?;
+        let brand_soft_b = self.make_brush(crate::theme::BRAND.with_alpha(if opaque { 0.24 } else { 0.16 }))?;
+        let rec_sq_b = self.make_brush(RgbaColor::from_hex(0xff3b30, 1.0))?;
+        let rec_sq_hov_b = self.make_brush(RgbaColor::from_hex(0xe53228, 1.0))?;
+        let rec_sq_press_b = self.make_brush(RgbaColor::from_hex(0xcc2920, 1.0))?;
+        let rec_halo_b = self.make_brush(RgbaColor::from_hex(
+            0xff3b30,
+            if opaque { 0.24 } else if dark_glass { 0.28 } else { 0.18 },
+        ))?;
+        let rec_on_ink_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
+        let amber_b = self.make_brush(RgbaColor::from_hex(0xf59e0b, 1.0))?;
+        let src_pill_b = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0xffffff, 0.18)
+        } else {
+            RgbaColor::from_hex(0x0f172a, 0.06)
+        })?;
 
-        let fg = RgbaColor::from_hex(0xf1f5f9, 1.0);
-        let hud_bright = RgbaColor::from_hex(0xf5f7fa, 1.0);
-        let muted = RgbaColor::from_hex(0x828c99, 1.0);
-        let aux_muted = RgbaColor::from_hex(0x9aa3ae, 1.0);
-        let gear_muted = RgbaColor::from_hex(0x5c6672, 1.0);
-        let dark_ink = RgbaColor::from_hex(0x08090d, 1.0);
+        let fg = if dark_glass {
+            RgbaColor::from_hex(0xffffff, 1.0)
+        } else {
+            RgbaColor::from_hex(0x0f172a, 1.0)
+        };
+        let hud_bright = fg;
+        let muted = if dark_glass {
+            RgbaColor::from_hex(0xffffff, 0.50)
+        } else {
+            RgbaColor::from_hex(0x475569, 0.52)
+        };
+        let aux_muted = if dark_glass {
+            RgbaColor::from_hex(0xe2e8f0, 0.90)
+        } else {
+            RgbaColor::from_hex(0x334155, 1.0)
+        };
+        let gear_muted = aux_muted;
+        let on_brand_ink = RgbaColor::from_hex(0xffffff, 1.0);
         let brand_col = crate::theme::BRAND;
-        let red_col = RgbaColor::from_hex(0xf87171, 1.0);
-        let amber_col = RgbaColor::from_hex(0xfbbf24, 1.0);
+        let red_col = RgbaColor::from_hex(0xff3b30, 1.0);
+        let amber_col = if dark_glass {
+            RgbaColor::from_hex(0xfbbf24, 1.0)
+        } else {
+            RgbaColor::from_hex(0xd97706, 1.0)
+        };
 
         let is_hov = |act: &HudHitAction| hud.hover_action.as_ref() == Some(act);
         let is_pressed = |act: &HudHitAction| hud.is_action_pressed(act);
@@ -194,9 +244,22 @@ impl ZeroCopyGpuPipeline {
             }
         };
 
-        // ── 1. Painted Translucent Fluent 2 Pill Bar (`12px` radius, `6px` concentric buttons,
-        //        1px directional top specular border; `hud_hwnd` keeps DirectComposition per-pixel alpha) ──
-        let bar = local(hud.bar_rect);
+        // ── 0. Tight outer drop shadow + Full-Pill Adaptive Smart Glass Bar ──
+        // Magnetic center snap runs silently during drag (no guide line rendered on the bar).
+        if !opaque {
+            let sh1 = self.make_brush(RgbaColor::from_hex(0x000000, if dark_glass { 0.24 } else { 0.08 }))?;
+            let sh2 = self.make_brush(RgbaColor::from_hex(0x000000, if dark_glass { 0.14 } else { 0.05 }))?;
+            self.fill_round(
+                RectF { x: bar.x, y: bar.y + 4.0, width: bar.width, height: bar.height },
+                r_bar,
+                &sh2,
+            );
+            self.fill_round(
+                RectF { x: bar.x, y: bar.y + 1.5, width: bar.width, height: bar.height },
+                r_bar,
+                &sh1,
+            );
+        }
         self.draw_fluent_surface(bar, r_bar, &bar_surface)?;
 
         // Dividers (vertical in H mode, horizontal in V mode)
@@ -221,60 +284,76 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
-        // 1. 6-dot Drag Handle
-        let dot_b = self.make_brush(gear_muted.with_alpha(0.9))?;
-        let drag_r = local(hud.drag_btn);
-        let gx = drag_r.x + drag_r.width * 0.5;
-        let gy = drag_r.y + drag_r.height * 0.5;
-        if hud.vertical_layout {
-            for col in [-4.5_f32, 0.0, 4.5] {
-                for row in [-2.5_f32, 2.5] {
-                    self.d2d_context.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: gx + col, y: gy + row },
-                            radiusX: 1.25,
-                            radiusY: 1.25,
-                        },
-                        &dot_b,
-                    );
+        // 1. 6-dot Drag Handle (vertical layout only; horizontal bar drags from any empty area)
+        if hud.drag_btn.width > 0.0 {
+            let dot_b = self.make_brush(gear_muted.with_alpha(0.9))?;
+            let drag_r = local(hud.drag_btn);
+            let gx = drag_r.x + drag_r.width * 0.5;
+            let gy = drag_r.y + drag_r.height * 0.5;
+            if hud.vertical_layout {
+                for col in [-4.5_f32, 0.0, 4.5] {
+                    for row in [-2.5_f32, 2.5] {
+                        self.d2d_context.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: gx + col, y: gy + row },
+                                radiusX: 1.25,
+                                radiusY: 1.25,
+                            },
+                            &dot_b,
+                        );
+                    }
                 }
-            }
-        } else {
-            for row in [-4.5_f32, 0.0, 4.5] {
-                for col in [-2.5_f32, 2.5] {
-                    self.d2d_context.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: gx + col, y: gy + row },
-                            radiusX: 1.25,
-                            radiusY: 1.25,
-                        },
-                        &dot_b,
-                    );
+            } else {
+                for row in [-4.5_f32, 0.0, 4.5] {
+                    for col in [-2.5_f32, 2.5] {
+                        self.d2d_context.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: gx + col, y: gy + row },
+                                radiusX: 1.25,
+                                radiusY: 1.25,
+                            },
+                            &dot_b,
+                        );
+                    }
                 }
             }
         }
 
-        // 2. Orientation Toggle
-        let lay_r = local(hud.layout_toggle_btn);
-        let lay_hov = is_hov(&HudHitAction::ToggleLayout) && !hud.saving;
-        let lay_pressed = is_pressed(&HudHitAction::ToggleLayout) && !hud.saving;
-        if lay_pressed {
-            self.fill_round(lay_r, r_btn, &press_wash_b);
-        } else if lay_hov {
-            self.fill_round(lay_r, r_btn, &hover_wash_b);
+        // 2. Orientation Toggle (hidden on compact horizontal bar)
+        if hud.layout_toggle_btn.width > 0.0 {
+            let lay_r = local(hud.layout_toggle_btn);
+            let lay_hov = is_hov(&HudHitAction::ToggleLayout) && !hud.saving;
+            let lay_pressed = is_pressed(&HudHitAction::ToggleLayout) && !hud.saving;
+            if lay_pressed {
+                self.fill_round(lay_r, r_btn, &press_wash_b);
+            } else if lay_hov {
+                self.fill_round(lay_r, r_btn, &hover_wash_b);
+            }
+            let (icon, start, end) = orientation_icon(lay_r, hud.vertical_layout);
+            let brush = self.make_brush(if lay_hov || lay_pressed { hud_bright } else { muted })?;
+            self.stroke_round(icon, 2.0, &brush, 1.5);
+            self.d2d_context.DrawLine(start, end, &brush, 1.5, None);
         }
-        let (icon, start, end) = orientation_icon(lay_r, hud.vertical_layout);
-        let brush = self.make_brush(if lay_hov || lay_pressed { hud_bright } else { muted })?;
-        self.stroke_round(icon, 2.0, &brush, 1.5);
-        self.d2d_context.DrawLine(start, end, &brush, 1.5, None);
 
-        // 3. Source selector button (`Monitor` + label in H mode, icon-only in V mode)
+        // 3. Source selector button (compact Icon-Only + ChevronDown + emerald Window dot in H mode)
         let locked = hud.recording || hud.saving;
         let src_r = local(hud.source_btn);
         let src_open = matches!(hud.open_popover, HudPopoverKind::SourcePicker { .. });
         let src_hov = is_hov(&HudHitAction::ToggleSourcePicker) && !locked;
         let src_pressed = is_pressed(&HudHitAction::ToggleSourcePicker) && !locked;
-        if src_pressed {
+        if !hud.vertical_layout {
+            self.fill_round(
+                src_r,
+                src_r.height * 0.5,
+                if src_pressed {
+                    &press_wash_b
+                } else if src_open || src_hov {
+                    &hover_wash_b
+                } else {
+                    &src_pill_b
+                },
+            );
+        } else if src_pressed {
             self.fill_round(src_r, r_btn, &press_wash_b);
         } else if src_open || src_hov {
             self.fill_round(src_r, r_btn, &hover_wash_b);
@@ -290,45 +369,45 @@ impl ZeroCopyGpuPipeline {
                 src_col,
             );
         } else {
-            let (icon_x, txt_x) = if hud_rtl {
-                (src_r.x + src_r.width - 19.5, src_r.x + 6.0)
+            let (mon_x, chev_x, dot_x) = if hud_rtl {
+                (src_r.x + src_r.width - 19.0, src_r.x + 14.0, src_r.x + 6.0)
             } else {
-                (src_r.x + 19.5, src_r.x + 38.0)
+                (src_r.x + 19.0, src_r.x + src_r.width - 14.0, src_r.x + src_r.width - 6.0)
             };
             self.draw_vec_icon(
                 VectorIcon::Monitor,
-                icon_x,
+                mon_x,
                 src_r.y + src_r.height * 0.5,
-                17.5,
+                16.0,
                 src_col,
             );
-            self.draw_text_ellipsized(
-                &hud.source_label,
-                RectF {
-                    x: txt_x,
-                    y: src_r.y,
-                    width: (src_r.width - 42.0).max(20.0),
-                    height: src_r.height,
-                },
-                13.0,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                FontFamilyKind::Ui,
-                TextAlignKind::Natural,
-                src_col,
-                &hud.active_locale,
-            )?;
+            self.draw_vec_icon(
+                VectorIcon::ChevronDown,
+                chev_x,
+                src_r.y + src_r.height * 0.5,
+                11.5,
+                src_col.with_alpha(src_col.a * 0.65),
+            );
+            // Green indicator dot only when a Window source is selected (not Display 1 / Screen).
+            if hud.source_chosen && hud.source_is_window {
+                let ring_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
+                let dot_c = D2D_POINT_2F { x: dot_x, y: src_r.y + 6.5 };
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE { point: dot_c, radiusX: 4.5, radiusY: 4.5 },
+                    &ring_b,
+                );
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE { point: dot_c, radiusX: 3.2, radiusY: 3.2 },
+                    &brand_b,
+                );
+            }
         }
 
-        // 4. System audio toggle
+        // 4. System audio toggle (clean neutral active state — no soft green wash)
         let sys_r = local(hud.sys_audio_btn);
         let sys_hov = is_hov(&HudHitAction::ToggleSysAudio) && !locked;
         let sys_pressed = is_pressed(&HudHitAction::ToggleSysAudio) && !locked;
-        if hud.system_audio_enabled {
-            self.fill_round(sys_r, r_btn, &brand_soft_b);
-            if sys_pressed {
-                self.fill_round(sys_r, r_btn, &press_wash_b);
-            }
-        } else if sys_pressed {
+        if sys_pressed {
             self.fill_round(sys_r, r_btn, &press_wash_b);
         } else if sys_hov {
             self.fill_round(sys_r, r_btn, &hover_wash_b);
@@ -343,9 +422,7 @@ impl ZeroCopyGpuPipeline {
             sys_r.y + sys_r.height * 0.5,
             15.5,
             dim(
-                if hud.system_audio_enabled {
-                    brand_col
-                } else if sys_hov {
+                if hud.system_audio_enabled || sys_hov {
                     hud_bright
                 } else {
                     muted
@@ -354,9 +431,30 @@ impl ZeroCopyGpuPipeline {
             ),
         );
 
-        // 5. Device capsule (Mic | Camera | [Eye preview if Camera On] | Device settings gear)
-        let dg_r = local(hud.device_group_rect);
-        self.stroke_round_crisp(dg_r, r_capsule, &capsule_brd_b);
+        // 5. Device capsule (vertical layout only; compact H mode removes outer border)
+        if hud.device_group_rect.width > 0.0 {
+            let dg_r = local(hud.device_group_rect);
+            self.stroke_round_crisp(dg_r, r_capsule, &capsule_brd_b);
+        }
+
+        // Live real WASAPI Mic Voice Ring (zero extra width)
+        if hud.mic_enabled && hud.mic_level > 0.02 {
+            let mr = local(hud.mic_btn);
+            let lvl = hud.mic_level.clamp(0.0, 1.0);
+            let ring_pad = 1.5 + lvl * 3.0;
+            let ring_r = RectF {
+                x: mr.x - ring_pad,
+                y: mr.y - ring_pad,
+                width: mr.width + ring_pad * 2.0,
+                height: mr.height + ring_pad * 2.0,
+            };
+            let mic_ring_b = self.make_brush(if dark_glass {
+                RgbaColor::from_hex(0xffffff, 0.16 + lvl * 0.16)
+            } else {
+                RgbaColor::from_hex(0x0f172a, 0.10 + lvl * 0.12)
+            })?;
+            self.stroke_round(ring_r, ring_r.height * 0.5, &mic_ring_b, 1.5);
+        }
 
         let dev_open = matches!(hud.open_popover, HudPopoverKind::DeviceSettings);
         let mut dev_items: Vec<(RectF, VectorIcon, bool, HudHitAction, bool)> = vec![
@@ -369,7 +467,7 @@ impl ZeroCopyGpuPipeline {
             ),
             (
                 hud.camera_btn,
-                if hud.camera_enabled { VectorIcon::Camera } else { VectorIcon::VideoOff },
+                if hud.camera_enabled { VectorIcon::Video } else { VectorIcon::VideoOff },
                 hud.camera_enabled,
                 HudHitAction::ToggleCamera,
                 locked,
@@ -396,19 +494,15 @@ impl ZeroCopyGpuPipeline {
             let r = local(r_abs);
             let hov = is_hov(&act) && !item_locked;
             let pressed = is_pressed(&act) && !item_locked;
-            if active && act != HudHitAction::OpenDeviceSettings {
-                self.fill_round(r, r_btn, &brand_soft_b);
-                if pressed {
-                    self.fill_round(r, r_btn, &press_wash_b);
-                }
-            } else if pressed {
+            if pressed {
                 self.fill_round(r, r_btn, &press_wash_b);
             } else if hov || (act == HudHitAction::OpenDeviceSettings && dev_open) {
                 self.fill_round(r, r_btn, &hover_wash_b);
             }
-            let base_col = if active && act != HudHitAction::OpenDeviceSettings {
-                brand_col
-            } else if hov || (act == HudHitAction::OpenDeviceSettings && dev_open) {
+            let base_col = if (active && act != HudHitAction::OpenDeviceSettings)
+                || hov
+                || (act == HudHitAction::OpenDeviceSettings && dev_open)
+            {
                 hud_bright
             } else if act == HudHitAction::OpenDeviceSettings {
                 gear_muted
@@ -444,7 +538,7 @@ impl ZeroCopyGpuPipeline {
                 cur_r.x + cur_r.width * 0.5,
                 cur_r.y + cur_r.height * 0.5,
                 15.5,
-                dark_ink,
+                on_brand_ink,
             );
         } else {
             if cur_pressed {
@@ -461,10 +555,18 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        // 7. Record / Stop + Live Timer Pill (`34×34` idle circle, expands to `82×34` rounded pill while recording)
+        // 7. Solid Red Record / Stop + Live Timer Pill (`#ff3b30` solid circle + white dot idle,
+        //    expands to solid red pill with white stop square + tabular timer while recording)
         let rec_r = local(hud.record_btn);
         let rec_hov = is_hov(&HudHitAction::ToggleRecord) && !hud.saving;
         let rec_pressed = is_pressed(&HudHitAction::ToggleRecord) && !hud.saving;
+        let halo_r = RectF {
+            x: rec_r.x - 1.5,
+            y: rec_r.y - 1.5,
+            width: rec_r.width + 3.0,
+            height: rec_r.height + 3.0,
+        };
+        self.fill_round(halo_r, halo_r.height * 0.5, &rec_halo_b);
         let rec_bg = if rec_pressed {
             &rec_sq_press_b
         } else if rec_hov {
@@ -472,8 +574,7 @@ impl ZeroCopyGpuPipeline {
         } else {
             &rec_sq_b
         };
-        self.fill_round(rec_r, 17.0, rec_bg);
-        self.stroke_round_crisp(rec_r, 17.0, &rec_brd_b);
+        self.fill_round(rec_r, rec_r.height * 0.5, rec_bg);
 
         if hud.saving {
             let (ic_x, tx_x) = if hud_rtl {
@@ -486,7 +587,7 @@ impl ZeroCopyGpuPipeline {
                 ic_x,
                 rec_r.y + rec_r.height * 0.5,
                 13.0,
-                red_col,
+                on_brand_ink,
             );
             let saving_lbl = hud.tr("launch.recording.saving", "Saving");
             self.draw_text_ellipsized(
@@ -501,12 +602,11 @@ impl ZeroCopyGpuPipeline {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 FontFamilyKind::Ui,
                 TextAlignKind::Natural,
-                red_col,
+                on_brand_ink,
                 &hud.active_locale,
             )?;
         } else if hud.recording {
-            let stop_b = if hud.paused { &amber_b } else { &rec_dot_b };
-            let stop_col = if hud.paused { amber_col } else { red_col };
+            let stop_b = if hud.paused { &amber_b } else { &rec_on_ink_b };
             self.fill_round(
                 RectF {
                     x: rec_r.x + 13.0,
@@ -530,7 +630,7 @@ impl ZeroCopyGpuPipeline {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 FontFamilyKind::UiTabular,
                 TextAlignKind::Natural,
-                stop_col,
+                on_brand_ink,
                 "en",
             )?;
         } else {
@@ -539,71 +639,77 @@ impl ZeroCopyGpuPipeline {
             self.d2d_context.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: rcx, y: rcy },
-                    radiusX: 6.0,
-                    radiusY: 6.0,
+                    radiusX: 5.5,
+                    radiusY: 5.5,
                 },
-                &rec_dot_b,
+                &rec_on_ink_b,
             );
         }
 
-        // 8. Open Studio (Idle) OR Recording Action Strip `[Pause/Resume, Restart, Cancel]` (Recording)
+        // 8. Open Studio (Idle) OR Recording Action Strip `[Pause/Resume, Restart?, Cancel?, Marker?]`
         if hud.recording || hud.saving {
             let p_r = local(hud.pause_btn);
-            let p_hov = is_hov(&HudHitAction::PauseResume) && !hud.saving;
-            let p_pressed = is_pressed(&HudHitAction::PauseResume) && !hud.saving;
-            if p_pressed {
-                self.fill_round(p_r, r_btn, &press_wash_b);
-            } else if p_hov {
-                self.fill_round(p_r, r_btn, &hover_wash_b);
+            if p_r.width > 0.0 {
+                let p_hov = is_hov(&HudHitAction::PauseResume) && !hud.saving;
+                let p_pressed = is_pressed(&HudHitAction::PauseResume) && !hud.saving;
+                if p_pressed {
+                    self.fill_round(p_r, r_btn, &press_wash_b);
+                } else if p_hov {
+                    self.fill_round(p_r, r_btn, &hover_wash_b);
+                }
+                self.draw_vec_icon(
+                    if hud.paused { VectorIcon::Play } else { VectorIcon::Pause },
+                    p_r.x + p_r.width * 0.5,
+                    p_r.y + p_r.height * 0.5,
+                    15.0,
+                    dim(
+                        if hud.paused {
+                            amber_col
+                        } else if p_hov || p_pressed {
+                            hud_bright
+                        } else {
+                            aux_muted
+                        },
+                        hud.saving,
+                    ),
+                );
             }
-            self.draw_vec_icon(
-                if hud.paused { VectorIcon::Play } else { VectorIcon::Pause },
-                p_r.x + p_r.width * 0.5,
-                p_r.y + p_r.height * 0.5,
-                15.0,
-                dim(
-                    if hud.paused {
-                        amber_col
-                    } else if p_hov || p_pressed {
-                        hud_bright
-                    } else {
-                        aux_muted
-                    },
-                    hud.saving,
-                ),
-            );
 
             let rst_r = local(hud.restart_btn);
-            let rst_hov = is_hov(&HudHitAction::RestartRecord) && !hud.saving;
-            let rst_pressed = is_pressed(&HudHitAction::RestartRecord) && !hud.saving;
-            if rst_pressed {
-                self.fill_round(rst_r, r_btn, &press_wash_b);
-            } else if rst_hov {
-                self.fill_round(rst_r, r_btn, &hover_wash_b);
+            if rst_r.width > 0.0 {
+                let rst_hov = is_hov(&HudHitAction::RestartRecord) && !hud.saving;
+                let rst_pressed = is_pressed(&HudHitAction::RestartRecord) && !hud.saving;
+                if rst_pressed {
+                    self.fill_round(rst_r, r_btn, &press_wash_b);
+                } else if rst_hov {
+                    self.fill_round(rst_r, r_btn, &hover_wash_b);
+                }
+                self.draw_vec_icon(
+                    VectorIcon::RotateCcw,
+                    rst_r.x + rst_r.width * 0.5,
+                    rst_r.y + rst_r.height * 0.5,
+                    14.5,
+                    dim(if rst_hov || rst_pressed { hud_bright } else { aux_muted }, hud.saving),
+                );
             }
-            self.draw_vec_icon(
-                VectorIcon::RotateCcw,
-                rst_r.x + rst_r.width * 0.5,
-                rst_r.y + rst_r.height * 0.5,
-                14.5,
-                dim(if rst_hov || rst_pressed { hud_bright } else { aux_muted }, hud.saving),
-            );
 
             let can_r = local(hud.cancel_btn);
-            let can_hov = is_hov(&HudHitAction::CancelRecord) && !hud.saving;
-            let can_pressed = is_pressed(&HudHitAction::CancelRecord) && !hud.saving;
-            if can_pressed {
-                self.fill_round(can_r, r_btn, &quit_press_b);
-            } else if can_hov {
-                self.fill_round(can_r, r_btn, &quit_hover_b);
+            if can_r.width > 0.0 {
+                let can_hov = is_hov(&HudHitAction::CancelRecord) && !hud.saving;
+                let can_pressed = is_pressed(&HudHitAction::CancelRecord) && !hud.saving;
+                if can_pressed {
+                    self.fill_round(can_r, r_btn, &quit_press_b);
+                } else if can_hov {
+                    self.fill_round(can_r, r_btn, &quit_hover_b);
+                }
+                self.draw_vec_icon(
+                    VectorIcon::Trash2,
+                    can_r.x + can_r.width * 0.5,
+                    can_r.y + can_r.height * 0.5,
+                    14.5,
+                    dim(if can_hov || can_pressed { red_col } else { aux_muted }, hud.saving),
+                );
             }
-            self.draw_vec_icon(
-                VectorIcon::Trash2,
-                can_r.x + can_r.width * 0.5,
-                can_r.y + can_r.height * 0.5,
-                14.5,
-                dim(if can_hov || can_pressed { red_col } else { aux_muted }, hud.saving),
-            );
 
             // Mid-recording timeline marker button (PR #1575) with compact count badge
             if hud.marker_btn.width > 0.0 {
@@ -651,7 +757,7 @@ impl ZeroCopyGpuPipeline {
                         DWRITE_FONT_WEIGHT_BOLD,
                         FontFamilyKind::UiTabular,
                         TextAlignKind::Center,
-                        dark_ink,
+                        on_brand_ink,
                         &hud.active_locale,
                     )?;
                 }
@@ -674,33 +780,35 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        // 9. Speaker Notes (ALWAYS visible & clickable, even while recording!)
-        let n_r = local(hud.notes_btn);
-        let n_hov = is_hov(&HudHitAction::ToggleNotes) && !hud.saving;
-        let n_pressed = is_pressed(&HudHitAction::ToggleNotes) && !hud.saving;
-        if hud.notes_open {
-            self.fill_round(n_r, r_btn, &brand_soft_b);
-            if n_pressed {
-                self.fill_round(n_r, r_btn, &press_wash_b);
-            }
-        } else if n_pressed {
-            self.fill_round(n_r, r_btn, &press_wash_b);
-        } else if n_hov {
-            self.fill_round(n_r, r_btn, &hover_wash_b);
-        }
-        self.draw_vec_icon(
-            VectorIcon::NotepadText,
-            n_r.x + n_r.width * 0.5,
-            n_r.y + n_r.height * 0.5,
-            15.5,
+        // 9. Speaker Notes (visible on compact H bar and V bar)
+        if hud.notes_btn.width > 0.0 {
+            let n_r = local(hud.notes_btn);
+            let n_hov = is_hov(&HudHitAction::ToggleNotes) && !hud.saving;
+            let n_pressed = is_pressed(&HudHitAction::ToggleNotes) && !hud.saving;
             if hud.notes_open {
-                brand_col
+                self.fill_round(n_r, r_btn, &brand_soft_b);
+                if n_pressed {
+                    self.fill_round(n_r, r_btn, &press_wash_b);
+                }
+            } else if n_pressed {
+                self.fill_round(n_r, r_btn, &press_wash_b);
             } else if n_hov {
-                hud_bright
-            } else {
-                muted
-            },
-        );
+                self.fill_round(n_r, r_btn, &hover_wash_b);
+            }
+            self.draw_vec_icon(
+                VectorIcon::NotepadText,
+                n_r.x + n_r.width * 0.5,
+                n_r.y + n_r.height * 0.5,
+                15.5,
+                if hud.notes_open {
+                    brand_col
+                } else if n_hov || n_pressed {
+                    hud_bright
+                } else {
+                    muted
+                },
+            );
+        }
 
         // 9b. Inline Update Available Pill (when idle + update ready + not managed channel, before Language)
         if hud.update_btn.width > 0.0 {
@@ -757,70 +865,74 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
-        // 10. Language Selector (`Languages` + `"EN"` in H mode, icon-only in V mode)
-        let loc_r = local(hud.locale_btn);
-        let loc_open = matches!(hud.open_popover, HudPopoverKind::LanguageMenu);
-        let loc_hov = is_hov(&HudHitAction::ToggleLanguageMenu) && !locked;
-        let loc_pressed = is_pressed(&HudHitAction::ToggleLanguageMenu) && !locked;
-        if loc_pressed {
-            self.fill_round(loc_r, r_btn, &press_wash_b);
-        } else if loc_open || loc_hov {
-            self.fill_round(loc_r, r_btn, &hover_wash_b);
-        }
-        if hud.vertical_layout {
-            self.draw_vec_icon(
-                VectorIcon::Languages,
-                loc_r.x + loc_r.width * 0.5,
-                loc_r.y + loc_r.height * 0.5,
-                15.0,
-                dim(if loc_hov || loc_open { hud_bright } else { muted }, locked),
-            );
-        } else {
-            let (ic_x, tx_x) = if hud_rtl {
-                (loc_r.x + loc_r.width - 17.0, loc_r.x + 4.0)
+        // 10. Language Selector (vertical layout only; hidden on compact H bar)
+        if hud.locale_btn.width > 0.0 {
+            let loc_r = local(hud.locale_btn);
+            let loc_open = matches!(hud.open_popover, HudPopoverKind::LanguageMenu);
+            let loc_hov = is_hov(&HudHitAction::ToggleLanguageMenu) && !locked;
+            let loc_pressed = is_pressed(&HudHitAction::ToggleLanguageMenu) && !locked;
+            if loc_pressed {
+                self.fill_round(loc_r, r_btn, &press_wash_b);
+            } else if loc_open || loc_hov {
+                self.fill_round(loc_r, r_btn, &hover_wash_b);
+            }
+            if hud.vertical_layout {
+                self.draw_vec_icon(
+                    VectorIcon::Languages,
+                    loc_r.x + loc_r.width * 0.5,
+                    loc_r.y + loc_r.height * 0.5,
+                    15.0,
+                    dim(if loc_hov || loc_open || loc_pressed { hud_bright } else { muted }, locked),
+                );
             } else {
-                (loc_r.x + 17.0, loc_r.x + 30.0)
-            };
-            self.draw_vec_icon(
-                VectorIcon::Languages,
-                ic_x,
-                loc_r.y + loc_r.height * 0.5,
-                14.5,
-                dim(if loc_hov || loc_open { hud_bright } else { muted }, locked),
-            );
-            self.draw_text(
-                &hud.locale_label,
-                RectF {
-                    x: tx_x,
-                    y: loc_r.y,
-                    width: (loc_r.width - 32.0).max(20.0),
-                    height: loc_r.height,
-                },
-                12.0,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                FontFamilyKind::Ui,
-                if hud_rtl { TextAlignKind::Center } else { TextAlignKind::Natural },
-                dim(fg, locked),
-                "en",
-            )?;
+                let (ic_x, tx_x) = if hud_rtl {
+                    (loc_r.x + loc_r.width - 17.0, loc_r.x + 4.0)
+                } else {
+                    (loc_r.x + 17.0, loc_r.x + 30.0)
+                };
+                self.draw_vec_icon(
+                    VectorIcon::Languages,
+                    ic_x,
+                    loc_r.y + loc_r.height * 0.5,
+                    14.5,
+                    dim(if loc_hov || loc_open || loc_pressed { hud_bright } else { muted }, locked),
+                );
+                self.draw_text(
+                    &hud.locale_label,
+                    RectF {
+                        x: tx_x,
+                        y: loc_r.y,
+                        width: (loc_r.width - 32.0).max(20.0),
+                        height: loc_r.height,
+                    },
+                    12.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    if hud_rtl { TextAlignKind::Center } else { TextAlignKind::Natural },
+                    dim(fg, locked),
+                    "en",
+                )?;
+            }
         }
 
-        // 11. Hide (`Minus`) & Quit (`Close`)
-        let hide_r = local(hud.hide_btn);
-        let hide_hov = is_hov(&HudHitAction::HideHud) && !hud.saving;
-        let hide_pressed = is_pressed(&HudHitAction::HideHud) && !hud.saving;
-        if hide_pressed {
-            self.fill_round(hide_r, r_btn, &press_wash_b);
-        } else if hide_hov {
-            self.fill_round(hide_r, r_btn, &hover_wash_b);
+        // 11. Hide (vertical layout only) & Quit (`Close`)
+        if hud.hide_btn.width > 0.0 {
+            let hide_r = local(hud.hide_btn);
+            let hide_hov = is_hov(&HudHitAction::HideHud) && !hud.saving;
+            let hide_pressed = is_pressed(&HudHitAction::HideHud) && !hud.saving;
+            if hide_pressed {
+                self.fill_round(hide_r, r_btn, &press_wash_b);
+            } else if hide_hov {
+                self.fill_round(hide_r, r_btn, &hover_wash_b);
+            }
+            self.draw_vec_icon(
+                VectorIcon::Minus,
+                hide_r.x + hide_r.width * 0.5,
+                hide_r.y + hide_r.height * 0.5,
+                14.5,
+                dim(if hide_hov || hide_pressed { hud_bright } else { muted }, hud.saving),
+            );
         }
-        self.draw_vec_icon(
-            VectorIcon::Minus,
-            hide_r.x + hide_r.width * 0.5,
-            hide_r.y + hide_r.height * 0.5,
-            14.5,
-            dim(if hide_hov || hide_pressed { hud_bright } else { muted }, hud.saving),
-        );
 
         let close_r = local(hud.close_btn);
         let close_locked = hud.is_action_locked(&HudHitAction::CloseHud);
@@ -864,7 +976,7 @@ impl ZeroCopyGpuPipeline {
                 width: tw,
                 height: 30.0,
             };
-            let toast_surface = resolve_fluent_hud_tooltip_surface(hud.accessibility);
+            let toast_surface = resolve_adaptive_hud_tooltip_surface(hud.accessibility, dark_glass);
             self.draw_fluent_surface(nr, r_pop, &toast_surface)?;
             let toast_brd = self.make_brush(RgbaColor::from_hex(0xf87171, if opaque { 0.90 } else { 0.45 }))?;
             self.stroke_round_crisp(nr, r_pop, &toast_brd);
@@ -880,35 +992,141 @@ impl ZeroCopyGpuPipeline {
             )?;
         }
 
-        // ── 4. Floating Hover Tooltip (DirectWrite multi-line wrapped & strictly clamped inside HUD canvas) ──
-        let show_tip = hud.open_popover == HudPopoverKind::None
-            || matches!(hud.hover_action, Some(HudHitAction::PopoverItem(_)));
+        // ── 4. Smart Adaptive Glass Tooltip (250ms cold / 0ms warm sibling, Inter 10.5px/400, divider + shortcut or multi-line wrap) ──
+        let show_tip = hud.tooltip_visible
+            && (hud.open_popover == HudPopoverKind::None
+                || matches!(hud.hover_action, Some(HudHitAction::PopoverItem(_))));
         if show_tip {
             if let (Some(ref act), Some(anchor_abs)) = (&hud.hover_action, hud.hover_rect) {
                 if let Some(tip) = hud.tooltip_text_for(act) {
+                    let shortcut = hud.tooltip_shortcut_for(act);
                     let anchor = local(anchor_abs);
-                    let layout = self.compute_hud_tooltip_layout(
-                        &tip,
-                        &hud.active_locale,
-                        w,
-                        h,
-                        bar,
-                        anchor,
-                        hud.vertical_layout,
-                        matches!(act, HudHitAction::PopoverItem(_)),
-                    );
-                    let tip_surface = resolve_fluent_hud_tooltip_surface(hud.accessibility);
-                    self.draw_fluent_surface(layout.pill_rect, r_tip, &tip_surface)?;
-                    self.draw_text_wrapped_aligned(
-                        &tip,
-                        layout.text_rect,
-                        HUD_TOOLTIP_FONT_PX,
-                        DWRITE_FONT_WEIGHT_MEDIUM,
-                        FontFamilyKind::Ui,
-                        TextAlignKind::Center,
-                        hud_bright,
-                        &hud.active_locale,
-                    )?;
+                    let tip_surface =
+                        resolve_adaptive_hud_tooltip_surface(hud.accessibility, dark_glass);
+                    if let Some(k) = shortcut {
+                        let max_pill_w = 320.0_f32.min((w - 16.0).max(56.0));
+                        let tip_txt_w = self.measure_text_width(
+                            &tip,
+                            10.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            &hud.active_locale,
+                        );
+                        let kbd_w = self.measure_text_width(
+                            &k,
+                            9.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            "en",
+                        );
+                        let max_txt_w = (max_pill_w - 13.0 - kbd_w - 18.0).max(40.0);
+                        let draw_txt_w = tip_txt_w.min(max_txt_w);
+                        let tip_w = (draw_txt_w + 13.0 + kbd_w + 18.0).clamp(56.0, max_pill_w);
+                        let tip_h = 24.0_f32;
+                        let (tx, ty) = if matches!(act, HudHitAction::PopoverItem(_)) {
+                            let x = (anchor.x + (anchor.width - tip_w) * 0.5)
+                                .clamp(8.0, (w - tip_w - 8.0).max(8.0));
+                            let y = if anchor.y >= tip_h + 12.0 {
+                                anchor.y - tip_h - 6.0
+                            } else {
+                                (anchor.y + anchor.height + 6.0).min((h - tip_h - 8.0).max(8.0))
+                            };
+                            (x, y)
+                        } else if hud.vertical_layout {
+                            let rx = bar.x + bar.width + 8.0;
+                            let x = if rx + tip_w <= w - 8.0 {
+                                rx
+                            } else {
+                                (bar.x - 8.0 - tip_w).max(8.0)
+                            };
+                            let y = (anchor.y + (anchor.height - tip_h) * 0.5)
+                                .clamp(8.0, (h - tip_h - 8.0).max(8.0));
+                            (x, y)
+                        } else {
+                            let x = (anchor.x + (anchor.width - tip_w) * 0.5)
+                                .clamp(8.0, (w - tip_w - 8.0).max(8.0));
+                            let y = if bar.y >= tip_h + 16.0 {
+                                bar.y - 8.0 - tip_h
+                            } else {
+                                (bar.y + bar.height + 8.0).min((h - tip_h - 8.0).max(8.0))
+                            };
+                            (x, y)
+                        };
+                        let tr = RectF {
+                            x: tx.round(),
+                            y: ty.round(),
+                            width: tip_w.round(),
+                            height: tip_h,
+                        };
+                        self.draw_fluent_surface(tr, tip_h * 0.5, &tip_surface)?;
+                        let text_rect = RectF {
+                            x: tr.x + 9.0,
+                            y: tr.y,
+                            width: draw_txt_w + 1.0,
+                            height: tr.height,
+                        };
+                        self.draw_text_ellipsized(
+                            &tip,
+                            text_rect,
+                            10.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            hud_bright,
+                            &hud.active_locale,
+                        )?;
+                        let div_x = (text_rect.x + draw_txt_w + 6.0).round() + 0.5;
+                        let tip_div_b = self.make_brush(if dark_glass {
+                            RgbaColor::from_hex(0xffffff, 0.16)
+                        } else {
+                            RgbaColor::from_hex(0x0f172a, 0.12)
+                        })?;
+                        self.d2d_context.DrawLine(
+                            D2D_POINT_2F { x: div_x, y: tr.y + 6.5 },
+                            D2D_POINT_2F { x: div_x, y: tr.y + tr.height - 6.5 },
+                            &tip_div_b,
+                            1.0,
+                            None,
+                        );
+                        self.draw_text_ellipsized(
+                            &k,
+                            RectF {
+                                x: div_x + 6.0,
+                                y: tr.y,
+                                width: (tr.x + tr.width - (div_x + 6.0) - 8.0).max(16.0),
+                                height: tr.height,
+                            },
+                            9.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            hud_bright.with_alpha(0.52),
+                            "en",
+                        )?;
+                    } else {
+                        let layout = self.compute_hud_tooltip_layout(
+                            &tip,
+                            &hud.active_locale,
+                            w,
+                            h,
+                            bar,
+                            anchor,
+                            hud.vertical_layout,
+                            matches!(act, HudHitAction::PopoverItem(_)),
+                        );
+                        let tip_r = layout.pill_rect.height.min(24.0) * 0.5;
+                        self.draw_fluent_surface(layout.pill_rect, tip_r, &tip_surface)?;
+                        self.draw_text_wrapped_aligned(
+                            &tip,
+                            layout.text_rect,
+                            10.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Center,
+                            hud_bright,
+                            &hud.active_locale,
+                        )?;
+                    }
                 }
             }
         }
@@ -935,21 +1153,56 @@ impl ZeroCopyGpuPipeline {
         let r_ctrl = radii.control;
         let r_tip = radii.tooltip;
         let opaque = profile.accessibility.prefers_opaque();
-        let pop_surface = resolve_fluent_hud_popover_surface(hud.accessibility);
+        let dark_glass = hud
+            .glass_theme
+            .is_dark_glass(opaque, hud.adaptive_dark_backdrop);
+        let pop_surface = resolve_adaptive_hud_popover_surface(hud.accessibility, dark_glass);
 
-        let sh_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.45))?;
-        let row_hov_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.16 } else { 0.08 }))?;
-        let row_press_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.24 } else { 0.16 }))?;
-        let row_act_b = self.make_brush(crate::theme::BRAND.with_alpha(if opaque { 0.30 } else { 0.16 }))?;
-        let card_bg = self.make_brush(RgbaColor::from_hex(0x12161d, if opaque { 1.0 } else { 0.92 }))?;
-        let card_brd = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.24 } else { 0.08 }))?;
+        let sh_b = self.make_brush(RgbaColor::from_hex(0x000000, if dark_glass { 0.36 } else { 0.14 }))?;
+        let row_hov_b = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0xffffff, 0.10)
+        } else {
+            RgbaColor::from_hex(0x0f172a, if opaque { 0.10 } else { 0.06 })
+        })?;
+        let row_press_b = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0xffffff, if opaque { 0.24 } else { 0.18 })
+        } else {
+            RgbaColor::from_hex(0x0f172a, if opaque { 0.18 } else { 0.12 })
+        })?;
+        let row_act_b = self.make_brush(crate::theme::BRAND.with_alpha(if opaque { 0.20 } else { 0.14 }))?;
+        let card_bg = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0x1f2633, 0.90)
+        } else {
+            RgbaColor::from_hex(0xf1f5f9, if opaque { 1.0 } else { 0.88 })
+        })?;
+        let card_brd = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0xffffff, 0.14)
+        } else {
+            RgbaColor::from_hex(0x0f172a, if opaque { 0.22 } else { 0.10 })
+        })?;
         let brand_b = self.make_brush(crate::theme::BRAND)?;
-        let seg_off_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.10))?;
+        let seg_off_b = self.make_brush(if dark_glass {
+            RgbaColor::from_hex(0xffffff, 0.14)
+        } else {
+            RgbaColor::from_hex(0x0f172a, 0.12)
+        })?;
         let pv_bg = self.make_brush(RgbaColor::from_hex(0x0d1014, 1.0))?;
 
-        let fg_hi = RgbaColor::from_hex(0xf5f7fa, 1.0);
-        let fg_2 = RgbaColor::from_hex(0xcbd5e1, 1.0);
-        let muted = RgbaColor::from_hex(0x8c95a6, 1.0);
+        let fg_hi = if dark_glass {
+            RgbaColor::from_hex(0xf8fafc, 1.0)
+        } else {
+            RgbaColor::from_hex(0x0f172a, 1.0)
+        };
+        let fg_2 = if dark_glass {
+            RgbaColor::from_hex(0xcbd5e1, 1.0)
+        } else {
+            RgbaColor::from_hex(0x334155, 1.0)
+        };
+        let muted = if dark_glass {
+            RgbaColor::from_hex(0x94a3b8, 1.0)
+        } else {
+            RgbaColor::from_hex(0x64748b, 1.0)
+        };
         let brand_col = crate::theme::BRAND;
 
         // Elevated shadow + Fluent 2 translucent popover (`r=8px`, 1px directional specular border,
@@ -985,7 +1238,7 @@ impl ZeroCopyGpuPipeline {
                 )?;
             }
             HudPopoverKind::DeviceSettings => {
-                let title = hud.tr("launch.deviceSettings.title", "Device settings");
+                let title = hud.tr("launch.settings.title", "Settings");
                 self.draw_text_ellipsized(
                     &title,
                     RectF {
@@ -1001,59 +1254,60 @@ impl ZeroCopyGpuPipeline {
                     fg_hi,
                     &hud.active_locale,
                 )?;
-                // Clip scrollable DeviceSettings body between sticky header and footer (`B-11`)
-                let body_clip_local = hud
-                    .device_settings_body_rect()
-                    .map(local)
-                    .unwrap_or(RectF {
-                        x: pr.x + 2.0,
-                        y: pr.y + 38.0,
-                        width: (pr.width - 4.0).max(2.0),
-                        height: (pr.height - 98.0).max(2.0),
-                    });
-                self.d2d_context.PushAxisAlignedClip(
-                    &d2d_rect(body_clip_local),
-                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                );
-                let scroll = hud.popover_scroll_y;
-                let has_sb = hud.popover_scrollbar_rects().is_some();
-                let scroll_gutter = if has_sb { 8.0 } else { 0.0 };
-                let text_x = pr.x + 14.0 + if hud_rtl { scroll_gutter } else { 0.0 };
-                let text_w = (pr.width - 28.0 - scroll_gutter).max(80.0);
-                let mic_hdr = hud.tr("launch.audio.microphone", "Microphone");
-                self.draw_text(
-                    &mic_hdr,
-                    RectF {
-                        x: text_x,
-                        y: pr.y + 40.0 - scroll,
-                        width: text_w,
-                        height: 16.0,
-                    },
-                    11.5,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    muted,
-                    &hud.active_locale,
-                )?;
-                if hud.popover_mic_empty {
-                    let no_mic = hud.tr("launch.deviceSettings.noMicrophones", "No microphone found");
+                if hud.settings_tab == HudSettingsTab::Devices {
+                    // Clip scrollable Devices body between sticky header/tabs and footer
+                    let body_clip_local = hud
+                        .device_settings_body_rect()
+                        .map(local)
+                        .unwrap_or(RectF {
+                            x: pr.x + 2.0,
+                            y: pr.y + 74.0,
+                            width: (pr.width - 4.0).max(2.0),
+                            height: (pr.height - 134.0).max(2.0),
+                        });
+                    self.d2d_context.PushAxisAlignedClip(
+                        &d2d_rect(body_clip_local),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                    let scroll = hud.popover_scroll_y;
+                    let has_sb = hud.popover_scrollbar_rects().is_some();
+                    let scroll_gutter = if has_sb { 8.0 } else { 0.0 };
+                    let text_x = pr.x + 14.0 + if hud_rtl { scroll_gutter } else { 0.0 };
+                    let text_w = (pr.width - 28.0 - scroll_gutter).max(80.0);
+                    let mic_hdr = hud.tr("launch.audio.microphone", "Microphone");
                     self.draw_text(
-                        &no_mic,
+                        &mic_hdr,
                         RectF {
                             x: text_x,
-                            y: pr.y + 58.0 - scroll,
+                            y: pr.y + 76.0 - scroll,
                             width: text_w,
-                            height: 22.0,
+                            height: 16.0,
                         },
-                        12.0,
-                        DWRITE_FONT_WEIGHT_NORMAL,
+                        11.5,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
                         FontFamilyKind::Ui,
                         TextAlignKind::Natural,
                         muted,
                         &hud.active_locale,
                     )?;
-                }
+                    if hud.popover_mic_empty {
+                        let no_mic = hud.tr("launch.deviceSettings.noMicrophones", "No microphone found");
+                        self.draw_text(
+                            &no_mic,
+                            RectF {
+                                x: text_x,
+                                y: pr.y + 94.0 - scroll,
+                                width: text_w,
+                                height: 22.0,
+                            },
+                            12.0,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            muted,
+                            &hud.active_locale,
+                        )?;
+                    }
                 if let Some(mr_abs) = hud.popover_mic_meter_rect {
                     let mr = local(mr_abs);
                     let meter_lbl = mic_meter_label(hud.mic_level, &hud.active_locale);
@@ -1185,7 +1439,8 @@ impl ZeroCopyGpuPipeline {
                         )?;
                     }
                 }
-                self.d2d_context.PopAxisAlignedClip();
+                    self.d2d_context.PopAxisAlignedClip();
+                }
                 // About footer leaving slot for Countdown chip (mirrored cleanly in RTL)
                 let footer_lbl = hud_device_settings_footer();
                 let cd_w = hud
@@ -1237,6 +1492,7 @@ impl ZeroCopyGpuPipeline {
             let is_sticky_device_item = matches!(
                 item.action,
                 HudPopoverAction::Close
+                    | HudPopoverAction::SwitchSettingsTab(_)
                     | HudPopoverAction::CheckForUpdates
                     | HudPopoverAction::ToggleCountdown
             );
@@ -1396,7 +1652,7 @@ impl ZeroCopyGpuPipeline {
                         DWRITE_FONT_WEIGHT_MEDIUM,
                         FontFamilyKind::Mono,
                         TextAlignKind::Center,
-                        fg_2,
+                        RgbaColor::from_hex(0xf8fafc, 1.0),
                         "en",
                     )?;
                     if item.active {
@@ -1581,6 +1837,57 @@ impl ZeroCopyGpuPipeline {
                         &hud.active_locale,
                     )?;
                 }
+                HudPopoverItemKind::ActionRow { use_arrow } => {
+                    let item_locked = hud.is_popover_action_locked(&item.action);
+                    if hov && !item_locked {
+                        self.fill_round(r, r_btn, &row_hov_b);
+                    }
+                    let row_alpha = if item_locked { 0.45 } else { 1.0 };
+                    let (lbl_x, icon_x, val_x, val_w) = if hud_rtl {
+                        (r.x + 110.0, r.x + 14.0, r.x + 24.0, 82.0)
+                    } else {
+                        (r.x + 10.0, r.x + r.width - 14.0, r.x + r.width - 114.0, 90.0)
+                    };
+                    self.draw_text_ellipsized(
+                        &item.label,
+                        RectF {
+                            x: lbl_x,
+                            y: r.y,
+                            width: (r.width - 122.0).max(40.0),
+                            height: r.height,
+                        },
+                        12.0,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        fg_hi.with_alpha(fg_hi.a * row_alpha),
+                        &hud.active_locale,
+                    )?;
+                    if !item.sublabel.is_empty() {
+                        self.draw_text_ellipsized(
+                            &item.sublabel,
+                            RectF {
+                                x: val_x,
+                                y: r.y,
+                                width: val_w,
+                                height: r.height,
+                            },
+                            11.0,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            if hud_rtl { TextAlignKind::Natural } else { TextAlignKind::Trailing },
+                            muted.with_alpha(muted.a * row_alpha),
+                            &hud.active_locale,
+                        )?;
+                    }
+                    self.draw_vec_icon(
+                        if use_arrow { VectorIcon::ArrowRight } else { VectorIcon::ChevronRight },
+                        icon_x,
+                        r.y + r.height * 0.5,
+                        12.5,
+                        muted.with_alpha(muted.a * row_alpha),
+                    );
+                }
             }
             if pushed_body_clip {
                 self.d2d_context.PopAxisAlignedClip();
@@ -1590,8 +1897,16 @@ impl ZeroCopyGpuPipeline {
         // Draw subtle scrollbar indicator whenever popover content exceeds scroll viewport
         // (along right edge in LTR, left edge in RTL) so overflowing controls are immediately clear.
         if let Some((track_abs, thumb_abs)) = hud.popover_scrollbar_rects() {
-            let track_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.14 } else { 0.08 }))?;
-            let thumb_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.52 } else { 0.34 }))?;
+            let track_b = self.make_brush(if dark_glass {
+                RgbaColor::from_hex(0xffffff, 0.14)
+            } else {
+                RgbaColor::from_hex(0x0f172a, if opaque { 0.14 } else { 0.08 })
+            })?;
+            let thumb_b = self.make_brush(if dark_glass {
+                RgbaColor::from_hex(0xffffff, 0.48)
+            } else {
+                RgbaColor::from_hex(0x0f172a, if opaque { 0.40 } else { 0.26 })
+            })?;
             self.fill_round(local(track_abs), 2.0, &track_b);
             self.fill_round(local(thumb_abs), 2.0, &thumb_b);
         }

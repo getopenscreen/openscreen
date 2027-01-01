@@ -6198,7 +6198,7 @@ mod tests {
         state.settings_tab = crate::ui_model::SettingsTab::VoiceLipSync;
         let lay = compute_editor_layout(&state, 1440.0, 900.0);
 
-        assert_eq!(lay.dialog_controls.iter().filter(|c| c.id.starts_with("dlg.set.tab.")).count(), 5);
+        assert_eq!(lay.dialog_controls.iter().filter(|c| c.id.starts_with("dlg.set.tab.")).count(), 6);
         for old in ["avatars", "tts-heygen"] {
             let tab: crate::ui_model::SettingsTab = serde_json::from_value(serde_json::json!(old)).unwrap();
             assert_eq!(tab, state.settings_tab);
@@ -6208,6 +6208,7 @@ mod tests {
             ("dlg.set.tab.chat", "ACP Harness"),
             ("dlg.set.tab.transcription", "Transcription"),
             ("dlg.set.tab.voice", "Voice, Lip-Sync & Translation"),
+            ("dlg.set.tab.sharing", "Sharing"),
             ("dlg.set.tab.hotkeys", "Hotkeys"),
         ];
         let mut prev_right = -1.0_f32;

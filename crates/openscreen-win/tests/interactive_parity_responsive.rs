@@ -79,7 +79,7 @@ fn responsive_headerbar_preview_inspector_and_timeline_invariants() {
                     let lay = compute_editor_layout(&state, w, h);
 
                     // 1. HeaderBar: zero overlap across all visible controls and clean mode tab widths.
-                    let header_items: [(&str, RectF); 12] = [
+                    let header_items: [(&str, RectF); 13] = [
                         ("chat_toggle", lay.chat_toggle_btn),
                         ("brand_menu", lay.brand_menu_btn),
                         ("project_badge", lay.project_badge_rect),
@@ -87,6 +87,7 @@ fn responsive_headerbar_preview_inspector_and_timeline_invariants() {
                         ("undo", lay.undo_btn),
                         ("redo", lay.redo_btn),
                         ("presets", lay.presets_btn),
+                        ("settings", lay.settings_btn),
                         ("update", lay.topbar_update_btn),
                         ("export", lay.export_btn),
                         ("win_min", lay.win_min_btn),
@@ -199,7 +200,50 @@ fn responsive_all_modals_fit_viewport_and_export_scrolls_cleanly() {
     state.has_recorded_cursor_data = true;
             state.dialog = dlg;
             if dlg == ActiveDialog::Export {
+                // Verify Idle configure view footer buttons fit cleanly below scrollable body
                 state.export_format = "gif".into();
+                state.export_phase = ExportPhase::Idle;
+                let idle_lay = compute_editor_layout(&state, w, h);
+                let idle_body = idle_lay
+                    .dialog_body_rect
+                    .expect("Export Idle must have scrollable body_rect");
+                let idle_cancel = idle_lay
+                    .dialog_controls
+                    .iter()
+                    .find(|c| c.id == "dlg.cancel")
+                    .expect("Export Idle Cancel footer");
+                let idle_copy = idle_lay
+                    .dialog_controls
+                    .iter()
+                    .find(|c| c.id == "dlg.exportActionCopy")
+                    .expect("Export Idle Copy footer");
+                let idle_drive = idle_lay
+                    .dialog_controls
+                    .iter()
+                    .find(|c| c.id == "dlg.exportActionDrive")
+                    .expect("Export Idle Drive footer");
+                let idle_confirm = idle_lay
+                    .dialog_controls
+                    .iter()
+                    .find(|c| c.id == "dlg.confirm")
+                    .expect("Export Idle confirm footer");
+                for btn in [idle_cancel, idle_copy, idle_drive, idle_confirm] {
+                    assert!(
+                        rect_inside_viewport(btn.rect, w, h),
+                        "Export Idle footer `{}` clipped at {w}x{h}",
+                        btn.id
+                    );
+                    assert!(
+                        btn.rect.y >= idle_body.y + idle_body.height - 1.0,
+                        "Export Idle footer `{}` must sit below scrollable body at {w}x{h}",
+                        btn.id
+                    );
+                }
+                assert!(!rects_overlap(idle_cancel.rect, idle_copy.rect));
+                assert!(!rects_overlap(idle_copy.rect, idle_drive.rect));
+                assert!(!rects_overlap(idle_drive.rect, idle_confirm.rect));
+
+                // Also verify unified Done overlay + star prompt fit cleanly
                 state.export_phase = ExportPhase::Done;
                 state.export_star_prompt_visible = true;
             }
@@ -213,28 +257,22 @@ fn responsive_all_modals_fit_viewport_and_export_scrolls_cleanly() {
             );
 
             if dlg == ActiveDialog::Export {
-                let body = lay.dialog_body_rect.expect("Export must have scrollable body_rect");
-                let cancel = lay
+                let body = lay.dialog_body_rect.expect("Export Done must have scrollable body_rect");
+                let done_close = lay
                     .dialog_controls
                     .iter()
                     .find(|c| c.id == "dlg.cancel")
-                    .expect("Export Close/Cancel footer");
-                let confirm = lay
-                    .dialog_controls
-                    .iter()
-                    .find(|c| c.id == "dlg.confirm")
-                    .expect("Export confirm footer");
+                    .expect("Export Done footer button");
                 assert!(
-                    rect_inside_viewport(cancel.rect, w, h) && rect_inside_viewport(confirm.rect, w, h),
-                    "Export footer clipped at {w}x{h}"
+                    rect_inside_viewport(done_close.rect, w, h),
+                    "Export Done footer clipped at {w}x{h}"
                 );
                 assert!(
-                    cancel.rect.y >= body.y + body.height - 1.0,
-                    "Export footer must sit below scrollable body at {w}x{h}: body={body:?}, cancel={:?}",
-                    cancel.rect
+                    done_close.rect.y >= body.y + body.height - 1.0,
+                    "Export Done footer must sit below scrollable body at {w}x{h}: body={body:?}, done={:?}",
+                    done_close.rect
                 );
-                assert!(!rects_overlap(cancel.rect, confirm.rect));
-                // After ExportPhase::Done, export_is_busy() must be false so Escape closes cleanly!
+                // After ExportPhase::Done, export_is_busy() must be false so Escape dismisses cleanly!
                 assert!(!state.export_is_busy());
             }
         }

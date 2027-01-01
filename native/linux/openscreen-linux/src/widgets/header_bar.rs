@@ -1,9 +1,9 @@
 //! v2.5.0 Top HeaderBar (`adw::HeaderBar`) featuring:
 //! - Left: AI Chat sidebar toggle, OpenScreen brand emblem + Wordmark dropdown menu
-//!   (New/Open Project, Recordings Manager, Save, Keyboard Shortcuts, AI Settings, Theme,
+//!   (New/Open Project, Recordings Manager, Save, Settings…, Keyboard Shortcuts, Theme,
 //!   18 Locales, Save Diagnostics ZIP, About), Click-to-rename Project title + Saved/Unsaved dot
 //! - Center: Segmented `[Media | Edit | Record]` pill
-//! - Right: Undo, Redo, Style Presets CRUD popover (`StylePresetStore`), Mint `Export` button.
+//! - Right: Undo, Redo, Style Presets CRUD popover (`StylePresetStore`), Settings gear button (`Ctrl+,`), Mint `Export` button.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -230,6 +230,44 @@ impl HeaderBarWidget {
             Rc::clone(&callbacks.on_save),
         );
         wm_menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        {
+            let btn = gtk4::Button::new();
+            btn.add_css_class("flat");
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            row.append(&lucide_image(
+                VectorIcon::Settings,
+                15,
+                "#8b95a3",
+                "preferences-system-symbolic",
+            ));
+            fn settings_menu_item_label(cat: &LocaleCatalog) -> &'static str {
+                if cat.locale.starts_with("fr") {
+                    "Paramètres…   Ctrl+,"
+                } else {
+                    "Settings…   Ctrl+,"
+                }
+            }
+            let l = gtk4::Label::new(Some(settings_menu_item_label(initial_locale)));
+            l.set_xalign(0.0);
+            l.set_hexpand(true);
+            {
+                let lw = l.downgrade();
+                locale_reg.bind_custom(move |cat| {
+                    if let Some(lbl) = lw.upgrade() {
+                        lbl.set_text(settings_menu_item_label(cat));
+                    }
+                });
+            }
+            row.append(&l);
+            btn.set_child(Some(&row));
+            let p = wordmark_popover.clone();
+            let cb = Rc::clone(&callbacks.on_open_preferences);
+            btn.connect_clicked(move |_| {
+                p.popdown();
+                cb();
+            });
+            wm_menu.append(&btn);
+        }
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
@@ -238,15 +276,6 @@ impl HeaderBarWidget {
             "Keyboard Shortcuts",
             None,
             Rc::clone(&callbacks.on_open_shortcuts),
-        );
-        add_menu_item(
-            &wm_menu,
-            &wordmark_popover,
-            VectorIcon::Sparkles,
-            "editor.providerSettings.title",
-            "AI settings",
-            None,
-            Rc::clone(&callbacks.on_open_preferences),
         );
 
         // Theme toggle row (left-aligned with icon matching all other Wordmark items!)
@@ -680,7 +709,7 @@ impl HeaderBarWidget {
         mode_box.append(&mode_rec_btn);
         bar.set_title_widget(Some(&mode_box));
 
-        // Right side (packed from right to left): Export, Presets, Settings, Redo, Undo
+        // Right side (packed from right to left): Export, Update, Settings, Presets, Redo, Undo
         let export_btn = gtk4::Button::new();
         export_btn.add_css_class("openscreen-export-btn");
         export_btn.set_valign(gtk4::Align::Center);
@@ -787,6 +816,40 @@ impl HeaderBarWidget {
                 gtk4::glib::ControlFlow::Continue
             });
         }
+
+        // Promoted Settings gear icon button (`topbar.settings`, Ctrl+,) positioned
+        // between `Presets` and `Export` in the TopBar right cluster (preserves `.flat` hover/active CSS).
+        let prefs_btn = gtk4::Button::new();
+        prefs_btn.set_widget_name("topbar-settings-btn");
+        prefs_btn.add_css_class("flat");
+        prefs_btn.set_valign(gtk4::Align::Center);
+        prefs_btn.set_child(Some(&lucide_image(
+            VectorIcon::Settings,
+            16,
+            "#8b95a3",
+            "preferences-system-symbolic",
+        )));
+        fn settings_btn_tooltip(cat: &LocaleCatalog) -> &'static str {
+            if cat.locale.starts_with("fr") {
+                "Paramètres (Ctrl+,)"
+            } else {
+                "Settings (Ctrl+,)"
+            }
+        }
+        prefs_btn.set_tooltip_text(Some(settings_btn_tooltip(initial_locale)));
+        {
+            let pw = prefs_btn.downgrade();
+            locale_reg.bind_custom(move |cat| {
+                if let Some(b) = pw.upgrade() {
+                    b.set_tooltip_text(Some(settings_btn_tooltip(cat)));
+                }
+            });
+        }
+        {
+            let cb = Rc::clone(&callbacks.on_open_preferences);
+            prefs_btn.connect_clicked(move |_| cb());
+        }
+        bar.pack_end(&prefs_btn);
 
         // Style Presets Popover (localized!)
         let preset_store = Rc::new(RefCell::new(StylePresetStore::new(&config_dir)));
@@ -1263,23 +1326,6 @@ impl HeaderBarWidget {
             new_preset_entry.connect_activate(move |_| create());
         }
         bar.pack_end(&presets_btn);
-
-        let prefs_btn = gtk4::Button::new();
-        prefs_btn.add_css_class("flat");
-        prefs_btn.set_visible(false); // Accessed via Wordmark menu "AI settings" matching v2.5.0 TopBar
-        prefs_btn.set_child(Some(&lucide_image(
-            VectorIcon::Settings,
-            16,
-            "#8b95a3",
-            "preferences-system-symbolic",
-        )));
-        prefs_btn.set_tooltip_text(Some(&initial_locale.t("editor.providerSettings.title")));
-        locale_reg.bind_tooltip(&prefs_btn, "editor.providerSettings.title", "AI settings");
-        {
-            let cb = Rc::clone(&callbacks.on_open_preferences);
-            prefs_btn.connect_clicked(move |_| cb());
-        }
-        bar.pack_end(&prefs_btn);
 
         let redo_btn = gtk4::Button::new();
         redo_btn.add_css_class("flat");

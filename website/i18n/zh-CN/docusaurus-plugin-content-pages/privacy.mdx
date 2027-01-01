@@ -5,9 +5,9 @@ description: "OpenScreen 的桌面应用、网站、MCP 服务器和智能体插
 
 # 隐私政策
 
-最后更新：2026 年 11 月 22 日。
+最后更新：2026 年 12 月 31 日。
 
-OpenScreen 是一款免费、开源的录屏与视频剪辑软件。它没有账号，也没有自己的服务器：你的录制内容、项目和转录文本都存储在你的电脑上，没有任何功能会上传录制内容。本页列出了所有会离开你电脑的数据，涵盖桌面应用、本网站、MCP 服务器和智能体插件，包括 AI 功能发送给你所选提供方的项目数据。
+OpenScreen 是一款免费、开源的录屏与视频剪辑软件。它没有账号，也没有自己的服务器：你的录制内容、项目和转录文本默认保存在你的电脑上，仅在你选择下文所述的可选传输时才会发送数据（例如你配置的 AI 功能、你请求的智能体插件操作，或选择分享到你自己的 Google Drive 或 YouTube 账号）。本页列出了所有会离开你电脑的数据，涵盖桌面应用、本网站、MCP 服务器和智能体插件。
 
 ## 谁是负责方 {#who-is-responsible}
 
@@ -36,6 +36,18 @@ OpenScreen 由 Etienne Lescot 维护，他是本页所述数据的数据控制�
 - **Hugging Face 和 GitHub，仅一次**。第一次转录时会从 huggingface.co 下载 Whisper 语音模型；在带 GPU 的电脑上，还会从 github.com 下载一个词级计时模型。转录本身在你的电脑上运行。
 - **Google Fonts，仅限 1.x 中添加的字体**。在早期版本中添加的自定义字体仍会在启动时加载。
 - **你的 AI 提供方，仅在你连接之后**。聊天编辑会发送你的消息以及智能体读取的项目数据，例如时间轴和转录文本。字幕翻译会发送字幕文本。在你选择提供方并填入你自己的 API 密钥之前，不会发送任何内容。提供方（Anthropic、OpenAI、Google、Mistral、OpenRouter、MiniMax 或你设置的服务器）按照其自身的条款处理这些数据。密钥加密存储在你的电脑上。
+- **Google Drive 和 YouTube，仅在你点击分享时（受支持的桌面版本）**。可选的一键分享会将你导出的视频直接从你的电脑上传到你自己的 Google Drive 或 YouTube 频道（见下文）。
+
+### 可选分享至 Google Drive 和 YouTube（YouTube API 服务） {#optional-sharing-to-google-drive-and-youtube-youtube-api-services}
+
+受支持的 OpenScreen 版本（在通过 Google 和 YouTube API 审核后于 OpenScreen V3 原生桌面应用中推出）支持在本地视频导出后，使用 **Google Drive API** 和 **YouTube API 服务**进行可选的一键分享。除非你明确点击 **Google Drive** 或 **YouTube（不公开列出）** 并完成 Google 的 OAuth 2.0 (PKCE) 登录流程，否则应用不会连接 Google 或 YouTube。
+
+- **访问与发送的数据：**
+  - **Google Drive（`drive.file` 权限范围）：** 仅将你选择的导出视频文件上传到你自己的 Google Drive 并生成分享链接。OpenScreen 无法读取、修改或删除你 Google Drive 中的任何其他文件。
+  - **YouTube（`youtube.upload` 权限范围，`youtube.videos.insert` 端点）：** 仅将你选择的导出视频文件以及标题和可选的时间轴章节说明直接上传到你自己的 YouTube 频道，默认设为**不公开列出**。OpenScreen 不会读取、列出、抓取、缓存或汇总任何现有 YouTube 视频、频道统计数据、评论或其他 YouTube API 数据。
+- **直接上传，无 OpenScreen 服务器：** 数据传输直接从你的电脑发往 Google 服务器。OpenScreen 没有中间后端，从不接收你的视频或 Google 账号数据，从不向第三方出售或共享 Google 用户数据，也从不将其用于广告或 AI 模型训练。
+- **存储、删除与撤销：** OAuth 令牌仅本地存储在你操作系统的凭据管理器中（Windows 凭据管理器、macOS 钥匙串或 Linux Secret Service），以便在多次导出之间保持登录状态。OpenScreen 不在任何服务器上存储 Google 或 YouTube 用户数据，也不缓存任何 YouTube API 数据。你可以随时在 **设置 → 分享** 中取消关联账号（这将向 Google 发送 OAuth 撤销请求并立即删除本地凭据），也可以随时在 [Google 安全设置页面](https://security.google.com/settings/security/permissions) 管理或撤销 OpenScreen 的访问权限。你上传的视频保留在你自己的 Google Drive 或 YouTube Studio 中，可随时编辑或删除。
+- **Google 隐私权政策与限制使用：** 你对 Google Drive 和 YouTube API 服务的使用受 [Google 隐私权政策](https://policies.google.com/privacy) 约束；上传至 YouTube 同时受 [YouTube 服务条款](https://www.youtube.com/t/terms) 约束。OpenScreen 对从 Google API 获取的信息的使用及向任何其他应用的传输均遵守 [Google API 服务用户数据政策](https://developers.google.com/terms/api-services-user-data-policy)，包括其中的限制使用（Limited Use）要求。
 
 应用中不包含任何崩溃报告功能。**保存诊断信息**会将一个文件写入你的磁盘，不会发送任何内容。
 

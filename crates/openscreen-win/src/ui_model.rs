@@ -654,6 +654,24 @@ pub enum ExportPhase {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum SharePhase {
+    #[default]
+    Idle,
+    Authorizing,
+    Uploading,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportCopyFeedback {
+    VideoFile,
+    FilePath,
+    ShareUrl,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SttPhase {
     #[default]
     Idle,
@@ -734,6 +752,7 @@ pub enum SettingsTab {
     #[serde(alias = "tts-heygen", alias = "avatars")]
     VoiceLipSync,
     Mcp,
+    Sharing,
     Hotkeys,
     SafeStorageMigration,
 }
@@ -1514,8 +1533,17 @@ pub enum InspectorControlAction {
     AutoEnhanceSmartCuts,
     RemoveAllTranscriptSilences,
     ToggleExportCredit,
-    ShareExportOnX,
+    DialogSelectExportDestination(openscreen_app::sharing::ExportDestination),
+    DialogExportToDestination(openscreen_app::sharing::ExportDestination),
+    DialogEditExportSettings,
     CopyExportFilePath,
+    CopyExportFile,
+    ShareExportToProvider(openscreen_app::sharing::ShareProvider),
+    CancelShareUpload,
+    CopySharedUrl,
+    OpenSharedUrl,
+    DisconnectGoogleShare,
+    ImportGoogleOAuthJson,
     TimelineImportAudioFile,
     AddLayoutChange(CamLayoutPreset),
     AddLayoutChangeTile(openscreen_core::layout_regions::LayoutTile),
@@ -4736,6 +4764,22 @@ pub struct EditorPilotState {
     pub transport_clock: openscreen_core::audio_live::TransportClockMode,
     pub export_credit: bool,
     pub export_saved_with_credit: bool,
+    pub export_destination: openscreen_app::sharing::ExportDestination,
+    pub export_pending_destination: Option<openscreen_app::sharing::ExportDestination>,
+    pub export_last_fingerprint: Option<openscreen_app::sharing::ExportRenderFingerprint>,
+    pub export_last_file_stamp: Option<(u64, u128)>,
+    pub share_phase: SharePhase,
+    pub share_provider: Option<openscreen_app::sharing::ShareProvider>,
+    pub share_uploaded_bytes: u64,
+    pub share_total_bytes: u64,
+    pub share_url: Option<String>,
+    pub share_error_message: Option<String>,
+    pub share_google_connected: bool,
+    pub share_google_drive_connected: bool,
+    pub share_google_youtube_connected: bool,
+    pub share_oauth_missing: bool,
+    pub export_copy_feedback: Option<ExportCopyFeedback>,
+    pub export_copy_failed: bool,
     pub audio_silence_scanning: bool,
     // Wave 2 — Data-Safety Guards, Autosave, Open/New Project, EditClip, Shortcuts Draft, ManageRecordings
     pub pending_unsaved_action: Option<PendingUnsavedAction>,
@@ -5496,6 +5540,22 @@ impl EditorPilotState {
             transport_clock: openscreen_core::audio_live::TransportClockMode::Timeline,
             export_credit: false,
             export_saved_with_credit: false,
+            export_destination: openscreen_app::sharing::ExportDestination::LocalFile,
+            export_pending_destination: None,
+            export_last_fingerprint: None,
+            export_last_file_stamp: None,
+            share_phase: SharePhase::Idle,
+            share_provider: None,
+            share_uploaded_bytes: 0,
+            share_total_bytes: 0,
+            share_url: None,
+            share_error_message: None,
+            share_google_connected: false,
+            share_google_drive_connected: false,
+            share_google_youtube_connected: false,
+            share_oauth_missing: false,
+            export_copy_feedback: None,
+            export_copy_failed: false,
             audio_silence_scanning: false,
             pending_unsaved_action: None,
             last_edit_instant: None,
@@ -7188,6 +7248,63 @@ impl EditorPilotState {
         )
     }
 
+    pub fn current_export_fingerprint(&self) -> openscreen_app::sharing::ExportRenderFingerprint {
+        openscreen_app::sharing::ExportRenderFingerprint {
+            doc_fingerprint: Self::compute_export_doc_fingerprint(&self.doc),
+            format: self.export_format.clone(),
+            quality: self.export_quality.clone(),
+            fps: self.export_fps,
+            gif_size_id: self.export_gif_size.id().to_string(),
+            gif_loop: self.export_gif_loop,
+            aspect_ratio: self.aspect_ratio.clone(),
+            mute_recording: self.mute_recording,
+            include_credit: self.export_credit,
+        }
+    }
+
+    /// Render-relevant document fingerprint that ignores non-visual save metadata
+    /// (`project.updated_at` / `project.created_at`) so autosave does not spuriously
+    /// invalidate the smart render cache when the user closes and reopens Export.
+    fn compute_export_doc_fingerprint(doc: &AxcutDocument) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        if let Ok(mut val) = serde_json::to_value(doc) {
+            if let Some(proj) = val.get_mut("project").and_then(|v| v.as_object_mut()) {
+                proj.remove("updated_at");
+                proj.remove("updatedAt");
+                proj.remove("created_at");
+                proj.remove("createdAt");
+            }
+            if let Ok(raw) = serde_json::to_string(&val) {
+                raw.hash(&mut hasher);
+                return hasher.finish();
+            }
+        }
+        Self::compute_doc_fingerprint(doc)
+    }
+
+    pub fn can_reuse_current_export(&self) -> bool {
+        openscreen_app::sharing::can_reuse_export_verified(
+            &self.current_export_fingerprint(),
+            self.export_last_fingerprint.as_ref(),
+            self.export_last_output_path.as_deref(),
+            self.export_last_file_stamp,
+        )
+    }
+
+    pub fn export_active_summary_badge(&self) -> String {
+        let fr = self.locale.starts_with("fr");
+        self.current_export_fingerprint().summary_badge(fr)
+    }
+
+    pub fn export_done_summary_badge(&self) -> String {
+        let fr = self.locale.starts_with("fr");
+        self.export_last_fingerprint
+            .as_ref()
+            .map(|fp| fp.summary_badge(fr))
+            .unwrap_or_else(|| self.current_export_fingerprint().summary_badge(fr))
+    }
+
     pub fn reset_export_modal_state(&mut self) {
         self.export_phase = ExportPhase::Idle;
         self.export_running = false;
@@ -7199,6 +7316,37 @@ impl EditorPilotState {
         self.export_error_message = None;
         self.export_cancel_pending = false;
         self.export_star_prompt_visible = false;
+        self.export_pending_destination = None;
+        self.reset_share_state();
+    }
+
+    pub fn reset_share_state(&mut self) {
+        self.share_phase = SharePhase::Idle;
+        self.share_provider = None;
+        self.share_uploaded_bytes = 0;
+        self.share_total_bytes = 0;
+        self.share_url = None;
+        self.share_error_message = None;
+        self.share_oauth_missing = false;
+        self.export_copy_feedback = None;
+        self.export_copy_failed = false;
+    }
+
+    pub fn refresh_google_share_status(&mut self, store: &dyn openscreen_core::secrets::SecretStore) {
+        self.share_google_drive_connected = openscreen_app::sharing::is_provider_connected(
+            store,
+            openscreen_app::sharing::ShareProvider::GoogleDrive,
+        );
+        self.share_google_youtube_connected = openscreen_app::sharing::is_provider_connected(
+            store,
+            openscreen_app::sharing::ShareProvider::YouTubeUnlisted,
+        );
+        self.share_google_connected =
+            self.share_google_drive_connected || self.share_google_youtube_connected;
+    }
+
+    pub fn share_is_busy(&self) -> bool {
+        matches!(self.share_phase, SharePhase::Authorizing | SharePhase::Uploading)
     }
 
     pub fn sync_stt_vocabulary_to_doc(&mut self) {
@@ -10744,12 +10892,47 @@ impl EditorPilotState {
             InspectorControlAction::RecToggleHideIcons => {
                 self.rec_hide_icons = !self.rec_hide_icons;
             }
+            InspectorControlAction::DialogSelectExportDestination(dest) => {
+                if self.export_is_busy() || self.share_is_busy() {
+                    return;
+                }
+                self.export_destination = dest;
+                self.export_error_message = None;
+                if dest.requires_mp4() && self.export_format == "gif" {
+                    self.export_format = "mp4".to_string();
+                    if ![24_u32, 30, 60].contains(&self.export_fps) {
+                        self.export_fps = 60;
+                    }
+                    if self.export_quality == "480p" {
+                        self.export_quality = "1080p".to_string();
+                    }
+                }
+            }
+            InspectorControlAction::DialogEditExportSettings => {
+                if self.export_is_busy() || self.share_is_busy() {
+                    return;
+                }
+                self.export_phase = ExportPhase::Idle;
+                self.export_error_message = None;
+                self.export_star_prompt_visible = false;
+                self.export_pending_destination = None;
+                self.dialog_scroll_y = 0.0;
+                self.reset_share_state();
+            }
             InspectorControlAction::DialogSelectFormat(fmt) => {
                 if self.export_is_busy() {
                     return;
                 }
+                if self.export_phase == ExportPhase::Done {
+                    self.export_phase = ExportPhase::Idle;
+                    self.reset_share_state();
+                }
                 self.export_format = fmt.to_string();
                 if fmt == "gif" {
+                    if self.export_destination.requires_mp4() {
+                        self.export_destination =
+                            openscreen_app::sharing::ExportDestination::LocalFile;
+                    }
                     if ![15_u32, 20, 25, 30].contains(&self.export_fps) {
                         self.export_fps = 15;
                     }
@@ -10767,21 +10950,37 @@ impl EditorPilotState {
             }
             InspectorControlAction::DialogSelectFps(fps) => {
                 if !self.export_is_busy() {
+                    if self.export_phase == ExportPhase::Done {
+                        self.export_phase = ExportPhase::Idle;
+                        self.reset_share_state();
+                    }
                     self.export_fps = fps;
                 }
             }
             InspectorControlAction::DialogSelectQuality(q) => {
                 if !self.export_is_busy() {
+                    if self.export_phase == ExportPhase::Done {
+                        self.export_phase = ExportPhase::Idle;
+                        self.reset_share_state();
+                    }
                     self.export_quality = q.to_string();
                 }
             }
             InspectorControlAction::SetExportGifSize(sz) => {
                 if !self.export_is_busy() {
+                    if self.export_phase == ExportPhase::Done {
+                        self.export_phase = ExportPhase::Idle;
+                        self.reset_share_state();
+                    }
                     self.export_gif_size = sz;
                 }
             }
             InspectorControlAction::ToggleExportGifLoop => {
                 if !self.export_is_busy() {
+                    if self.export_phase == ExportPhase::Done {
+                        self.export_phase = ExportPhase::Idle;
+                        self.reset_share_state();
+                    }
                     self.export_gif_loop = !self.export_gif_loop;
                 }
             }
@@ -10791,12 +10990,47 @@ impl EditorPilotState {
                 self.export_star_prompt_visible = false;
             }
             InspectorControlAction::CloseExportModal => {
-                if !self.export_is_busy() {
+                if !self.export_is_busy() && !self.share_is_busy() {
                     self.reset_export_modal_state();
                     self.dialog = ActiveDialog::None;
                     self.dialog_scroll_y = 0.0;
                     self.focused_input = None;
                 }
+            }
+            InspectorControlAction::DialogExportToDestination(dest) => {
+                if self.export_is_busy() || self.share_is_busy() {
+                    return;
+                }
+                self.export_destination = dest;
+                if dest.requires_mp4() && self.export_format == "gif" {
+                    self.export_format = "mp4".to_string();
+                    if ![24_u32, 30, 60].contains(&self.export_fps) {
+                        self.export_fps = 60;
+                    }
+                    if self.export_quality == "480p" {
+                        self.export_quality = "1080p".to_string();
+                    }
+                }
+                let out_path = PathBuf::from(openscreen_core::export::sanitize_export_filename(
+                    &self.doc.project.title,
+                    &self.export_format,
+                ));
+                let _ = self.build_current_export_plan(out_path.clone());
+                let fp = self.current_export_fingerprint();
+                self.export_phase = ExportPhase::Done;
+                self.export_running = false;
+                self.export_saved_with_credit = self.export_credit;
+                self.export_last_output_path = Some(out_path);
+                self.export_last_fingerprint = Some(fp);
+                self.export_elapsed_sec = 0.1;
+                self.export_video_duration_s =
+                    openscreen_core::export::speed_adjusted_output_duration_sec(&self.doc);
+                self.successful_exports = self.successful_exports.saturating_add(1);
+                self.export_star_prompt_visible = crate::settings_store::offers_star_prompt(
+                    self.successful_exports,
+                    self.star_prompt_dismissed,
+                    false,
+                );
             }
             InspectorControlAction::DialogConfirmExport => {
                 if !self.export_is_busy() {
@@ -10805,9 +11039,12 @@ impl EditorPilotState {
                         &self.export_format,
                     ));
                     let _ = self.build_current_export_plan(out_path.clone());
+                    let fp = self.current_export_fingerprint();
                     self.export_phase = ExportPhase::Done;
                     self.export_running = false;
+                    self.export_saved_with_credit = self.export_credit;
                     self.export_last_output_path = Some(out_path);
+                    self.export_last_fingerprint = Some(fp);
                     self.export_elapsed_sec = 0.1;
                     self.export_video_duration_s =
                         openscreen_core::export::speed_adjusted_output_duration_sec(&self.doc);
@@ -12039,14 +12276,26 @@ impl EditorPilotState {
                 }
             }
             InspectorControlAction::ToggleExportCredit => {
-                self.export_credit = !self.export_credit;
-                self.scene_dirty = true;
+                if !self.export_is_busy() {
+                    if self.export_phase == ExportPhase::Done {
+                        self.export_phase = ExportPhase::Idle;
+                        self.reset_share_state();
+                    }
+                    self.export_credit = !self.export_credit;
+                    self.scene_dirty = true;
+                }
             }
             InspectorControlAction::AutoEnhanceZooms
             | InspectorControlAction::AutoEnhanceCutAudioSilences
             | InspectorControlAction::AutoEnhanceSmartCuts
-            | InspectorControlAction::ShareExportOnX
             | InspectorControlAction::CopyExportFilePath
+            | InspectorControlAction::CopyExportFile
+            | InspectorControlAction::ShareExportToProvider(_)
+            | InspectorControlAction::CancelShareUpload
+            | InspectorControlAction::CopySharedUrl
+            | InspectorControlAction::OpenSharedUrl
+            | InspectorControlAction::DisconnectGoogleShare
+            | InspectorControlAction::ImportGoogleOAuthJson
             | InspectorControlAction::TimelineImportAudioFile => {}
         }
         if let Some((lbl, prev_doc)) = undo_snapshot {
@@ -13941,9 +14190,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let mut project_w = base_project_w;
 
     let calc_right_cluster_w = |ew: f32, uw: f32, pw: f32, rg: f32, ug: f32| -> f32 {
-        let mut total = ew + rg + pw + rg + 32.0 + rg + 32.0;
+        let mut total = ew + rg + 32.0 + rg + pw + rg + 32.0 + rg + 32.0;
         if show_topbar_update {
-            total = ew + ug + uw + ug + pw + rg + 32.0 + rg + 32.0;
+            total = ew + ug + uw + ug + 32.0 + rg + pw + rg + 32.0 + rg + 32.0;
         }
         total
     };
@@ -14075,7 +14324,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         undo_btn,
     ) = if rtl {
         let x0 = cap_reserve + right_gutter;
-        let (upd_btn, p_x) = if show_topbar_update {
+        let (upd_btn, s_x) = if show_topbar_update {
             let ux = x0 + export_w + upd_gap;
             (
                 RectF { x: ux, y: top_btn_y, width: topbar_update_w, height: 32.0 },
@@ -14084,12 +14333,13 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         } else {
             (hidden_rect, x0 + export_w + r_gap)
         };
+        let p_x = s_x + 32.0 + r_gap;
         let r_x = p_x + presets_w + r_gap;
         let u_x = r_x + 32.0 + r_gap;
         (
             RectF { x: x0, y: top_btn_y, width: export_w, height: 32.0 },
             upd_btn,
-            hidden_rect,
+            RectF { x: s_x, y: top_btn_y, width: 32.0, height: 32.0 },
             hidden_rect,
             hidden_rect,
             RectF { x: p_x, y: top_btn_y, width: presets_w, height: 32.0 },
@@ -14099,21 +14349,22 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     } else {
         let xr = w - cap_reserve - right_gutter;
         let exp_x = xr - export_w;
-        let (upd_btn, pre_x) = if show_topbar_update {
+        let (upd_btn, set_x) = if show_topbar_update {
             let ux = exp_x - upd_gap - topbar_update_w;
             (
                 RectF { x: ux, y: top_btn_y, width: topbar_update_w, height: 32.0 },
-                ux - upd_gap - presets_w,
+                ux - upd_gap - 32.0,
             )
         } else {
-            (hidden_rect, exp_x - r_gap - presets_w)
+            (hidden_rect, exp_x - r_gap - 32.0)
         };
+        let pre_x = set_x - r_gap - presets_w;
         let redo_x = pre_x - r_gap - 32.0;
         let undo_x = redo_x - r_gap - 32.0;
         (
             RectF { x: exp_x, y: top_btn_y, width: export_w, height: 32.0 },
             upd_btn,
-            hidden_rect,
+            RectF { x: set_x, y: top_btn_y, width: 32.0, height: 32.0 },
             hidden_rect,
             hidden_rect,
             RectF { x: pre_x, y: top_btn_y, width: presets_w, height: 32.0 },
@@ -16043,13 +16294,17 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 true,
             ),
             (
-                AppMenuAction::OpenShortcuts,
-                state.tr("shortcuts.title", "Keyboard Shortcuts").to_string(),
+                AppMenuAction::OpenSettings,
+                if state.locale.starts_with("fr") {
+                    "Paramètres…\tCtrl+,".to_string()
+                } else {
+                    "Settings…\tCtrl+,".to_string()
+                },
                 false,
             ),
             (
-                AppMenuAction::OpenSettings,
-                state.tr("editor.providerSettings.title", "AI settings").to_string(),
+                AppMenuAction::OpenShortcuts,
+                state.tr("shortcuts.title", "Keyboard Shortcuts").to_string(),
                 false,
             ),
             (
@@ -17601,6 +17856,10 @@ pub fn is_dialog_fixed_control(ctrl_id: &str) -> bool {
         || ctrl_id == "dlg.cancel"
         || ctrl_id == "dlg.cancelExport"
         || ctrl_id == "dlg.confirm"
+        || ctrl_id == "dlg.exportActionCopy"
+        || ctrl_id == "dlg.exportActionDrive"
+        || ctrl_id == "dlg.exportActionYouTube"
+        || ctrl_id == "dlg.exportCancelShare"
 }
 
 pub fn is_dialog_control_clipped(ctrl_id: &str, body_rect: Option<RectF>, px: f32, py: f32) -> bool {
@@ -17744,11 +18003,17 @@ pub fn hit_test_editor_ui(
             }
         }
         if !dialog_rect.contains(px, py) {
-            if (state.dialog == ActiveDialog::Export && state.export_is_busy())
+            if (state.dialog == ActiveDialog::Export
+                && (state.export_is_busy() || state.share_is_busy()))
                 || (state.dialog == ActiveDialog::EditClip && state.edit_clip_is_dirty())
                 || matches!(state.dialog, ActiveDialog::UnsavedChanges)
             {
                 return None;
+            }
+            if state.dialog == ActiveDialog::Export && state.export_phase != ExportPhase::Idle {
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::DialogEditExportSettings,
+                ));
             }
             if state.dialog == ActiveDialog::Shortcuts {
                 return Some(UiControlHit::PanelControl(
@@ -17889,6 +18154,14 @@ pub fn hit_test_editor_ui(
     }
     if layout.presets_btn.contains(px, py) {
         return Some(UiControlHit::TogglePresetsMenu);
+    }
+    if layout.settings_btn.width > 0.0 && layout.settings_btn.contains(px, py) {
+        let next = if state.dialog == ActiveDialog::Settings {
+            ActiveDialog::None
+        } else {
+            ActiveDialog::Settings
+        };
+        return Some(UiControlHit::OpenDialog(next));
     }
     if layout.locale_btn.width > 0.0 && layout.locale_btn.contains(px, py) {
         return Some(UiControlHit::OpenLocaleDropdown);
@@ -19107,6 +19380,20 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             rtl: layout.rtl,
             bounds: layout.presets_btn,
             value: Some(state.presets_menu_open.to_string()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.settings".into(),
+            role: UiaRole::Button,
+            name: if state.locale.starts_with("fr") {
+                "Paramètres".into()
+            } else {
+                "Settings".into()
+            },
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.settings_btn,
+            value: Some((state.dialog == ActiveDialog::Settings).to_string()),
             children: Vec::new(),
         },
         UiAutomationNode {
@@ -20602,6 +20889,19 @@ pub fn resolve_editor_tooltip(
             TooltipSide::Bottom,
         ));
     }
+    if layout.settings_btn.width > 0.0 && layout.settings_btn.contains(px, py) {
+        return Some(tip(
+            "topbar.settings",
+            if state.locale.starts_with("fr") {
+                "Paramètres".to_string()
+            } else {
+                "Settings".to_string()
+            },
+            Some("Ctrl+,".to_string()),
+            layout.settings_btn,
+            TooltipSide::Bottom,
+        ));
+    }
     if layout.export_btn.width > 0.0
         && layout.export_btn.width <= 44.0
         && layout.export_btn.contains(px, py)
@@ -22091,7 +22391,7 @@ mod zoom_3d_parity_tests {
         );
         st.dialog = ActiveDialog::Export;
         st.export_format = "gif".into();
-        st.export_phase = ExportPhase::Rendering;
+        st.export_phase = ExportPhase::Idle;
         let gif_lay = compute_editor_layout(&st, 1440.0, 900.0);
         let summary_ctrl = gif_lay
             .dialog_controls
@@ -22103,9 +22403,14 @@ mod zoom_3d_parity_tests {
             + 6.0;
         assert!(
             card_top >= summary_ctrl.rect.y + summary_ctrl.rect.height,
-            "GIF progress card ({card_top}) overlaps dlg.gifSummary bottom ({})",
+            "GIF status anchor ({card_top}) overlaps dlg.gifSummary bottom ({})",
             summary_ctrl.rect.y + summary_ctrl.rect.height
         );
+        // Rendering enters the unified compact overlay above Export & Share.
+        st.export_phase = ExportPhase::Rendering;
+        let gif_ren_lay = compute_editor_layout(&st, 1440.0, 900.0);
+        assert!(gif_ren_lay.dialog_panel.unwrap().width <= 621.0);
+        assert!(gif_ren_lay.dialog_controls.iter().any(|c| c.id == "dlg.cancelExport"));
     }
 
     #[test]
@@ -22148,6 +22453,193 @@ mod zoom_3d_parity_tests {
                 let lay = compute_editor_layout(&st, 1440.0, 900.0);
                 let panel = lay.dialog_panel.expect("export dialog panel");
                 let body = lay.dialog_body_rect.expect("export dialog body");
+                let anchor_y = panel.y + crate::dialogs_layout::export_status_anchor_y_for_state(&st);
+                let cpu_h = if cpu && phase != ExportPhase::Done { 38.0 } else { 0.0 };
+                let card_y = anchor_y + cpu_h + 6.0;
+
+                if phase != ExportPhase::Idle {
+                    // Unified 620px floating overlay for ALL non-Idle phases (`Rendering`, `Error`, `Done`):
+                    // identical progress, error, and completion modal across Export MP4/GIF, Copy, Drive & YouTube.
+                    assert!(
+                        panel.width <= 621.0,
+                        "{format}/{phase:?}: unified export overlay must stay compact above Export modal (got {})",
+                        panel.width
+                    );
+                    assert!(
+                        lay.dialog_controls.iter().all(|c| {
+                            c.id != "dlg.exportCredit"
+                                && c.id != "dlg.confirm"
+                                && c.id != "dlg.exportEditSettings"
+                                && c.id != "dlg.exportFooterDisconnect"
+                                && c.id != "dlg.exportShareDisconnect"
+                                && c.id != "dlg.exportShareDrive"
+                                && c.id != "dlg.exportShareYouTube"
+                        }),
+                        "{format}/{phase:?}: configure/share/disconnect controls must be hidden in unified overlay"
+                    );
+                    let card_h = crate::dialogs_layout::export_overlay_card_height(&st);
+                    let card_rect = RectF {
+                        x: panel.x + 28.0,
+                        y: card_y,
+                        width: panel.width - 56.0,
+                        height: card_h,
+                    };
+                    let footer_btn = lay
+                        .dialog_controls
+                        .iter()
+                        .find(|c| c.id == "dlg.cancel" || c.id == "dlg.cancelExport")
+                        .unwrap_or_else(|| panic!("{format}/{phase:?}: missing overlay footer button"));
+                    assert!(
+                        !rects_overlap(card_rect, footer_btn.rect),
+                        "{format}/{phase:?}: overlay card overlaps footer"
+                    );
+                    assert!(
+                        card_rect.y + card_rect.height <= body.y + body.height + 0.5,
+                        "{format}/{phase:?}: overlay card overflows body"
+                    );
+                    if phase != ExportPhase::Done {
+                        if phase == ExportPhase::Error {
+                            assert_eq!(
+                                footer_btn.action,
+                                InspectorControlAction::DialogEditExportSettings
+                            );
+                        } else {
+                            assert_eq!(footer_btn.action, InspectorControlAction::CancelExport);
+                        }
+                        continue;
+                    }
+                    let done_close = footer_btn;
+                    assert_eq!(
+                        done_close.action,
+                        InspectorControlAction::DialogEditExportSettings,
+                        "closing layered Done overlay must return to Export & Share"
+                    );
+
+                    let expected_btns = vec![
+                        "dlg.exportReveal",
+                        "dlg.exportCopyPath",
+                        "dlg.exportOpen",
+                        "dlg.exportCopyFile",
+                    ];
+                    assert!(
+                        lay.dialog_controls.iter().all(|c| c.id != "dlg.exportShareX"),
+                        "{format}: legacy X share button must never appear in OpenScreen UI"
+                    );
+                    let mut done_rects = Vec::new();
+                    for bid in expected_btns {
+                        let btn = lay
+                            .dialog_controls
+                            .iter()
+                            .find(|c| c.id == bid)
+                            .unwrap_or_else(|| panic!("{format}: missing {bid}"));
+                        assert!(
+                            btn.rect.y >= card_rect.y + 44.0
+                                && btn.rect.y + btn.rect.height <= card_rect.y + card_rect.height - 4.0,
+                            "{format}: {bid} {:?} not cleanly inside Done card {card_rect:?}",
+                            btn.rect
+                        );
+                        for prev in &done_rects {
+                            assert!(!rects_overlap(*prev, btn.rect), "{format}: Done buttons overlap");
+                        }
+                        done_rects.push(btn.rect);
+                    }
+                    if star {
+                        let star_card = RectF {
+                            x: panel.x + 28.0,
+                            y: card_y + crate::dialogs_layout::export_done_star_offset_y(&st),
+                            width: panel.width - 56.0,
+                            height: 70.0,
+                        };
+                        assert!(!rects_overlap(card_rect, star_card));
+                        assert!(!rects_overlap(star_card, done_close.rect));
+                        assert!(star_card.y + star_card.height <= body.y + body.height + 0.5);
+                        for sid in ["dlg.exportStar", "dlg.exportStarDismiss"] {
+                            let sb = lay
+                                .dialog_controls
+                                .iter()
+                                .find(|c| c.id == sid)
+                                .unwrap_or_else(|| panic!("{format}: missing {sid}"));
+                            assert!(
+                                sb.rect.y >= star_card.y + 24.0
+                                    && sb.rect.y + sb.rect.height <= star_card.y + star_card.height - 2.0,
+                                "{format}: {sid} {:?} outside star card {star_card:?}",
+                                sb.rect
+                            );
+                        }
+                    }
+
+                    // Also verify focused YouTube / Drive / CopyClipboard Done views have zero overlap
+                    // and only the exact buttons needed for that destination.
+                    if format == "mp4" && !cpu && !credit && !star {
+                        // CopyClipboard Done: only Copy again + Show in folder + Done
+                        st.export_destination =
+                            openscreen_app::sharing::ExportDestination::CopyClipboard;
+                        let lay_copy = compute_editor_layout(&st, 1440.0, 900.0);
+                        assert!(lay_copy.dialog_controls.iter().any(|c| c.id == "dlg.exportCopyFile"));
+                        assert!(lay_copy.dialog_controls.iter().any(|c| c.id == "dlg.exportReveal"));
+                        assert!(lay_copy.dialog_controls.iter().all(|c| c.id != "dlg.exportCopyPath"));
+
+                        // YouTube Done with link: ONLY Copy link + Open link + Done
+                        st.export_destination =
+                            openscreen_app::sharing::ExportDestination::YouTubeUnlisted;
+                        st.share_provider =
+                            Some(openscreen_app::sharing::ShareProvider::YouTubeUnlisted);
+                        st.share_phase = SharePhase::Done;
+                        st.share_url = Some("https://youtu.be/abc123".into());
+                        let lay_yt = compute_editor_layout(&st, 1440.0, 900.0);
+                        let copy_l = lay_yt
+                            .dialog_controls
+                            .iter()
+                            .find(|c| c.id == "dlg.exportCopyShareUrl")
+                            .expect("YouTube Done must have Copy link");
+                        let open_l = lay_yt
+                            .dialog_controls
+                            .iter()
+                            .find(|c| c.id == "dlg.exportOpenShareUrl")
+                            .expect("YouTube Done must have Open link");
+                        assert!(!rects_overlap(copy_l.rect, open_l.rect));
+                        assert!(
+                            lay_yt.dialog_controls.iter().all(|c| {
+                                c.id != "dlg.exportReveal"
+                                    && c.id != "dlg.exportCopyPath"
+                                    && c.id != "dlg.exportShareX"
+                                    && c.id != "dlg.exportCopyFile"
+                                    && c.id != "dlg.exportEditSettings"
+                            }),
+                            "YouTube Done must stay focused on link actions only"
+                        );
+                    }
+                    continue;
+                }
+
+                // Option C View 1 (`Idle` / `Error`) & View 2 (`Rendering`): settings + direct footer action buttons (when idle).
+                if !st.export_is_busy() {
+                    let yt_enabled = openscreen_app::sharing::is_youtube_share_enabled();
+                    let mut footer_ids = vec!["dlg.cancel", "dlg.exportActionCopy", "dlg.exportActionDrive", "dlg.confirm"];
+                    if format != "gif" && yt_enabled {
+                        footer_ids.push("dlg.exportActionYouTube");
+                    } else {
+                        assert!(
+                            lay.dialog_controls.iter().all(|c| c.id != "dlg.exportActionYouTube"),
+                            "YouTube button must be hidden in GIF mode or when feature flag is off"
+                        );
+                    }
+                    let mut frects = Vec::new();
+                    for fid in footer_ids {
+                        let fc = lay
+                            .dialog_controls
+                            .iter()
+                            .find(|c| c.id == fid)
+                            .unwrap_or_else(|| panic!("{format}/{phase:?}: missing footer button {fid}"));
+                        for prev in &frects {
+                            assert!(
+                                !rects_overlap(*prev, fc.rect),
+                                "{format}/{phase:?}: footer button {fid} overlaps another footer button"
+                            );
+                        }
+                        frects.push(fc.rect);
+                    }
+                }
                 let credit_ctrl = lay
                     .dialog_controls
                     .iter()
@@ -22164,7 +22656,6 @@ mod zoom_3d_parity_tests {
                     .find(|c| c.id == "dlg.cancel" || c.id == "dlg.cancelExport")
                     .expect("footer cancel/close present");
 
-                // Credit row must stay strictly inside body above footer.
                 assert!(
                     credit_ctrl.rect.y + credit_ctrl.rect.height <= body.y + body.height + 0.5,
                     "{format}/{phase:?}: credit row overflows body"
@@ -22174,11 +22665,6 @@ mod zoom_3d_parity_tests {
                         && !rects_overlap(credit_ctrl.rect, cancel_ctrl.rect),
                     "{format}/{phase:?}: credit row overlaps footer buttons"
                 );
-
-                // Status card top from shared anchor MUST sit strictly below credit toggle!
-                let anchor_y = panel.y + crate::dialogs_layout::export_status_anchor_y_for_state(&st);
-                let cpu_h = if cpu && phase != ExportPhase::Done { 38.0 } else { 0.0 };
-                let card_y = anchor_y + cpu_h + 6.0;
                 assert!(
                     anchor_y >= credit_ctrl.rect.y + credit_ctrl.rect.height + 4.0,
                     "{format}/{phase:?}: status anchor ({anchor_y}) overlaps dlg.exportCredit bottom ({})",
@@ -22188,8 +22674,8 @@ mod zoom_3d_parity_tests {
                 let card_h = match phase {
                     ExportPhase::Idle => 0.0,
                     ExportPhase::Configuring | ExportPhase::Rendering | ExportPhase::Writing => 68.0,
-                    ExportPhase::Done => 92.0,
                     ExportPhase::Error => 52.0,
+                    ExportPhase::Done => 0.0,
                 };
                 if card_h > 0.0 {
                     let card_rect = RectF {
@@ -22214,61 +22700,175 @@ mod zoom_3d_parity_tests {
                         card_rect.y + card_rect.height,
                         body.y + body.height
                     );
+                }
+            }
+        }
 
-                    if phase == ExportPhase::Done {
-                        let mut expected_btns = vec!["dlg.exportReveal", "dlg.exportCopyPath", "dlg.exportOpen"];
-                        if credit {
-                            expected_btns.push("dlg.exportShareX");
-                        }
-                        let mut done_rects = Vec::new();
-                        for bid in expected_btns {
-                            let btn = lay
-                                .dialog_controls
-                                .iter()
-                                .find(|c| c.id == bid)
-                                .unwrap_or_else(|| panic!("{format}: missing {bid}"));
+        // Regression test for stale-render bug: toggling Credit after Done returns to View 1 and invalidates reuse!
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        st.dialog = ActiveDialog::Export;
+        let tmp_mp4 = std::env::temp_dir().join("openscreen-optc-stale-test.mp4");
+        let _ = std::fs::write(&tmp_mp4, b"fake");
+        st.apply_panel_action(InspectorControlAction::DialogSelectExportDestination(
+            openscreen_app::sharing::ExportDestination::YouTubeUnlisted,
+        ));
+        st.apply_panel_action(InspectorControlAction::DialogConfirmExport);
+        st.export_last_output_path = Some(tmp_mp4.clone());
+        assert_eq!(st.export_phase, ExportPhase::Done);
+        assert!(st.can_reuse_current_export());
+
+        st.apply_panel_action(InspectorControlAction::DialogEditExportSettings);
+        assert_eq!(st.export_phase, ExportPhase::Idle);
+        assert!(st.can_reuse_current_export(), "unchanged settings must still allow cache reuse");
+
+        st.apply_panel_action(InspectorControlAction::ToggleExportCredit);
+        assert!(
+            !st.can_reuse_current_export(),
+            "toggling Made with OpenScreen credit must invalidate previous render so YouTube re-renders!"
+        );
+        let _ = std::fs::remove_file(&tmp_mp4);
+    }
+
+    #[test]
+    fn export_youtube_feature_flag_footer_spacing_and_settings_topbar_hover_pressed() {
+        let center = |r: RectF| (r.x + r.width * 0.5, r.y + r.height * 0.5);
+        let rects_overlap = |a: RectF, b: RectF| {
+            a.x < b.x + b.width - 0.5
+                && a.x + a.width > b.x + 0.5
+                && a.y < b.y + b.height - 0.5
+                && a.y + a.height > b.y + 0.5
+        };
+
+        // 1. Export footer layout with YouTube flag OFF vs ON across 1024px and 1440px, EN & FR.
+        for locale in ["en", "fr"] {
+            for width in [1024.0_f32, 1440.0_f32] {
+                for format in ["mp4", "gif"] {
+                    for yt_flag in [false, true] {
+                        let mut st =
+                            EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, locale);
+                        st.dialog = ActiveDialog::Export;
+                        st.export_format = format.into();
+                        let res = crate::dialogs_layout::build_export_dialog_layout_with_youtube(
+                            &st, width, 800.0, false, yt_flag,
+                        );
+                        let cancel = res
+                            .controls
+                            .iter()
+                            .find(|c| c.id == "dlg.cancel")
+                            .expect("dlg.cancel");
+                        let copy = res
+                            .controls
+                            .iter()
+                            .find(|c| c.id == "dlg.exportActionCopy")
+                            .expect("dlg.exportActionCopy");
+                        let drive = res
+                            .controls
+                            .iter()
+                            .find(|c| c.id == "dlg.exportActionDrive")
+                            .expect("dlg.exportActionDrive");
+                        let confirm = res
+                            .controls
+                            .iter()
+                            .find(|c| c.id == "dlg.confirm")
+                            .expect("dlg.confirm");
+                        let yt = res.controls.iter().find(|c| c.id == "dlg.exportActionYouTube");
+
+                        if yt_flag && format != "gif" {
+                            let yt = yt.expect("YouTube button must appear when flag is ON for MP4");
+                            assert!((drive.rect.x - (copy.rect.x + copy.rect.width) - 8.0).abs() <= 0.5);
+                            assert!((yt.rect.x - (drive.rect.x + drive.rect.width) - 8.0).abs() <= 0.5);
+                            assert!((confirm.rect.x - (yt.rect.x + yt.rect.width) - 8.0).abs() <= 0.5);
+                            assert!(cancel.rect.x + cancel.rect.width + 8.0 <= copy.rect.x);
+                        } else {
                             assert!(
-                                btn.rect.y >= card_rect.y + 44.0
-                                    && btn.rect.y + btn.rect.height <= card_rect.y + card_rect.height - 4.0,
-                                "{format}: {bid} {:?} not cleanly inside Done card {card_rect:?}",
-                                btn.rect
+                                yt.is_none(),
+                                "YouTube button must be hidden for format={format} yt_flag={yt_flag}"
                             );
-                            assert!(!rects_overlap(btn.rect, credit_ctrl.rect));
-                            assert!(!rects_overlap(btn.rect, confirm_ctrl.rect));
-                            assert!(!rects_overlap(btn.rect, cancel_ctrl.rect));
-                            for prev in &done_rects {
-                                assert!(!rects_overlap(*prev, btn.rect), "{format}: Done buttons overlap");
-                            }
-                            done_rects.push(btn.rect);
-                        }
-                        if star {
-                            let star_card = RectF {
-                                x: panel.x + 28.0,
-                                y: card_y + 102.0,
-                                width: panel.width - 56.0,
-                                height: 70.0,
-                            };
-                            assert!(!rects_overlap(card_rect, star_card));
-                            assert!(!rects_overlap(star_card, confirm_ctrl.rect));
-                            assert!(star_card.y + star_card.height <= body.y + body.height + 0.5);
-                            for sid in ["dlg.exportStar", "dlg.exportStarDismiss"] {
-                                let sb = lay
-                                    .dialog_controls
-                                    .iter()
-                                    .find(|c| c.id == sid)
-                                    .unwrap_or_else(|| panic!("{format}: missing {sid}"));
-                                assert!(
-                                    sb.rect.y >= star_card.y + 24.0
-                                        && sb.rect.y + sb.rect.height <= star_card.y + star_card.height - 2.0,
-                                    "{format}: {sid} {:?} outside star card {star_card:?}",
-                                    sb.rect
-                                );
-                            }
+                            // Zero awkward gap: Google Drive sits cleanly 8px left of Export MP4/GIF.
+                            assert!((drive.rect.x - (copy.rect.x + copy.rect.width) - 8.0).abs() <= 0.5);
+                            assert!((confirm.rect.x - (drive.rect.x + drive.rect.width) - 8.0).abs() <= 0.5);
+                            assert!(cancel.rect.x + cancel.rect.width + 8.0 <= copy.rect.x);
                         }
                     }
                 }
             }
         }
+
+        // 2. TopBar Settings gear button hover/pressed & zero collision at 1024px & 1440px.
+        for locale in ["en", "fr"] {
+            for with_update in [false, true] {
+                for width in [1024.0_f32, 1440.0_f32] {
+                    let mut st =
+                        EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, locale);
+                    if with_update {
+                        st.available_update_version = Some("3.2.0".into());
+                        st.available_update_url = Some("https://example.com/os.exe".into());
+                    }
+                    let lay = compute_editor_layout(&st, width, 800.0);
+                    assert!(lay.settings_btn.width >= 30.0 && lay.settings_btn.height >= 30.0);
+                    assert!(lay.presets_btn.x + lay.presets_btn.width < lay.settings_btn.x);
+                    if with_update {
+                        assert!(lay.settings_btn.x + lay.settings_btn.width < lay.topbar_update_btn.x);
+                        assert!(lay.topbar_update_btn.x + lay.topbar_update_btn.width < lay.export_btn.x);
+                    } else {
+                        assert!(lay.settings_btn.x + lay.settings_btn.width < lay.export_btn.x);
+                    }
+                    assert!(!rects_overlap(lay.mode_switch_bg, lay.presets_btn));
+                    assert!(!rects_overlap(lay.mode_switch_bg, lay.settings_btn));
+
+                    let (sx, sy) = center(lay.settings_btn);
+                    assert_eq!(
+                        hit_test_editor_ui(&st, &lay, sx, sy),
+                        Some(UiControlHit::OpenDialog(ActiveDialog::Settings))
+                    );
+                    assert_eq!(resolve_editor_cursor(&st, &lay, sx, sy), NativeCursorKind::Hand);
+                    let k_set = resolve_editor_hover_target(&st, &lay, sx, sy);
+                    let k_pre = resolve_editor_hover_target(
+                        &st,
+                        &lay,
+                        center(lay.presets_btn).0,
+                        center(lay.presets_btn).1,
+                    );
+                    let k_exp = resolve_editor_hover_target(
+                        &st,
+                        &lay,
+                        center(lay.export_btn).0,
+                        center(lay.export_btn).1,
+                    );
+                    assert!(k_set.is_some() && k_set != k_pre && k_set != k_exp);
+
+                    st.hover_point = Some((sx, sy));
+                    st.pressed_point = Some((sx, sy));
+                    assert!(st.is_rect_pressed(lay.settings_btn));
+                    assert!(!st.is_rect_pressed(lay.export_btn));
+                }
+            }
+        }
+
+        // 3. Export & Share footer buttons & Settings -> Sharing controls yield distinct hover keys.
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        st.dialog = ActiveDialog::Export;
+        let exp_lay = compute_editor_layout(&st, 1440.0, 900.0);
+        let copy_c = exp_lay.dialog_controls.iter().find(|c| c.id == "dlg.exportActionCopy").unwrap();
+        let drive_c = exp_lay.dialog_controls.iter().find(|c| c.id == "dlg.exportActionDrive").unwrap();
+        let confirm_c = exp_lay.dialog_controls.iter().find(|c| c.id == "dlg.confirm").unwrap();
+        let k_copy = resolve_editor_hover_target(&st, &exp_lay, center(copy_c.rect).0, center(copy_c.rect).1);
+        let k_drive = resolve_editor_hover_target(&st, &exp_lay, center(drive_c.rect).0, center(drive_c.rect).1);
+        let k_conf = resolve_editor_hover_target(&st, &exp_lay, center(confirm_c.rect).0, center(confirm_c.rect).1);
+        assert!(k_copy.is_some() && k_drive.is_some() && k_conf.is_some());
+        assert_ne!(k_copy, k_drive);
+        assert_ne!(k_drive, k_conf);
+
+        st.dialog = ActiveDialog::Settings;
+        st.settings_tab = SettingsTab::Sharing;
+        st.share_google_connected = true;
+        st.share_google_drive_connected = true;
+        let sh_lay = compute_editor_layout(&st, 1440.0, 900.0);
+        let disc = sh_lay.dialog_controls.iter().find(|c| c.id == "dlg.set.share.disconnect").unwrap();
+        let perms = sh_lay.dialog_controls.iter().find(|c| c.id == "dlg.set.share.googlePerms").unwrap();
+        let k_disc = resolve_editor_hover_target(&st, &sh_lay, center(disc.rect).0, center(disc.rect).1);
+        let k_perms = resolve_editor_hover_target(&st, &sh_lay, center(perms.rect).0, center(perms.rect).1);
+        assert!(k_disc.is_some() && k_perms.is_some() && k_disc != k_perms);
     }
 
     #[test]

@@ -106,6 +106,9 @@ private struct LaunchArguments {
                     case "voice", "tts", "avatar", "voicelipsync":
                         parsed.settingsTab = .voiceLipSync
                         parsed.modalOverride = .aiSettings
+                    case "sharing", "share", "google", "drive", "youtube":
+                        parsed.settingsTab = .sharing
+                        parsed.modalOverride = .aiSettings
                     case "hotkeys":
                         parsed.settingsTab = .hotkeys
                         parsed.modalOverride = .aiSettings
@@ -409,18 +412,36 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         // Install native macOS application menu bar (`OpenScreen`, `File`, `Edit`, `Window`)
         let mainMenu = AppMainMenuController.shared
         mainMenu.onAbout = showAboutAction
+        mainMenu.onOpenSettings = {
+            if NativeExportCoordinator.isAnyExportOrShareBusy {
+                editor.show()
+                return
+            }
+            hud.hide()
+            camPreview.hide()
+            if !capture.isRecording { webcam.stopPreview() }
+            editor.show(initialModal: .aiSettings)
+        }
         mainMenu.onOpenPermissions = {
             PermissionsWindowController.shared.show()
         }
         mainMenu.onSaveDiagnostics = saveDiagnosticsAction
         mainMenu.onCheckForUpdates = checkUpdatesAction
         mainMenu.onNewProject = {
+            if NativeExportCoordinator.isAnyExportOrShareBusy {
+                editor.show()
+                return
+            }
             hud.hide()
             camPreview.hide()
             if !capture.isRecording { webcam.stopPreview() }
             editor.show(initialModal: .newProject)
         }
         mainMenu.onOpenProject = {
+            if NativeExportCoordinator.isAnyExportOrShareBusy {
+                editor.show()
+                return
+            }
             hud.hide()
             camPreview.hide()
             if !capture.isRecording { webcam.stopPreview() }
@@ -431,6 +452,10 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
         mainMenu.onExport = {
             guard !editor.controller.isEmptyProject else { return }
+            if NativeExportCoordinator.isAnyExportOrShareBusy {
+                editor.show()
+                return
+            }
             hud.hide()
             camPreview.hide()
             if !capture.isRecording { webcam.stopPreview() }

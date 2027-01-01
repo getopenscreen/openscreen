@@ -47,29 +47,39 @@ public struct EditorTopBarLayout: Equatable, Sendable {
     ) -> EditorTopBarLayout {
         let width = max(640, availableWidth)
         let compactWindow = width < 1100
-        let tabWidth: CGFloat = (width < 1040 && baseTabWidth > 80)
-            ? max(72, baseTabWidth - 8)
+        let veryCompactWindow = width < 1040
+        let tabWidth: CGFloat = (veryCompactWindow && baseTabWidth > 80)
+            ? max(72, baseTabWidth - 14)
             : baseTabWidth
         let centerWidth = tabWidth * 3 + 4 + 6
         let centerMinX = (width - centerWidth) * 0.5
         let centerMaxX = centerMinX + centerWidth
         let minClearance: CGFloat = 10
 
-        let effLeading = compactWindow ? min(leadingInset, 82) : leadingInset
-        let effTrailing = compactWindow ? min(trailingInset, 14) : trailingInset
+        let effLeading = veryCompactWindow
+            ? min(leadingInset, 76)
+            : (compactWindow ? min(leadingInset, 82) : leadingInset)
+        let effTrailing = veryCompactWindow
+            ? min(trailingInset, 10)
+            : (compactWindow ? min(trailingInset, 14) : trailingInset)
         let rightSpacing: CGFloat = compactWindow ? 6 : 8
         let titlePad: CGFloat = compactWindow ? 8 : 14
         let exportMinW: CGFloat = compactWindow ? 86 : 94
 
-        // Estimate right cluster width (full Presets label vs compact icon-only)
+        // Estimate right cluster width (`Undo | Redo | Presets | Settings` + optional Update + Export)
         let undoRedoAndDiv: CGFloat = 83
         let presetsFullW: CGFloat = isFrench ? 118 : 96
         let presetsCompactW: CGFloat = 34
-        let exportEstW: CGFloat = isFrench ? max(exportMinW, 102) : max(exportMinW, 94)
-        let updateW: CGFloat = hasUpdatePill ? (isFrench ? 112 : 120) + rightSpacing : 0
+        let settingsBtnAndDivW: CGFloat = veryCompactWindow ? 34 : 39
+        let exportEstW: CGFloat = isFrench
+            ? max(exportMinW, veryCompactWindow ? 94 : 102)
+            : max(exportMinW, veryCompactWindow ? 88 : 94)
+        let updateW: CGFloat = hasUpdatePill
+            ? (veryCompactWindow ? (isFrench ? 96 : 104) : (isFrench ? 112 : 120)) + rightSpacing
+            : 0
 
-        let rightFullW = undoRedoAndDiv + presetsFullW + rightSpacing + updateW + exportEstW + effTrailing
-        let rightCompactW = undoRedoAndDiv + presetsCompactW + rightSpacing + updateW + exportEstW + effTrailing
+        let rightFullW = undoRedoAndDiv + presetsFullW + settingsBtnAndDivW + rightSpacing + updateW + exportEstW + effTrailing
+        let rightCompactW = undoRedoAndDiv + presetsCompactW + settingsBtnAndDivW + rightSpacing + updateW + exportEstW + effTrailing
 
         let showPresetsLabel = (width - rightFullW) >= (centerMaxX + minClearance)
         let chosenRightW = showPresetsLabel ? rightFullW : rightCompactW
@@ -263,6 +273,10 @@ public struct EditorTopBar: View {
             onTogglePresets: {
                 openMenu = (openMenu == .presets) ? .none : .presets
             },
+            onOpenSettings: {
+                openMenu = .none
+                onOpenSettings()
+            },
             onInstallUpdate: {
                 openMenu = .none
                 Task { @MainActor in
@@ -313,6 +327,7 @@ private struct EditorTopBarContentView: View, Equatable {
     let onUndo: @MainActor () -> Void
     let onRedo: @MainActor () -> Void
     let onTogglePresets: @MainActor () -> Void
+    let onOpenSettings: @MainActor () -> Void
     let onInstallUpdate: @MainActor () -> Void
     let onExport: @MainActor () -> Void
 
@@ -424,6 +439,7 @@ private struct EditorTopBarContentView: View, Equatable {
                         .font(.system(size: 13, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? (p.isDark ? Color.white : p.fgEmphasis) : capsuleMutedFg)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.86)
                         .frame(width: layout.tabWidth, height: 30)
                         .contentShape(Rectangle())
                         .background {
@@ -638,6 +654,29 @@ private struct EditorTopBarContentView: View, Equatable {
                 }
                 .buttonStyle(.osPlain)
                 .help(osNative: i18n.string("topbar.presets"))
+
+                Rectangle()
+                    .fill(capsuleDivider)
+                    .frame(width: 1, height: 16)
+                    .padding(.horizontal, layout.availableWidth < 1040 ? 2 : 4)
+
+                // Promoted Settings gear button (`topbar.settings`, Cmd+,)
+                Button {
+                    onOpenSettings()
+                } label: {
+                    LucideIconView("settings", size: 15, strokeWidth: 2.0, fallback: "gearshape")
+                        .foregroundStyle(capsuleIconFg)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.osPlain)
+                .accessibilityIdentifier("topbar.settings")
+                .help(osNative: LocalizationManager.pick(
+                    locale: snapshot.locale,
+                    en: "Settings (⌘,)",
+                    fr: "Paramètres (⌘,)",
+                    fa: "تنظیمات (⌘,)"
+                ))
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 3)
@@ -842,8 +881,8 @@ public struct WordmarkAppMenuView: View {
             .openProject,
             .manageRecordings,
             .saveProject,
-            .shortcuts,
             .aiSettings,
+            .shortcuts,
             .themeToggle,
             .language,
         ]
@@ -938,11 +977,31 @@ public struct WordmarkAppMenuView: View {
 
             Divider().overlay(dividerColor).padding(.vertical, 5)
 
+            Button {
+                triggerItem(.aiSettings)
+            } label: {
+                HStack(spacing: 10) {
+                    LucideIconView("settings", size: 15, strokeWidth: 1.9, fallback: "gearshape")
+                        .foregroundStyle(iconFg)
+                    Text(i18n.string("menu.settings"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(titleFg)
+                    Spacer()
+                    Text("⌘,")
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(secondaryFg)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(
+                    highlightedIndex == rowIndex(of: .aiSettings) ? highlightBg : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.osPlain)
             menuRow(index: rowIndex(of: .shortcuts), icon: "keyboard", fallback: "keyboard", title: i18n.string("menu.shortcuts"), palette: p) {
                 triggerItem(.shortcuts)
-            }
-            menuRow(index: rowIndex(of: .aiSettings), icon: "sparkles", fallback: "sparkles", title: i18n.string("menu.aiSettings"), palette: p) {
-                triggerItem(.aiSettings)
             }
             menuRow(
                 index: rowIndex(of: .themeToggle),

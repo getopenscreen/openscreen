@@ -5,9 +5,9 @@ description: "O que o app para desktop, o site, o servidor MCP e o plugin para a
 
 # Política de privacidade
 
-Última atualização: 22 de novembro de 2026.
+Última atualização: 31 de dezembro de 2026.
 
-O OpenScreen é um gravador de tela e editor de vídeo grátis e de código aberto. Ele não tem conta nem servidores próprios: suas gravações, projetos e transcrições ficam guardados no seu computador, e nenhum recurso faz upload de uma gravação. Esta página lista tudo o que sai da sua máquina, a partir do app para desktop, deste site, do servidor MCP e do plugin para agentes, incluindo os dados do projeto que os recursos de IA enviam ao provedor que você escolher.
+O OpenScreen é um gravador de tela e editor de vídeo grátis e de código aberto. Ele não tem conta nem servidores próprios: suas gravações, projetos e transcrições ficam no seu computador por padrão, com exceção apenas das transferências opcionais descritas abaixo (como recursos de IA configurados por você, ações do plugin para agentes solicitadas por você ou compartilhamento opcional para sua própria conta do Google Drive ou YouTube). Esta página lista tudo o que sai da sua máquina, a partir do app para desktop, deste site, do servidor MCP e do plugin para agentes.
 
 ## Quem é o responsável {#who-is-responsible}
 
@@ -36,6 +36,18 @@ Para desativá-la, desmarque **Enviar contagem de uso anônima** no menu da band
 - **Hugging Face e GitHub, uma vez.** A primeira transcrição baixa o modelo de fala Whisper de huggingface.co e, em uma máquina com GPU, um modelo de tempo das palavras de github.com. A transcrição em si roda no seu computador.
 - **Google Fonts, só para uma fonte adicionada na versão 1.x.** Uma fonte personalizada adicionada numa versão anterior ainda é baixada na inicialização.
 - **Seu provedor de IA, somente se você conectar um.** A edição por chat envia suas mensagens e os dados do projeto que o agente lê, como a linha do tempo e a transcrição. A tradução de legendas envia o texto das legendas. Nada é enviado até você escolher um provedor e informar sua própria chave de API. O provedor (Anthropic, OpenAI, Google, Mistral, OpenRouter, MiniMax ou um servidor que você definir) trata esses dados sob os termos dele. As chaves são armazenadas criptografadas no seu computador.
+- **Google Drive e YouTube, somente se você clicar para compartilhar (versões de desktop compatíveis).** O compartilhamento opcional em um clique envia seu vídeo exportado diretamente do seu computador para a sua própria conta do Google Drive ou canal do YouTube (veja abaixo).
+
+### Compartilhamento opcional para Google Drive e YouTube (Serviços de API do YouTube) {#optional-sharing-to-google-drive-and-youtube-youtube-api-services}
+
+As versões compatíveis do OpenScreen (disponibilizadas no app nativo para desktop OpenScreen V3 após a verificação das APIs do Google e do YouTube) oferecem compartilhamento opcional em um clique após a exportação local de vídeo usando a **API do Google Drive** e os **Serviços de API do YouTube**. Nada se conecta ao Google ou ao YouTube a menos que você clique explicitamente em **Google Drive** ou **YouTube (Não listado)** e conclua o login OAuth 2.0 (PKCE) do Google.
+
+- **O que é acessado e enviado:**
+  - **Google Drive (escopo `drive.file`):** Envia apenas o arquivo de vídeo exportado que você escolher para o seu próprio Google Drive e cria um link compartilhável. O OpenScreen não pode ler, modificar nem excluir outros arquivos do seu Google Drive.
+  - **YouTube (escopo `youtube.upload`, endpoint `youtube.videos.insert`):** Envia apenas o arquivo de vídeo exportado que você escolher, junto com o título e uma descrição opcional com capítulos da linha do tempo, diretamente para o seu próprio canal do YouTube como vídeo **Não listado**. O OpenScreen não lê, lista, coleta, armazena em cache nem agrega vídeos existentes do YouTube, estatísticas do canal, comentários ou outros dados da API do YouTube.
+- **Envio direto, zero servidores do OpenScreen:** As transferências vão diretamente do seu computador para os servidores do Google. O OpenScreen não possui backend intermediário, nunca recebe seu vídeo nem os dados da sua conta Google, nunca vende nem compartilha dados de usuários do Google com terceiros e nunca os utiliza para publicidade ou treinamento de modelos de IA.
+- **Armazenamento, exclusão e revogação:** Os tokens OAuth são armazenados apenas localmente no seu computador, no gerenciador de credenciais do seu sistema operacional (Gerenciador de Credenciais do Windows, Chaves do macOS ou Secret Service do Linux), para que você permaneça conectado entre exportações. O OpenScreen não armazena dados de usuários do Google ou YouTube em nenhum servidor e não mantém dados em cache da API do YouTube. Você pode desvincular sua conta a qualquer momento em **Configurações → Compartilhamento** (o que envia uma solicitação de revogação OAuth ao Google e exclui imediatamente as credenciais locais), e também pode gerenciar ou revogar o acesso do OpenScreen a qualquer momento pela [página de configurações de segurança do Google](https://security.google.com/settings/security/permissions). Os vídeos enviados permanecem no seu Google Drive ou YouTube Studio, onde você pode editá-los ou excluí-los a qualquer momento.
+- **Política de Privacidade do Google e Uso Limitado:** O uso do Google Drive e dos Serviços de API do YouTube está sujeito à [Política de Privacidade do Google](https://policies.google.com/privacy) e, para envios ao YouTube, aos [Termos de Serviço do YouTube](https://www.youtube.com/t/terms). O uso e a transferência para qualquer outro aplicativo, pelo OpenScreen, de informações recebidas das APIs do Google seguem a [Política de Dados do Usuário dos Serviços de API do Google](https://developers.google.com/terms/api-services-user-data-policy), incluindo os requisitos de Uso Limitado (*Limited Use*).
 
 O app não contém nenhum relatório de falhas. **Salvar Diagnósticos** grava um arquivo no seu disco e não envia nada.
 

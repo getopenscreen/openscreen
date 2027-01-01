@@ -82,8 +82,12 @@ pub(crate) const fn export_status_anchor_y(is_gif: bool) -> f32 {
 }
 
 /// Exact status-card anchor offset for the active Export modal state, accounting for
+/// the Option C dedicated Done view (which hides editable render settings) and
 /// non-upscaling GIF exports whose size preset grid collapses to a single row.
 pub(crate) fn export_status_anchor_y_for_state(state: &EditorPilotState) -> f32 {
+    if state.export_phase != ExportPhase::Idle {
+        return 86.0;
+    }
     let is_gif = state.export_format == "gif";
     if !is_gif {
         return export_status_anchor_y(false);
@@ -98,42 +102,122 @@ pub(crate) fn export_status_anchor_y_for_state(state: &EditorPilotState) -> f32 
     export_status_anchor_y(true) - (2usize.saturating_sub(size_rows) as f32) * 56.0
 }
 
-pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayoutResult {
+/// Height of the single focused card rendered inside the unified 620px floating Export overlay
+/// (covers Rendering, Writing, Error, Uploading, and Done uniformly across all 4 destinations).
+pub(crate) fn export_overlay_card_height(state: &EditorPilotState) -> f32 {
+    match state.export_phase {
+        ExportPhase::Idle => 0.0,
+        ExportPhase::Configuring | ExportPhase::Rendering | ExportPhase::Writing => 76.0,
+        ExportPhase::Error => 84.0,
+        ExportPhase::Done => export_done_card_height(state),
+    }
+}
+
+/// Height of the single focused result card shown in Export View 3 (`Done`),
+/// tailored to the destination the user already chose on View 1.
+pub(crate) fn export_done_card_height(state: &EditorPilotState) -> f32 {
+    match state.export_destination {
+        openscreen_app::sharing::ExportDestination::GoogleDrive
+        | openscreen_app::sharing::ExportDestination::YouTubeUnlisted => {
+            if state.share_phase == SharePhase::Error {
+                114.0
+            } else {
+                104.0
+            }
+        }
+        openscreen_app::sharing::ExportDestination::CopyClipboard
+        | openscreen_app::sharing::ExportDestination::LocalFile => 96.0,
+    }
+}
+
+/// Vertical offset from `card_y` where the optional GitHub Star prompt starts (below the result card).
+pub(crate) fn export_done_star_offset_y(state: &EditorPilotState) -> f32 {
+    export_done_card_height(state) + 12.0
+}
+
+pub(crate) fn build_export_configure_layout(
+    state: &EditorPilotState,
+    w: f32,
+    h: f32,
+    as_underlay: bool,
+) -> DialogLayoutResult {
+    build_export_dialog_layout_with_youtube(
+        state,
+        w,
+        h,
+        as_underlay,
+        openscreen_app::sharing::is_youtube_share_enabled(),
+    )
+}
+
+pub(crate) fn build_export_dialog_layout_with_youtube(
+    state: &EditorPilotState,
+    w: f32,
+    h: f32,
+    force_configure_underlay: bool,
+    youtube_share_enabled: bool,
+) -> DialogLayoutResult {
     let mut ctrls = Vec::new();
-    match state.dialog {
-        ActiveDialog::None => DialogLayoutResult::simple(None, ctrls),
-        ActiveDialog::Export => {
-            // Exact v2.5.0 `20_dialog_export.png` in idle MP4 state: 960×392 at y=54.
-            // Dynamically expands for GIF 2×2 sizes + Loop toggle, inline ProgressBlock,
-            // Done card (+ First-Export GitHub Star callout), Error card, or CPU-WARP notice.
+    {
+        {
+            let fr = state.locale.starts_with("fr");
             let is_gif = state.export_format == "gif";
-            let is_busy = state.export_is_busy();
-            let gif_extra_h = if is_gif { 138.0_f32 } else { 0.0 };
-            let cpu_banner_h = if state.export_used_cpu_compositor
-                && state.export_phase != ExportPhase::Done
-            {
+            let is_overlay = !force_configure_underlay && state.export_phase != ExportPhase::Idle;
+            let is_done = is_overlay && state.export_phase == ExportPhase::Done;
+            let is_busy = !force_configure_underlay && state.export_is_busy();
+            let share_busy = !force_configure_underlay && state.share_is_busy();
+            let effective_phase = if force_configure_underlay {
+                ExportPhase::Idle
+            } else {
+                state.export_phase
+            };
+            let reuse_cached = !is_overlay && !is_busy && state.can_reuse_current_export();
+
+            let cpu_banner_h = if state.export_used_cpu_compositor && !is_done {
                 38.0_f32
             } else {
                 0.0
             };
-            let phase_extra_h = match state.export_phase {
-                ExportPhase::Idle => 0.0,
-                ExportPhase::Configuring | ExportPhase::Rendering | ExportPhase::Writing => 78.0,
-                ExportPhase::Done => {
-                    if state.export_star_prompt_visible {
-                        182.0
-                    } else {
-                        102.0
-                    }
-                }
-                ExportPhase::Error => 62.0,
+            let target_h = if is_overlay {
+                let card_h = export_overlay_card_height(state);
+                let star_h = if is_done && state.export_star_prompt_visible { 82.0 } else { 0.0 };
+                // Header (92) + optional CPU notice + single focused card + optional Star + footer (76)
+                92.0 + cpu_banner_h + card_h + star_h + 76.0
+            } else {
+                let gif_extra_h = if is_gif { 138.0_f32 } else { 0.0 };
+                let phase_extra_h = if reuse_cached { 42.0 } else { 0.0 };
+                434.0 + gif_extra_h + cpu_banner_h + phase_extra_h
             };
-            let target_h = 434.0 + gif_extra_h + cpu_banner_h + phase_extra_h;
-            let pw = 960.0_f32.min((w - 40.0).max(520.0));
-            let ph = target_h.min((h - 32.0).max(360.0));
+
+            let (pw, ph, panel_y) = if is_overlay {
+                let underlay = build_export_dialog_layout_with_youtube(
+                    state,
+                    w,
+                    h,
+                    true,
+                    youtube_share_enabled,
+                );
+                let bg = underlay.panel.unwrap_or(RectF {
+                    x: ((w - 960.0) * 0.5).max(20.0),
+                    y: 54.0,
+                    width: 960.0_f32.min(w - 40.0),
+                    height: 434.0,
+                });
+                let pw = 620.0_f32.min((w - 64.0).max(460.0));
+                let ph = target_h.min((h - 48.0).max(220.0));
+                let py = (bg.y + (bg.height - ph) * 0.5)
+                    .round()
+                    .clamp(56.0, (h - ph - 16.0).max(56.0));
+                (pw, ph, py)
+            } else {
+                let pw = 960.0_f32.min((w - 40.0).max(520.0));
+                let ph = target_h.min((h - 32.0).max(340.0));
+                let py = 54.0_f32.min((h - ph - 12.0).max(12.0)).round();
+                (pw, ph, py)
+            };
             let panel = RectF {
                 x: ((w - pw) * 0.5).round(),
-                y: 54.0_f32.min((h - ph - 12.0).max(12.0)).round(),
+                y: panel_y,
                 width: pw,
                 height: ph,
             };
@@ -144,10 +228,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 x: panel.x + 1.0,
                 y: body_top,
                 width: panel.width - 2.0,
-                height: (panel.height - 84.0 - 66.0).max(120.0),
+                height: (panel.height - 84.0 - 66.0).max(96.0),
             };
             let mut body_ctrls = Vec::new();
-            if !is_busy {
+            if !is_busy && !share_busy {
                 ctrls.push(PanelControl {
                     id: "dlg.closeX".into(),
                     rect: RectF {
@@ -163,368 +247,301 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::GhostButton,
-                    action: InspectorControlAction::CloseExportModal,
-                });
-            }
-
-            // Row 1: 2 equal Format cards (`MP4` | `GIF`) at exact Legacy y=143..187
-            let mut y = panel.y + 91.0;
-            let fw = (iw - 10.0) * 0.5;
-            for (i, &(fmt, label, icon)) in [
-                ("mp4", "MP4", crate::lucide_data::VectorIcon::Film),
-                ("gif", "GIF", crate::lucide_data::VectorIcon::Download),
-            ]
-            .iter()
-            .enumerate()
-            {
-                body_ctrls.push(PanelControl {
-                    id: format!("dlg.fmt.{fmt}"),
-                    rect: RectF {
-                        x: ix + (i as f32) * (fw + 10.0),
-                        y,
-                        width: fw,
-                        height: 44.0,
-                    },
-                    kind: PanelControlKind::PillButton,
-                    label: label.into(),
-                    value_label: String::new(),
-                    active: state.export_format == fmt,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::ExportFormatCard(icon),
-                    action: if is_busy {
-                        InspectorControlAction::None
+                    action: if is_overlay {
+                        InspectorControlAction::DialogEditExportSettings
                     } else {
-                        InspectorControlAction::DialogSelectFormat(fmt)
+                        InspectorControlAction::CloseExportModal
                     },
                 });
             }
-            y += 64.0;
 
-            // Row 2: Frame rate (`15 | 20 | 25 | 30` for GIF — matches v2.5 order: Format → Frame rate → Size → Loop → summary)
-            // For MP4: Quality (`720p | 1080p | Source`) → Frame rate (`24 | 30 | 60`).
-            let (gif_base_w, gif_base_h) = openscreen_core::scene::compute_export_dimensions(
-                &state.doc,
-                "Source",
-                Some(&state.aspect_ratio),
-            );
-            let gif_choices = openscreen_core::export::compute_gif_size_choices(gif_base_w, gif_base_h);
-            if is_gif {
-                body_ctrls.push(PanelControl {
-                    id: "dlg.fps.hdr".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: state.tr("editor.exportDialog.frameRate", "Frame rate").to_string(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 23.0;
-                let fps_opts: &[u32] = &[15, 20, 25, 30];
-                let n_fps = fps_opts.len() as f32;
-                let fpw = (iw - (n_fps - 1.0) * 10.0) / n_fps;
-                for (i, &fps) in fps_opts.iter().enumerate() {
-                    body_ctrls.push(PanelControl {
-                        id: format!("dlg.fps.{fps}"),
-                        rect: RectF {
-                            x: ix + (i as f32) * (fpw + 10.0),
-                            y,
-                            width: fpw,
-                            height: 35.0,
-                        },
-                        kind: PanelControlKind::PillButton,
-                        label: format!("{fps}"),
-                        value_label: String::new(),
-                        active: state.export_fps == fps,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: if is_busy {
-                            InspectorControlAction::None
+            let content_h = if is_overlay {
+                let card_y = panel.y + export_status_anchor_y_for_state(state) + cpu_banner_h + 6.0;
+                let card_h = export_overlay_card_height(state);
+                let btn_y = card_y + card_h - 42.0;
+
+                if is_done {
+
+                match state.export_destination {
+                    openscreen_app::sharing::ExportDestination::GoogleDrive
+                    | openscreen_app::sharing::ExportDestination::YouTubeUnlisted => {
+                        if state.share_phase == SharePhase::Done && state.share_url.is_some() {
+                            let mut bx = ix + 16.0;
+                            let url_copied =
+                                state.export_copy_feedback == Some(ExportCopyFeedback::ShareUrl);
+                            let copy_link_base = if fr { "Copier le lien" } else { "Copy link" };
+                            let copy_link_lbl = if url_copied {
+                                if fr { "✓ Lien copié !" } else { "✓ Link copied!" }
+                            } else {
+                                copy_link_base
+                            };
+                            let copy_w = (crate::ui_model::button_label_width(copy_link_base)
+                                + 24.0)
+                                .clamp(108.0, 152.0);
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.exportCopyShareUrl".into(),
+                                rect: RectF {
+                                    x: bx,
+                                    y: btn_y,
+                                    width: copy_w,
+                                    height: 30.0,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: copy_link_lbl.to_string(),
+                                value_label: String::new(),
+                                active: url_copied,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::CopySharedUrl,
+                            });
+                            bx += copy_w + 10.0;
+
+                            let open_link_lbl = if fr { "Ouvrir le lien" } else { "Open link" };
+                            let open_w = (crate::ui_model::button_label_width(open_link_lbl)
+                                + 24.0)
+                                .clamp(102.0, 144.0);
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.exportOpenShareUrl".into(),
+                                rect: RectF {
+                                    x: bx,
+                                    y: btn_y,
+                                    width: open_w,
+                                    height: 30.0,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: open_link_lbl.to_string(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::OpenSharedUrl,
+                            });
+                        } else if state.share_phase == SharePhase::Error {
+                            let retry_provider = match state.export_destination {
+                                openscreen_app::sharing::ExportDestination::YouTubeUnlisted => {
+                                    openscreen_app::sharing::ShareProvider::YouTubeUnlisted
+                                }
+                                _ => openscreen_app::sharing::ShareProvider::GoogleDrive,
+                            };
+                            let mut bx = ix + 16.0;
+                            let retry_lbl = if fr { "Réessayer" } else { "Retry" };
+                            let retry_w =
+                                (crate::ui_model::button_label_width(retry_lbl) + 26.0)
+                                    .clamp(92.0, 132.0);
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.exportRetryShare".into(),
+                                rect: RectF {
+                                    x: bx,
+                                    y: btn_y,
+                                    width: retry_w,
+                                    height: 30.0,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: retry_lbl.to_string(),
+                                value_label: String::new(),
+                                active: true,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::ShareExportToProvider(
+                                    retry_provider,
+                                ),
+                            });
+                            bx += retry_w + 10.0;
+
+                            if state.share_oauth_missing {
+                                let import_lbl = if fr {
+                                    "Importer JSON OAuth…"
+                                } else {
+                                    "Import OAuth JSON…"
+                                };
+                                let import_w = (crate::ui_model::button_label_width(import_lbl)
+                                    + 22.0)
+                                    .clamp(142.0, 186.0);
+                                body_ctrls.push(PanelControl {
+                                    id: "dlg.exportImportOAuthJson".into(),
+                                    rect: RectF {
+                                        x: bx,
+                                        y: btn_y,
+                                        width: import_w,
+                                        height: 30.0,
+                                    },
+                                    kind: PanelControlKind::PillButton,
+                                    label: import_lbl.to_string(),
+                                    value_label: String::new(),
+                                    active: false,
+                                    slider_frac: 0.0,
+                                    swatch_colors: None,
+                                    visual: ControlVisual::Default,
+                                    action: InspectorControlAction::ImportGoogleOAuthJson,
+                                });
+                            }
+                        }
+                    }
+                    openscreen_app::sharing::ExportDestination::CopyClipboard => {
+                        let mut bx = ix + 16.0;
+                        let video_copied =
+                            state.export_copy_feedback == Some(ExportCopyFeedback::VideoFile);
+                        let copy_base = if fr {
+                            "Copier à nouveau (Ctrl+V)"
                         } else {
-                            InspectorControlAction::DialogSelectFps(fps)
-                        },
-                    });
-                }
-                y += 45.0;
-
-                // Row 3 (GIF): 2×2 non-upscaling Size preset grid (`Original`/`Large`/`Medium`/`Small`)
-                body_ctrls.push(PanelControl {
-                    id: "dlg.gifSize.hdr".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: state.tr("editor.exportDialog.size", "Size").to_string(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 23.0;
-                let gw = (iw - 10.0) * 0.5;
-                for (i, &(preset, cw, ch)) in gif_choices.iter().enumerate() {
-                    let col = i % 2;
-                    let row = i / 2;
-                    body_ctrls.push(PanelControl {
-                        id: format!("dlg.gifSize.{}", preset.id()),
-                        rect: RectF {
-                            x: ix + (col as f32) * (gw + 10.0),
-                            y: y + (row as f32) * 56.0,
-                            width: gw,
-                            height: 48.0,
-                        },
-                        kind: PanelControlKind::PillButton,
-                        label: preset.label().into(),
-                        value_label: format!("{cw} × {ch}"),
-                        active: state.export_gif_size == preset,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::ExportQualityCard,
-                        action: if is_busy {
-                            InspectorControlAction::None
+                            "Copy again (Ctrl+V)"
+                        };
+                        let copy_lbl = if video_copied {
+                            if fr { "✓ Copié ! (Ctrl+V)" } else { "✓ Copied! (Ctrl+V)" }
                         } else {
-                            InspectorControlAction::SetExportGifSize(preset)
-                        },
-                    });
-                }
-                let size_rows = gif_choices.len().div_ceil(2).max(1);
-                y += (size_rows as f32) * 56.0 + 4.0;
+                            copy_base
+                        };
+                        let copy_w = (crate::ui_model::button_label_width(copy_base) + 24.0)
+                            .clamp(154.0, iw.max(300.0) * 0.40);
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.exportCopyFile".into(),
+                            rect: RectF {
+                                x: bx,
+                                y: btn_y,
+                                width: copy_w,
+                                height: 30.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: copy_lbl.to_string(),
+                            value_label: String::new(),
+                            active: video_copied,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::CopyExportFile,
+                        });
+                        bx += copy_w + 10.0;
 
-                // Loop GIF toggle + visible summary line (`15 FPS · Medium (W × H) · Loop on`)
-                let (picked_preset, picked_w, picked_h) = gif_choices
-                    .iter()
-                    .copied()
-                    .find(|&(p, _, _)| p == state.export_gif_size)
-                    .or_else(|| gif_choices.last().copied())
-                    .unwrap_or((openscreen_core::export::GifSizePreset::Original, gif_base_w, gif_base_h));
-                let summary = format!(
-                    "{} FPS · {} ({picked_w} × {picked_h}) · {}",
-                    state.export_fps,
-                    picked_preset.label(),
-                    if state.export_gif_loop { "Loop on" } else { "Loop off" }
-                );
-                body_ctrls.push(PanelControl {
-                    id: "dlg.gifLoop".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::ToggleRow,
-                    label: state.tr("editor.exportDialog.loopGif", "Loop GIF").to_string(),
-                    value_label: summary.clone(),
-                    active: state.export_gif_loop,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: if is_busy {
-                        InspectorControlAction::None
-                    } else {
-                        InspectorControlAction::ToggleExportGifLoop
-                    },
-                });
-                y += 36.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.gifSummary".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 20.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: summary,
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 26.0;
-            } else {
-                // Row 2 (MP4): Quality (exact v2.5.0 label `"Quality"`, y=207, cards y=230..282)
-                body_ctrls.push(PanelControl {
-                    id: "dlg.q.hdr".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: state.tr("editor.exportDialog.quality", "Quality").to_string(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 23.0;
-                let quality_opts: [(&str, String); 3] = [
-                    ("720p", format_export_dims(state, "720p")),
-                    ("1080p", format_export_dims(state, "1080p")),
-                    ("Source", format_export_dims(state, "Source")),
-                ];
-                let qw = (iw - 20.0) / 3.0;
-                for (i, (q, dims)) in quality_opts.iter().enumerate() {
-                    body_ctrls.push(PanelControl {
-                        id: format!("dlg.q.{q}"),
-                        rect: RectF {
-                            x: ix + (i as f32) * (qw + 10.0),
-                            y,
-                            width: qw,
-                            height: 52.0,
-                        },
-                        kind: PanelControlKind::PillButton,
-                        label: (*q).into(),
-                        value_label: dims.clone(),
-                        active: state.export_quality == *q,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::ExportQualityCard,
-                        action: if is_busy {
-                            InspectorControlAction::None
+                        let reveal =
+                            state.tr("editor.exportDialog.showInFolder", "Show in folder");
+                        let reveal_w = (crate::ui_model::button_label_width(reveal) + 22.0)
+                            .clamp(124.0, iw.max(300.0) * 0.34);
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.exportReveal".into(),
+                            rect: RectF {
+                                x: bx,
+                                y: btn_y,
+                                width: reveal_w,
+                                height: 30.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: reveal.to_string(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::RevealExportFile,
+                        });
+                    }
+                    openscreen_app::sharing::ExportDestination::LocalFile => {
+                        let reveal =
+                            state.tr("editor.exportDialog.showInFolder", "Show in folder");
+                        let reveal_w = (crate::ui_model::button_label_width(reveal) + 18.)
+                            .clamp(118., iw.max(300.) * 0.28);
+                        let mut bx = ix + 16.0;
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.exportReveal".into(),
+                            rect: RectF { x: bx, y: btn_y, width: reveal_w, height: 30.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: reveal.to_string(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::RevealExportFile,
+                        });
+                        bx += reveal_w + 8.0;
+                        let copy_base_lbl =
+                            state.tr("editor.contextMenu.copyFilePath", "Copy file path");
+                        let copy_w = (crate::ui_model::button_label_width(copy_base_lbl) + 18.)
+                            .clamp(108., iw.max(300.) * 0.25);
+                        let path_copied =
+                            state.export_copy_feedback == Some(ExportCopyFeedback::FilePath);
+                        let copy_lbl = if path_copied {
+                            if fr { "✓ Chemin copié !" } else { "✓ Path copied!" }
                         } else {
-                            InspectorControlAction::DialogSelectQuality(q)
-                        },
-                    });
-                }
-                y += 67.0;
-
-                // Row 3 (MP4): Frame rate (`24 | 30 | 60`)
-                body_ctrls.push(PanelControl {
-                    id: "dlg.fps.hdr".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: state.tr("editor.exportDialog.frameRate", "Frame rate").to_string(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 23.0;
-                let fps_opts: &[u32] = &[24, 30, 60];
-                let n_fps = fps_opts.len() as f32;
-                let fpw = (iw - (n_fps - 1.0) * 10.0) / n_fps;
-                for (i, &fps) in fps_opts.iter().enumerate() {
-                    body_ctrls.push(PanelControl {
-                        id: format!("dlg.fps.{fps}"),
-                        rect: RectF {
-                            x: ix + (i as f32) * (fpw + 10.0),
-                            y,
-                            width: fpw,
-                            height: 35.0,
-                        },
-                        kind: PanelControlKind::PillButton,
-                        label: format!("{fps}"),
-                        value_label: String::new(),
-                        active: state.export_fps == fps,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: if is_busy {
-                            InspectorControlAction::None
+                            copy_base_lbl
+                        };
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.exportCopyPath".into(),
+                            rect: RectF { x: bx, y: btn_y, width: copy_w, height: 30.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: copy_lbl.to_string(),
+                            value_label: String::new(),
+                            active: path_copied,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::CopyExportFilePath,
+                        });
+                        bx += copy_w + 8.0;
+                        let open_lbl = state.tr("common.actions.open", "Open");
+                        let open_w =
+                            (crate::ui_model::button_label_width(open_lbl) + 22.).clamp(66.0, 92.0);
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.exportOpen".into(),
+                            rect: RectF { x: bx, y: btn_y, width: open_w, height: 30.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: open_lbl.to_string(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::OpenExportFile,
+                        });
+                        bx += open_w + 8.0;
+                        let video_copied =
+                            state.export_copy_feedback == Some(ExportCopyFeedback::VideoFile);
+                        let copy_vid_base = if fr { "Copier (Ctrl+V)" } else { "Copy (Ctrl+V)" };
+                        let copy_vid_lbl = if video_copied {
+                            if fr { "✓ Copié !" } else { "✓ Copied!" }
                         } else {
-                            InspectorControlAction::DialogSelectFps(fps)
-                        },
-                    });
+                            copy_vid_base
+                        };
+                        let avail_w = (ix + iw - 16.0 - bx).max(106.0);
+                        let copy_vid_w = (crate::ui_model::button_label_width(copy_vid_base) + 20.)
+                            .clamp(106., avail_w);
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.exportCopyFile".into(),
+                            rect: RectF { x: bx, y: btn_y, width: copy_vid_w, height: 30.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: copy_vid_lbl.to_string(),
+                            value_label: String::new(),
+                            active: video_copied,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::CopyExportFile,
+                        });
+                    }
                 }
-                y += 45.0;
-            }
 
-            // Optional "Made with OpenScreen" end-credit toggle (`#1702`, OFF by default, persisted)
-            body_ctrls.push(PanelControl {
-                id: "dlg.exportCredit".into(),
-                rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                kind: PanelControlKind::ToggleRow,
-                label: state
-                    .tr(
-                        "editor.exportDialog.madeWithCredit",
-                        "“Made with OpenScreen” credit",
-                    )
-                    .to_string(),
-                value_label: if state.export_credit { "On" } else { "Off" }.into(),
-                active: state.export_credit,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: if is_busy {
-                    InspectorControlAction::None
-                } else {
-                    InspectorControlAction::ToggleExportCredit
-                },
-            });
-            y += 42.0;
-
-            // Inline Done / Star action buttons (cards themselves are drawn in `gpu_dialogs.rs`)
-            let status_top_y = y + cpu_banner_h + 6.0;
-            if state.export_phase == ExportPhase::Done {
-                let btn_y = status_top_y + 52.0;
-                let reveal = state.tr("editor.exportDialog.showInFolder", "Show in folder");
-                let reveal_w = (crate::ui_model::button_label_width(reveal) + 20.)
-                    .clamp(132., iw.max(300.) * 0.36);
-                let mut bx = ix + 16.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.exportReveal".into(),
-                    rect: RectF { x: bx, y: btn_y, width: reveal_w, height: 30.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: reveal.to_string(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::RevealExportFile,
-                });
-                bx += reveal_w + 10.0;
-                let copy_lbl = state.tr("editor.contextMenu.copyFilePath", "Copy file path");
-                let copy_w = (crate::ui_model::button_label_width(copy_lbl) + 20.)
-                    .clamp(112., iw.max(300.) * 0.28);
-                body_ctrls.push(PanelControl {
-                    id: "dlg.exportCopyPath".into(),
-                    rect: RectF { x: bx, y: btn_y, width: copy_w, height: 30.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: copy_lbl.to_string(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::CopyExportFilePath,
-                });
-                bx += copy_w + 10.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.exportOpen".into(),
-                    rect: RectF { x: bx, y: btn_y, width: 84.0, height: 30.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: state.tr("common.actions.open", "Open").to_string(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::OpenExportFile,
-                });
-                bx += 94.0;
-                if state.export_saved_with_credit {
-                    let share_lbl = state.tr("editor.exportDialog.shareOnX", "Share on X");
-                    let share_w = (crate::ui_model::button_label_width(share_lbl) + 22.)
-                        .clamp(108., (ix + iw - 16.0 - bx).max(108.));
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.exportShareX".into(),
-                        rect: RectF { x: bx, y: btn_y, width: share_w, height: 30.0 },
-                        kind: PanelControlKind::ActionButton,
-                        label: share_lbl.to_string(),
-                        value_label: String::new(),
-                        active: true,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::ShareExportOnX,
-                    });
                 }
-                if state.export_star_prompt_visible {
-                    let star_y = status_top_y + 102.0;
-                    let star = format!("★ {}",state.tr("common.actions.starOnGithub","Star on GitHub"));
-                    let star_w = (crate::ui_model::button_label_width(&star)+20.).clamp(148.,iw.max(300.)*0.58);
-                    let dismiss=state.tr("editor.exportDialog.starPromptNoThanks","No thanks");
+
+                if is_done && state.export_star_prompt_visible {
+                    let star_y = card_y + export_done_star_offset_y(state);
+                    let star = format!(
+                        "★ {}",
+                        state.tr("common.actions.starOnGithub", "Star on GitHub")
+                    );
+                    let star_w = (crate::ui_model::button_label_width(&star) + 20.)
+                        .clamp(148., iw.max(300.) * 0.58);
+                    let dismiss =
+                        state.tr("editor.exportDialog.starPromptNoThanks", "No thanks");
                     body_ctrls.push(PanelControl {
                         id: "dlg.exportStar".into(),
-                        rect: RectF { x: ix + 16.0, y: star_y + 34.0, width: star_w, height: 28.0 },
+                        rect: RectF {
+                            x: ix + 16.0,
+                            y: star_y + 34.0,
+                            width: star_w,
+                            height: 28.0,
+                        },
                         kind: PanelControlKind::ActionButton,
                         label: star,
                         value_label: String::new(),
@@ -536,7 +553,13 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     });
                     body_ctrls.push(PanelControl {
                         id: "dlg.exportStarDismiss".into(),
-                        rect: RectF { x: ix + 26.0 + star_w, y: star_y + 34.0, width: (crate::ui_model::button_label_width(dismiss)+20.).clamp(96.,(iw-star_w-36.).max(96.)), height: 28.0 },
+                        rect: RectF {
+                            x: ix + 26.0 + star_w,
+                            y: star_y + 34.0,
+                            width: (crate::ui_model::button_label_width(dismiss) + 20.)
+                                .clamp(96., (iw - star_w - 36.).max(96.)),
+                            height: 28.0,
+                        },
                         kind: PanelControlKind::PillButton,
                         label: dismiss.to_string(),
                         value_label: String::new(),
@@ -547,11 +570,317 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         action: InspectorControlAction::DismissExportStarPrompt,
                     });
                 }
-            }
 
-            let content_h = (status_top_y + phase_extra_h - body_top + 6.0).max(0.0);
+                let star_h = if is_done && state.export_star_prompt_visible { 82.0 } else { 0.0 };
+                (card_y + card_h + star_h - body_top + 10.0).max(0.0)
+            } else {
+                // View 1 (Configure) & View 2 (Rendering / Error):
+                // Row 1: 2 equal Format cards (`MP4` | `GIF`) at exact Legacy y=143..187
+                let mut y = panel.y + 91.0;
+                let fw = (iw - 10.0) * 0.5;
+                for (i, &(fmt, label, icon)) in [
+                    ("mp4", "MP4", crate::lucide_data::VectorIcon::Film),
+                    ("gif", "GIF", crate::lucide_data::VectorIcon::Download),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.fmt.{fmt}"),
+                        rect: RectF {
+                            x: ix + (i as f32) * (fw + 10.0),
+                            y,
+                            width: fw,
+                            height: 44.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: label.into(),
+                        value_label: String::new(),
+                        active: state.export_format == fmt,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::ExportFormatCard(icon),
+                        action: if is_busy {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::DialogSelectFormat(fmt)
+                        },
+                    });
+                }
+                y += 64.0;
+
+                let (gif_base_w, gif_base_h) = openscreen_core::scene::compute_export_dimensions(
+                    &state.doc,
+                    "Source",
+                    Some(&state.aspect_ratio),
+                );
+                let gif_choices =
+                    openscreen_core::export::compute_gif_size_choices(gif_base_w, gif_base_h);
+                if is_gif {
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.fps.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("editor.exportDialog.frameRate", "Frame rate").to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 23.0;
+                    let fps_opts: &[u32] = &[15, 20, 25, 30];
+                    let n_fps = fps_opts.len() as f32;
+                    let fpw = (iw - (n_fps - 1.0) * 10.0) / n_fps;
+                    for (i, &fps) in fps_opts.iter().enumerate() {
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.fps.{fps}"),
+                            rect: RectF {
+                                x: ix + (i as f32) * (fpw + 10.0),
+                                y,
+                                width: fpw,
+                                height: 35.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: format!("{fps}"),
+                            value_label: String::new(),
+                            active: state.export_fps == fps,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if is_busy {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::DialogSelectFps(fps)
+                            },
+                        });
+                    }
+                    y += 45.0;
+
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.gifSize.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("editor.exportDialog.size", "Size").to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 23.0;
+                    let gw = (iw - 10.0) * 0.5;
+                    for (i, &(preset, cw, ch)) in gif_choices.iter().enumerate() {
+                        let col = i % 2;
+                        let row = i / 2;
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.gifSize.{}", preset.id()),
+                            rect: RectF {
+                                x: ix + (col as f32) * (gw + 10.0),
+                                y: y + (row as f32) * 56.0,
+                                width: gw,
+                                height: 48.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: preset.label().into(),
+                            value_label: format!("{cw} × {ch}"),
+                            active: state.export_gif_size == preset,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::ExportQualityCard,
+                            action: if is_busy {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::SetExportGifSize(preset)
+                            },
+                        });
+                    }
+                    let size_rows = gif_choices.len().div_ceil(2).max(1);
+                    y += (size_rows as f32) * 56.0 + 4.0;
+
+                    let (picked_preset, picked_w, picked_h) = gif_choices
+                        .iter()
+                        .copied()
+                        .find(|&(p, _, _)| p == state.export_gif_size)
+                        .or_else(|| gif_choices.last().copied())
+                        .unwrap_or((
+                            openscreen_core::export::GifSizePreset::Original,
+                            gif_base_w,
+                            gif_base_h,
+                        ));
+                    let summary = format!(
+                        "{} FPS · {} ({picked_w} × {picked_h}) · {}",
+                        state.export_fps,
+                        picked_preset.label(),
+                        if state.export_gif_loop { "Loop on" } else { "Loop off" }
+                    );
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.gifLoop".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::ToggleRow,
+                        label: state.tr("editor.exportDialog.loopGif", "Loop GIF").to_string(),
+                        value_label: summary.clone(),
+                        active: state.export_gif_loop,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: if is_busy {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::ToggleExportGifLoop
+                        },
+                    });
+                    y += 36.0;
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.gifSummary".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: summary,
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 26.0;
+                } else {
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.q.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("editor.exportDialog.quality", "Quality").to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 23.0;
+                    let quality_opts: [(&str, String); 3] = [
+                        ("720p", format_export_dims(state, "720p")),
+                        ("1080p", format_export_dims(state, "1080p")),
+                        ("Source", format_export_dims(state, "Source")),
+                    ];
+                    let qw = (iw - 20.0) / 3.0;
+                    for (i, (q, dims)) in quality_opts.iter().enumerate() {
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.q.{q}"),
+                            rect: RectF {
+                                x: ix + (i as f32) * (qw + 10.0),
+                                y,
+                                width: qw,
+                                height: 52.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: (*q).into(),
+                            value_label: dims.clone(),
+                            active: state.export_quality == *q,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::ExportQualityCard,
+                            action: if is_busy {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::DialogSelectQuality(q)
+                            },
+                        });
+                    }
+                    y += 67.0;
+
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.fps.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("editor.exportDialog.frameRate", "Frame rate").to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 23.0;
+                    let fps_opts: &[u32] = &[24, 30, 60];
+                    let n_fps = fps_opts.len() as f32;
+                    let fpw = (iw - (n_fps - 1.0) * 10.0) / n_fps;
+                    for (i, &fps) in fps_opts.iter().enumerate() {
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.fps.{fps}"),
+                            rect: RectF {
+                                x: ix + (i as f32) * (fpw + 10.0),
+                                y,
+                                width: fpw,
+                                height: 35.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: format!("{fps}"),
+                            value_label: String::new(),
+                            active: state.export_fps == fps,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if is_busy {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::DialogSelectFps(fps)
+                            },
+                        });
+                    }
+                    y += 45.0;
+                }
+
+                // Optional "Made with OpenScreen" end-credit toggle (`#1702`, OFF by default, persisted)
+                body_ctrls.push(PanelControl {
+                    id: "dlg.exportCredit".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state
+                        .tr(
+                            "editor.exportDialog.madeWithCredit",
+                            "“Made with OpenScreen” credit",
+                        )
+                        .to_string(),
+                    value_label: if state.export_credit { "On" } else { "Off" }.into(),
+                    active: state.export_credit,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: if is_busy {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::ToggleExportCredit
+                    },
+                });
+                y += 42.0;
+
+                let status_top_y = y + cpu_banner_h + 6.0;
+                let phase_extra_h = match effective_phase {
+                    ExportPhase::Idle => {
+                        if reuse_cached {
+                            38.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    ExportPhase::Configuring | ExportPhase::Rendering | ExportPhase::Writing => {
+                        76.0
+                    }
+                    ExportPhase::Error => 60.0,
+                    ExportPhase::Done => 0.0,
+                };
+                (status_top_y + phase_extra_h - body_top + 6.0).max(0.0)
+            };
+
             let max_scroll = (content_h - body_rect.height).max(0.0);
-            let scroll = state.dialog_scroll_y.clamp(0.0, max_scroll);
+            let scroll = if force_configure_underlay {
+                0.0
+            } else {
+                state.dialog_scroll_y.clamp(0.0, max_scroll)
+            };
             if scroll > 0.0 {
                 for c in &mut body_ctrls {
                     c.rect.y -= scroll;
@@ -559,82 +888,291 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             }
             ctrls.extend(body_ctrls);
 
-            // Footer bottom-right: anchored to `panel.y + panel.height - 58.0`
-            // (exact `panel.y + 334.0` when `panel.height == 392.0` for `20_dialog_export.png`!)
+            // Footer: anchored to `panel.y + panel.height - 58.0`
             let fy = panel.y + panel.height - 58.0;
-            let export_lbl = match state.export_phase {
-                ExportPhase::Configuring => state.tr("editor.exportDialog.starting","Starting…"),
-                ExportPhase::Rendering => state.tr("editor.exportDialog.rendering","Rendering…"),
-                ExportPhase::Writing => state.tr("editor.exportDialog.saving","Saving…"),
-                _ if is_gif => state.tr("editor.exportDialog.exportGif", "Export GIF"),
-                _ => state.tr("editor.exportDialog.exportMp4", "Export MP4"),
-            };
-            let confirm_w = (crate::ui_model::button_label_width(export_lbl)+42.).clamp(122., iw.max(300.)*0.52);
-            let confirm_x = ix + iw - confirm_w;
-            let cancel_w = if is_busy && state.export_cancel_pending {
-                112.0
-            } else {
-                76.0
-            };
-            let cancel_x = confirm_x - 10.0 - cancel_w;
-            if is_busy {
-                ctrls.push(PanelControl {
-                    id: "dlg.cancelExport".into(),
-                    rect: RectF { x: cancel_x, y: fy, width: cancel_w, height: 34.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: if state.export_cancel_pending {
-                        "Cancelling…".into()
+            if is_overlay {
+                // Unified floating overlay footer:
+                // - Rendering/Writing: single right-aligned `Cancel` (`CancelExport`)
+                // - Uploading: single right-aligned `Cancel` (`CancelShareUpload`)
+                // - Error: single right-aligned `Close` (returns to Export & Share)
+                // - Done: single right-aligned green `Done` (returns to Export & Share)
+                if is_busy {
+                    let cancel_lbl = if state.export_cancel_pending {
+                        if fr { "Annulation…" } else { "Cancelling…" }
                     } else {
-                        state.tr("common.actions.cancel", "Cancel").to_string()
-                    },
+                        state.tr("common.actions.cancel", "Cancel")
+                    };
+                    let cancel_w =
+                        (crate::ui_model::button_label_width(cancel_lbl) + 28.0).clamp(88.0, 148.0);
+                    ctrls.push(PanelControl {
+                        id: "dlg.cancelExport".into(),
+                        rect: RectF {
+                            x: ix + iw - cancel_w,
+                            y: fy,
+                            width: cancel_w,
+                            height: 34.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: cancel_lbl.to_string(),
+                        value_label: String::new(),
+                        active: !state.export_cancel_pending,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: if state.export_cancel_pending {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::CancelExport
+                        },
+                    });
+                } else if share_busy {
+                    let cancel_lbl = state.tr("common.actions.cancel", "Cancel");
+                    let cancel_w =
+                        (crate::ui_model::button_label_width(cancel_lbl) + 28.0).clamp(88.0, 140.0);
+                    ctrls.push(PanelControl {
+                        id: "dlg.exportCancelShare".into(),
+                        rect: RectF {
+                            x: ix + iw - cancel_w,
+                            y: fy,
+                            width: cancel_w,
+                            height: 34.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: cancel_lbl.to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CancelShareUpload,
+                    });
+                } else if state.export_phase == ExportPhase::Error {
+                    let close_lbl = if fr { "Fermer" } else { "Close" };
+                    let close_w =
+                        (crate::ui_model::button_label_width(close_lbl) + 32.0).clamp(96.0, 140.0);
+                    ctrls.push(PanelControl {
+                        id: "dlg.cancel".into(),
+                        rect: RectF {
+                            x: ix + iw - close_w,
+                            y: fy,
+                            width: close_w,
+                            height: 34.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: close_lbl.to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::DialogEditExportSettings,
+                    });
+                } else {
+                    let close_lbl = if fr { "Terminé" } else { "Done" };
+                    let close_w =
+                        (crate::ui_model::button_label_width(close_lbl) + 32.0).clamp(96.0, 140.0);
+                    ctrls.push(PanelControl {
+                        id: "dlg.cancel".into(),
+                        rect: RectF {
+                            x: ix + iw - close_w,
+                            y: fy,
+                            width: close_w,
+                            height: 34.0,
+                        },
+                        kind: PanelControlKind::ActionButton,
+                        label: close_lbl.to_string(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::DialogEditExportSettings,
+                    });
+                }
+            } else {
+                // View 1 & View 2 footer:
+                // - Idle/Error: `Cancel` on the left, and 4 direct 1-click destination buttons on
+                //   the right: `[ Copy (Ctrl+V) ] [ Google Drive ] [ YouTube (Unlisted) ] [ Export MP4 ]`
+                //   (YouTube hidden in GIF mode).
+                // - Busy: `Cancel` + disabled status CTA (`Rendering…` / `Saving…`).
+                let export_lbl = match effective_phase {
+                    ExportPhase::Configuring => {
+                        state.tr("editor.exportDialog.starting", "Starting…")
+                    }
+                    ExportPhase::Rendering => {
+                        state.tr("editor.exportDialog.rendering", "Rendering…")
+                    }
+                    ExportPhase::Writing => state.tr("editor.exportDialog.saving", "Saving…"),
+                    _ if is_gif => state.tr("editor.exportDialog.exportGif", "Export GIF"),
+                    _ => state.tr("editor.exportDialog.exportMp4", "Export MP4"),
+                };
+                let confirm_w = (crate::ui_model::button_label_width(export_lbl) + 42.)
+                    .clamp(122., iw.max(300.) * 0.36);
+                let confirm_x = ix + iw - confirm_w;
+
+                if is_busy {
+                    let cancel_w = if state.export_cancel_pending {
+                        112.0
+                    } else {
+                        76.0
+                    };
+                    let cancel_x = confirm_x - 10.0 - cancel_w;
+                    ctrls.push(PanelControl {
+                        id: "dlg.cancelExport".into(),
+                        rect: RectF { x: cancel_x, y: fy, width: cancel_w, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: if state.export_cancel_pending {
+                            "Cancelling…".into()
+                        } else {
+                            state.tr("common.actions.cancel", "Cancel").to_string()
+                        },
+                        value_label: String::new(),
+                        active: !state.export_cancel_pending,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: if state.export_cancel_pending {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::CancelExport
+                        },
+                    });
+                } else {
+                    let gap = 8.0;
+                    let mut right_edge = confirm_x - gap;
+
+                    if !is_gif && youtube_share_enabled {
+                        let yt_lbl = if iw >= 760.0 {
+                            if fr {
+                                "YouTube (Non répertorié)"
+                            } else {
+                                "YouTube (Unlisted)"
+                            }
+                        } else {
+                            "YouTube"
+                        };
+                        let yt_w = (crate::ui_model::button_label_width(yt_lbl) + 22.0)
+                            .clamp(84.0, 196.0);
+                        let yt_x = right_edge - yt_w;
+                        ctrls.push(PanelControl {
+                            id: "dlg.exportActionYouTube".into(),
+                            rect: RectF { x: yt_x, y: fy, width: yt_w, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: yt_lbl.to_string(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::DialogExportToDestination(
+                                openscreen_app::sharing::ExportDestination::YouTubeUnlisted,
+                            ),
+                        });
+                        right_edge = yt_x - gap;
+                    }
+
+                    let drive_lbl = if iw >= 640.0 { "Google Drive" } else { "Drive" };
+                    let drive_w = (crate::ui_model::button_label_width(drive_lbl) + 22.0)
+                        .clamp(72.0, 140.0);
+                    let drive_x = right_edge - drive_w;
+                    ctrls.push(PanelControl {
+                        id: "dlg.exportActionDrive".into(),
+                        rect: RectF { x: drive_x, y: fy, width: drive_w, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: drive_lbl.to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::DialogExportToDestination(
+                            openscreen_app::sharing::ExportDestination::GoogleDrive,
+                        ),
+                    });
+                    right_edge = drive_x - gap;
+
+                    let copy_lbl = if iw >= 700.0 {
+                        if fr {
+                            "Copier (Ctrl+V)"
+                        } else {
+                            "Copy (Ctrl+V)"
+                        }
+                    } else if fr {
+                        "Copier"
+                    } else {
+                        "Copy"
+                    };
+                    let copy_w = (crate::ui_model::button_label_width(copy_lbl) + 22.0)
+                        .clamp(72.0, 156.0);
+                    let copy_x = right_edge - copy_w;
+                    ctrls.push(PanelControl {
+                        id: "dlg.exportActionCopy".into(),
+                        rect: RectF { x: copy_x, y: fy, width: copy_w, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: copy_lbl.to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::DialogExportToDestination(
+                            openscreen_app::sharing::ExportDestination::CopyClipboard,
+                        ),
+                    });
+
+                    // Left side: Cancel
+                    let cancel_lbl = state.tr("common.actions.cancel", "Cancel");
+                    let cancel_w =
+                        (crate::ui_model::button_label_width(cancel_lbl) + 22.0).clamp(72.0, 96.0);
+                    ctrls.push(PanelControl {
+                        id: "dlg.cancel".into(),
+                        rect: RectF { x: ix, y: fy, width: cancel_w, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: cancel_lbl.to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CloseExportModal,
+                    });
+                }
+
+                ctrls.push(PanelControl {
+                    id: "dlg.confirm".into(),
+                    rect: RectF { x: confirm_x, y: fy, width: confirm_w, height: 34.0 },
+                    kind: PanelControlKind::ActionButton,
+                    label: export_lbl.to_string(),
                     value_label: String::new(),
-                    active: !state.export_cancel_pending,
+                    active: !is_busy,
                     slider_frac: 0.0,
                     swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: if state.export_cancel_pending {
+                    visual: ControlVisual::PrimaryIconButton(
+                        crate::lucide_data::VectorIcon::Download,
+                    ),
+                    action: if is_busy {
                         InspectorControlAction::None
                     } else {
-                        InspectorControlAction::CancelExport
+                        InspectorControlAction::DialogConfirmExport
                     },
                 });
-            } else {
-                let sec_lbl = if state.export_phase == ExportPhase::Done {
-                    state.tr("common.actions.close", "Close")
-                } else {
-                    state.tr("common.actions.cancel", "Cancel")
-                };
-                ctrls.push(PanelControl {
-                    id: "dlg.cancel".into(),
-                    rect: RectF { x: cancel_x, y: fy, width: cancel_w, height: 34.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: sec_lbl.to_string(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::CloseExportModal,
-                });
             }
-            ctrls.push(PanelControl {
-                id: "dlg.confirm".into(),
-                rect: RectF { x: confirm_x, y: fy, width: confirm_w, height: 34.0 },
-                kind: PanelControlKind::ActionButton,
-                label: export_lbl.to_string(),
-                value_label: String::new(),
-                active: !is_busy,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::PrimaryIconButton(crate::lucide_data::VectorIcon::Download),
-                action: if is_busy {
-                    InspectorControlAction::None
-                } else {
-                    InspectorControlAction::DialogConfirmExport
-                },
-            });
             DialogLayoutResult::scrollable(panel, body_rect, content_h, ctrls)
         }
+    }
+}
+
+pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayoutResult {
+    let mut ctrls = Vec::new();
+    match state.dialog {
+        ActiveDialog::None => DialogLayoutResult::simple(None, ctrls),
+        ActiveDialog::Export => build_export_dialog_layout_with_youtube(
+            state,
+            w,
+            h,
+            false,
+            openscreen_app::sharing::is_youtube_share_enabled(),
+        ),
         ActiveDialog::Settings => {
             let pw = 696.0_f32.min((w - 40.0).max(480.0));
             let ph = 660.0_f32.min((h - 40.0).max(440.0));
@@ -651,7 +1189,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let tab_h = 30.0_f32;
             let tab_pad = 4.0_f32;
             let tab_gap = 4.0_f32;
-            let tab_inner_w = (track_w - tab_pad * 2.0 - tab_gap * 4.0).max(360.0);
+            let tab_inner_w = (track_w - tab_pad * 2.0 - tab_gap * 5.0).max(360.0);
 
             ctrls.push(PanelControl {
                 id: "dlg.closeX".into(),
@@ -679,9 +1217,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 other => other,
             };
             let tab_specs = [
-                ("dlg.set.tab.mcp", "MCP", SettingsTab::Mcp, 0.09),
-                ("dlg.set.tab.chat", tr("ACP Harness", "Harnais ACP"), SettingsTab::Llm, 0.19),
-                ("dlg.set.tab.transcription", "Transcription", SettingsTab::AudioStt, 0.19),
+                ("dlg.set.tab.mcp", "MCP", SettingsTab::Mcp, 0.08),
+                ("dlg.set.tab.chat", tr("ACP Harness", "Harnais ACP"), SettingsTab::Llm, 0.17),
+                ("dlg.set.tab.transcription", "Transcription", SettingsTab::AudioStt, 0.175),
                 (
                     "dlg.set.tab.voice",
                     tr(
@@ -689,13 +1227,19 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         "Voix, Lip-Sync & Traduction",
                     ),
                     SettingsTab::VoiceLipSync,
-                    0.38,
+                    0.325,
+                ),
+                (
+                    "dlg.set.tab.sharing",
+                    tr("Sharing", "Partage"),
+                    SettingsTab::Sharing,
+                    0.115,
                 ),
                 (
                     "dlg.set.tab.hotkeys",
                     tr("Hotkeys", "Raccourcis"),
                     SettingsTab::Hotkeys,
-                    0.15,
+                    0.135,
                 ),
             ];
             let mut tx = track_x + tab_pad;
@@ -1983,6 +2527,83 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         action: InspectorControlAction::CopyMcpCodexCmd,
                     });
                     y += 46.0;
+                }
+
+                SettingsTab::Sharing => {
+                    // Tab 5 — Connected accounts for direct Google Drive / YouTube sharing (zero OpenScreen server)
+                    let show_youtube = openscreen_app::sharing::is_youtube_share_enabled()
+                        || state.share_google_youtube_connected;
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.share.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 24.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: if show_youtube {
+                            tr(
+                                "Google Account (Drive & YouTube)",
+                                "Compte Google (Drive & YouTube)",
+                            )
+                        } else {
+                            tr(
+                                "Google Account (Google Drive)",
+                                "Compte Google (Google Drive)",
+                            )
+                        }
+                        .into(),
+                        value_label: if state.share_google_connected {
+                            tr("Linked ✓", "Lié ✓").into()
+                        } else {
+                            tr("Not linked", "Non lié").into()
+                        },
+                        active: state.share_google_connected,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    // Reserve space for the status & privacy card drawn by `gpu_dialogs::draw_settings_sharing_extras`
+                    y += 156.0;
+
+                    let mut bx = ix;
+                    if state.share_google_connected {
+                        let disc_lbl = tr(
+                            "Unlink Google from OpenScreen",
+                            "Dissocier Google d'OpenScreen",
+                        );
+                        let disc_w = (crate::ui_model::button_label_width(disc_lbl) + 26.0)
+                            .clamp(210.0, iw * 0.56);
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.share.disconnect".into(),
+                            rect: RectF { x: bx, y, width: disc_w, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: disc_lbl.into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DangerOutline,
+                            action: InspectorControlAction::DisconnectGoogleShare,
+                        });
+                        bx += disc_w + 10.0;
+                    }
+
+                    let perms_lbl = tr("Google permissions ↗", "Accès Google ↗");
+                    let perms_w = (crate::ui_model::button_label_width(perms_lbl) + 24.0)
+                        .clamp(146.0, (ix + iw - bx).max(146.0));
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.share.googlePerms".into(),
+                        rect: RectF { x: bx, y, width: perms_w, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: perms_lbl.into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::OpenExternalUrl(
+                            "https://myaccount.google.com/permissions",
+                        ),
+                    });
+                    y += 48.0;
                 }
 
                 SettingsTab::Hotkeys => {
@@ -4349,6 +4970,22 @@ pub(crate) fn settings_dialog_subtitle(state: &EditorPilotState) -> String {
         }
         SettingsTab::Mcp => {
             "Connect Claude Code, Codex, and local MCP clients over loopback HTTP.".to_string()
+        }
+        SettingsTab::Sharing => {
+            let show_youtube = openscreen_app::sharing::is_youtube_share_enabled()
+                || state.share_google_youtube_connected;
+            if show_youtube {
+                if fr {
+                    "Gérez la liaison entre OpenScreen et votre compte Google Drive / YouTube (aucun serveur OpenScreen)."
+                } else {
+                    "Manage the link between OpenScreen and your Google Drive / YouTube account (zero OpenScreen server)."
+                }
+            } else if fr {
+                "Gérez la liaison entre OpenScreen et votre compte Google Drive (aucun serveur OpenScreen)."
+            } else {
+                "Manage the link between OpenScreen and your Google Drive account (zero OpenScreen server)."
+            }
+            .to_string()
         }
         SettingsTab::Hotkeys => {
             if fr {

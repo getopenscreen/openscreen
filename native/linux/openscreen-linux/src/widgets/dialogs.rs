@@ -1,5 +1,5 @@
-//! Native Libadwaita Dialogs matching v2.5.0 / V3 parity:
-//! - V3 4-Tab **AI Settings** dialog (`MCP` | `Chat AI (ACP)` | `Transcription` | `Voice & Lip-Sync`):
+//! Native Libadwaita Dialogs matching V3 cross-OS parity:
+//! - Unified 6-Tab **Settings** dialog (`ACP Harness` | `MCP` | `Transcription` | `Voice, Lip-Sync & Translation` | `Sharing` | `Hotkeys`):
 //!   - **MCP**: Enable, Allow edits, Port + Apply, Reveal/Copy/Regenerate token, Copy Claude & Codex snippets.
 //!   - **Chat AI (ACP)**: OpenCode featured card (`Use my fal.ai key` + opt-in `Install OpenCode`),
 //!     Claude Code, Codex, Antigravity, DeepSeek Harness, Custom ACP (command + args), opt-in
@@ -11,8 +11,13 @@
 //!   - **Voice & Lip-Sync**: inline 10 s video/voice reference capture, `fal.ai` key Save/Clear,
 //!     Voice model, Lip-Sync video model, Resolution (`480p`/`720p`/`1080p`), Sync Mode
 //!     (`Bounce`/`Loop`/`Cut off`), and Reset Cloned Voice.
-//! - **Export Dialog** with separate MP4 & GIF option views, native Save picker, Escape close, and
-//!   post-export **Reveal in Folder** + **Open File** buttons (`xdg-open`).
+//!   - **Sharing**: Linked Google Drive / YouTube (Unlisted) status, Linux Secret Service privacy note,
+//!     Unlink & remote revoke (`disconnect_and_revoke_google_account`), Google permissions link, and
+//!     optional Google OAuth Desktop JSON importer.
+//!   - **Hotkeys**: Global recording hotkeys & editor shortcuts with conflict detection and Reset.
+//! - **Export & Share Dialog** (Option C v5): MP4 & GIF configuration, smart `ExportRenderFingerprint`
+//!   cache banner, 1-row direct footer (`Cancel` | `Copy (Ctrl+V)`, `Google Drive`, feature-gated
+//!   `YouTube (Unlisted)`, `Export MP4/GIF`), and unified centered floating progress/result overlay.
 //! - **Edit Clip Dialog** with multi-clip switcher, interactive crop frame drag, aspect ratio presets,
 //!   instant `0°`/`180°` preview flip, live preview **Play / Pause** playback & scrubber, trim In/Out
 //!   controls, and Undo history.
@@ -54,6 +59,14 @@ use openscreen_app::settings_store::{
     probe_stt_runtime, save_persisted_settings, tts_secret_account, PersistedNativeSettings,
     FAL_LIPSYNC_MODES, FAL_VIDEO_MODELS, FAL_VIDEO_RESOLUTIONS, FAL_VOICE_MODELS,
 };
+use openscreen_app::sharing::{
+    build_youtube_description, default_quick_export_path, disconnect_and_revoke_google_account,
+    disconnect_google_account, is_provider_connected, is_youtube_share_enabled,
+    missing_google_oauth_client_message, open_url_in_system_browser,
+    parse_google_oauth_client_json, publish_export, resolve_google_oauth_client, ExportDestination,
+    GoogleOAuthClientConfig, ShareEndpoints, ShareOutcome, ShareProgress, ShareProvider,
+    ShareRequest, ALL_GOOGLE_SHARE_VAULT_KEYS, GOOGLE_OAUTH_CLIENT_FILE,
+};
 use openscreen_app::shortcuts_store::{
     KeyCode, ShortcutActionId, ShortcutBinding, ShortcutMap, ShortcutRebindError, FIXED_SHORTCUTS,
 };
@@ -61,7 +74,7 @@ use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
 use openscreen_core::keystrokes::keystrokes_sidecar_path;
 use openscreen_core::markers::markers_sidecar_path;
-use openscreen_core::secrets::{SecretStore, SecretString};
+use openscreen_core::secrets::{InMemorySecretStore, SecretStore, SecretString};
 use openscreen_core::stt::{
     resolve_model_paths, WhisperCatalogEntry, SILERO_VAD_MODEL, WHISPER_DOWNLOAD_CATALOG,
     WHISPER_LANGUAGES, WHISPER_MODEL,
@@ -223,6 +236,82 @@ fn copy_to_clipboard(text: &str) -> bool {
     } else {
         false
     }
+}
+
+/// Copy a local video/GIF file onto the Linux OS clipboard (`text/uri-list` +
+/// `x-special/gnome-copied-files`) so users can paste it directly (`Ctrl+V`) into
+/// Slack, Discord, Mail, GitHub, Nautilus, Dolphin, etc.
+pub fn copy_file_to_clipboard(path: &Path) -> bool {
+    let Some(display) = gdk::Display::default() else {
+        return false;
+    };
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let uri = gtk4::gio::File::for_path(&abs).uri();
+    let uri_list = format!("{uri}\r\n");
+    let gnome_files = format!("copy\n{uri}");
+    let p_uri = gdk::ContentProvider::for_bytes(
+        "text/uri-list",
+        &gtk4::glib::Bytes::from_owned(uri_list.into_bytes()),
+    );
+    let p_gnome = gdk::ContentProvider::for_bytes(
+        "x-special/gnome-copied-files",
+        &gtk4::glib::Bytes::from_owned(gnome_files.into_bytes()),
+    );
+    let union = gdk::ContentProvider::new_union(&[p_uri, p_gnome]);
+    display.clipboard().set_content(Some(&union)).is_ok()
+}
+
+fn open_external_url_with_fallback(anchor: Option<&gtk4::Window>, url: &str) {
+    let url_fb = url.to_string();
+    gtk4::UriLauncher::new(url).launch(anchor, gtk4::gio::Cancellable::NONE, move |res| {
+        if res.is_err() {
+            open_external_url_xdg(&url_fb);
+        }
+    });
+}
+
+fn default_quick_exports_root(config_dir: &Path) -> PathBuf {
+    default_recordings_dir(config_dir).join("Exports")
+}
+
+/// Validate a user-chosen Google Cloud Desktop OAuth JSON file via
+/// `parse_google_oauth_client_json` and write it atomically to `<config_dir>/google-oauth-client.json`.
+pub fn import_google_oauth_client_json_file(
+    config_dir: &Path,
+    src_path: &Path,
+) -> anyhow::Result<GoogleOAuthClientConfig> {
+    let raw = std::fs::read_to_string(src_path)?;
+    let parsed = parse_google_oauth_client_json(&raw)?;
+    std::fs::create_dir_all(config_dir)?;
+    let dest = config_dir.join(GOOGLE_OAUTH_CLIENT_FILE);
+    openscreen_core::store::write_file_atomic(&dest, raw.as_bytes())?;
+    Ok(parsed)
+}
+
+/// Purge all local Google sharing vault keys immediately on the calling thread and best-effort
+/// revoke every unique token remotely (`POST /revoke`) via `disconnect_and_revoke_google_account`
+/// on a background thread so the GTK main loop never blocks on network I/O.
+pub fn unlink_and_revoke_google_account_async(
+    vault: &dyn SecretStore,
+) -> (anyhow::Result<()>, std::thread::JoinHandle<()>) {
+    unlink_and_revoke_google_account_with_endpoints_async(vault, ShareEndpoints::from_env())
+}
+
+fn unlink_and_revoke_google_account_with_endpoints_async(
+    vault: &dyn SecretStore,
+    endpoints: ShareEndpoints,
+) -> (anyhow::Result<()>, std::thread::JoinHandle<()>) {
+    let revoke_snapshot = InMemorySecretStore::new();
+    for key in ALL_GOOGLE_SHARE_VAULT_KEYS {
+        if let Ok(Some(val)) = vault.get_secret(key) {
+            let _ = revoke_snapshot.set_secret(key, &val);
+        }
+    }
+    let disconnect_res = disconnect_google_account(vault);
+    let handle = std::thread::spawn(move || {
+        let _ = disconnect_and_revoke_google_account(&revoke_snapshot, &endpoints);
+    });
+    (disconnect_res, handle)
 }
 
 fn attach_escape_to_close(widget: &impl IsA<gtk4::Widget>, dialog: &adw::Dialog) {
@@ -504,8 +593,21 @@ pub type ExportActiveCallback = Rc<dyn Fn(bool)>;
 /// (`#1702`) so live preview updates without mutating the open project document.
 pub type ExportCreditChangedCallback = Rc<dyn Fn(bool)>;
 
-/// Build the Export dialog (`MP4` & `GIF` tabs with distinct format-specific controls and
-/// post-export **Reveal in Folder** + **Copy file path** + **Open File** + **Share on X** actions).
+/// Dependencies for the unified Option C v5 **Export & Share** dialog
+/// (`dlg.export.mp4_options`, `dlg.export.gif_options`, `dlg.export.made_with_credit`,
+/// `dlg.export.post_actions`, `dlg.export.copy_video`, `dlg.export.share_destinations`).
+pub struct ExportDialogDeps {
+    pub doc: Rc<RefCell<AxcutDocument>>,
+    pub export_state: Rc<RefCell<ExportDialogState>>,
+    pub vault: Rc<LinuxSecretServiceStore>,
+    pub on_export_active: Option<ExportActiveCallback>,
+    pub on_export_credit_changed: Option<ExportCreditChangedCallback>,
+    pub config_dir: PathBuf,
+}
+
+/// Build the Export & Share dialog (`MP4` & `GIF` options, smart `ExportRenderFingerprint` cache,
+/// direct footer actions `Copy (Ctrl+V)`, `Google Drive`, feature-gated `YouTube (Unlisted)`,
+/// `Export MP4/GIF`, and unified floating progress/result overlay).
 pub fn build_export_dialog(
     doc: Rc<RefCell<AxcutDocument>>,
     export_state: Rc<RefCell<ExportDialogState>>,
@@ -521,7 +623,7 @@ pub fn build_export_dialog(
     )
 }
 
-/// Build the Export dialog with an optional live-preview pause hook (`EXP-P0-1`).
+/// Build the Export & Share dialog with an optional live-preview pause hook (`EXP-P0-1`).
 pub fn build_export_dialog_with_export_hook(
     doc: Rc<RefCell<AxcutDocument>>,
     export_state: Rc<RefCell<ExportDialogState>>,
@@ -538,7 +640,7 @@ pub fn build_export_dialog_with_export_hook(
     )
 }
 
-/// Build the Export dialog with full live-preview hooks and explicit settings `config_dir`.
+/// Build the Export & Share dialog with live-preview hooks and explicit settings `config_dir`.
 pub fn build_export_dialog_with_options(
     doc: Rc<RefCell<AxcutDocument>>,
     export_state: Rc<RefCell<ExportDialogState>>,
@@ -547,11 +649,47 @@ pub fn build_export_dialog_with_options(
     on_export_credit_changed: Option<ExportCreditChangedCallback>,
     config_dir: PathBuf,
 ) -> adw::Dialog {
+    let vault = Rc::new(LinuxSecretServiceStore::new(
+        "openscreen",
+        config_dir.join("secrets.fallback.json"),
+    ));
+    build_export_dialog_with_sharing(
+        ExportDialogDeps {
+            doc,
+            export_state,
+            vault,
+            on_export_active,
+            on_export_credit_changed,
+            config_dir,
+        },
+        catalog,
+    )
+}
+
+/// Build the full Option C v5 Export & Share dialog wired to a shared `LinuxSecretServiceStore`.
+pub fn build_export_dialog_with_sharing(
+    deps: ExportDialogDeps,
+    catalog: &LocaleCatalog,
+) -> adw::Dialog {
+    let doc = deps.doc;
+    let export_state = deps.export_state;
+    let vault = deps.vault;
+    let on_export_active = deps.on_export_active;
+    let on_export_credit_changed = deps.on_export_credit_changed;
+    let config_dir = deps.config_dir;
+
     let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
-    dialog.set_title(&catalog.t_or("editor.exportDialog.title", "Export"));
-    dialog.set_content_width(680);
+    let dialog_title = if fr {
+        "Exporter et partager"
+    } else {
+        "Export & Share"
+    };
+    dialog.set_title(dialog_title);
+    dialog.set_content_width(780);
     dialog.set_content_height(612);
+
+    let root_overlay = gtk4::Overlay::new();
 
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     // `adw::Dialog` already renders the modal card frame; avoid a nested `.openscreen-modal-card` double border.
@@ -560,17 +698,18 @@ pub fn build_export_dialog_with_options(
     content.set_margin_start(22);
     content.set_margin_end(22);
 
-    // Header row: Export + subtitle + close X
+    // Header row: Export & Share + subtitle + close X
     let hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let hdr_text = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     hdr_text.set_hexpand(true);
-    let title_lbl = gtk4::Label::new(Some(&catalog.t_or("editor.exportDialog.title", "Export")));
+    let title_lbl = gtk4::Label::new(Some(dialog_title));
     title_lbl.add_css_class("title-2");
     title_lbl.set_xalign(0.0);
-    let sub_lbl = gtk4::Label::new(Some(&catalog.t_or(
-        "editor.exportDialog.subtitle",
-        "Render your timeline to a file",
-    )));
+    let sub_lbl = gtk4::Label::new(Some(if fr {
+        "Enregistrez localement, copiez dans le presse-papiers ou partagez directement"
+    } else {
+        "Save locally, copy to clipboard, or share directly from your computer"
+    }));
     sub_lbl.add_css_class("openscreen-muted");
     sub_lbl.set_xalign(0.0);
     hdr_text.append(&title_lbl);
@@ -595,13 +734,7 @@ pub fn build_export_dialog_with_options(
     hdr_row.append(&close_btn);
     content.append(&hdr_row);
 
-    // Scrollable body stack between pinned header & pinned footer:
-    // - `"form"`: format / quality / codec / destination options
-    // - `"done"`: post-export completion view (recap, file size, Show in folder, Open File,
-    //             first-export GitHub star prompt) immediately visible without scrolling.
-    let export_body_stack = gtk4::Stack::new();
-    export_body_stack.set_vexpand(true);
-    export_body_stack.set_vhomogeneous(false);
+    // Scrollable configuration body between pinned header & pinned 1-row action footer.
     let body_scroll = gtk4::ScrolledWindow::new();
     body_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
     body_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
@@ -612,8 +745,7 @@ pub fn build_export_dialog_with_options(
     body_box.set_margin_end(4);
     body_box.set_margin_bottom(6);
     body_scroll.set_child(Some(&body_box));
-    export_body_stack.add_named(&body_scroll, Some("form"));
-    content.append(&export_body_stack);
+    content.append(&body_scroll);
 
     // Format row: [MP4 | GIF] with high-contrast icons visible on both Dark & Light themes
     let fmt_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -885,157 +1017,459 @@ pub fn build_export_dialog_with_options(
     made_with_credit_sw.set_widget_name("export-made-with-credit-switch");
     made_with_credit_sw.set_valign(gtk4::Align::Center);
     made_with_credit_sw.set_active(export_state.borrow().export_credit);
-    {
-        let st_c = Rc::clone(&export_state);
-        let cfg_c = config_dir.clone();
-        let cb_c = on_export_credit_changed.clone();
-        made_with_credit_sw.connect_active_notify(move |sw| {
-            let active = sw.is_active();
-            st_c.borrow_mut().export_credit = active;
-            let mut persisted = load_persisted_settings(&cfg_c);
-            persisted.export_credit = active;
-            let _ = save_persisted_settings(&cfg_c, &persisted);
-            if let Some(ref cb) = cb_c {
-                cb(active);
-            }
-        });
-    }
     credit_row.append(&credit_lbl);
     credit_row.append(&made_with_credit_sw);
     body_box.append(&credit_row);
 
-    // Output path + Browse button
-    let dest_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    dest_row.set_vexpand(false);
-    dest_row.set_valign(gtk4::Align::Center);
-    dest_row.set_height_request(36);
-    let destination = gtk4::Entry::new();
-    destination.set_hexpand(true);
-    destination.set_vexpand(false);
-    destination.set_valign(gtk4::Align::Center);
-    destination.set_height_request(36);
-    destination.set_placeholder_text(Some(if fr {
-        "Fichier de sortie"
+    // Smart `ExportRenderFingerprint` cache banner (visible whenever the previous rendered file
+    // on disk still matches the active document and every export setting — live-invalidated on change).
+    let smart_cache_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    smart_cache_banner.set_widget_name("export-smart-cache-banner");
+    smart_cache_banner.add_css_class("openscreen-card-active");
+    smart_cache_banner.set_visible(false);
+    smart_cache_banner.append(&lucide_image(
+        VectorIcon::Check,
+        15,
+        crate::theme::BRAND_HEX,
+        "emblem-ok-symbolic",
+    ));
+    let smart_cache_lbl = gtk4::Label::new(None);
+    smart_cache_lbl.add_css_class("caption");
+    smart_cache_lbl.set_xalign(0.0);
+    smart_cache_lbl.set_wrap(true);
+    smart_cache_lbl.set_hexpand(true);
+    smart_cache_banner.append(&smart_cache_lbl);
+    body_box.append(&smart_cache_banner);
+
+    content.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    // Direct 1-row footer (`dlg.export.share_destinations`):
+    // Left: `Cancel`
+    // Right: `[ Copy (Ctrl+V) ] [ Google Drive ] [ YouTube (Unlisted)? ] [ Export MP4/GIF ]`
+    let footer_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let cancel_label_str = catalog.t_or("editor.exportDialog.cancel", "Cancel");
+    let done_close_label_str =
+        catalog.t_or("common.actions.done", if fr { "Terminé" } else { "Done" });
+    let close_err_label_str =
+        catalog.t_or("common.actions.close", if fr { "Fermer" } else { "Close" });
+    let mp4_cta = catalog.t_or("editor.exportDialog.exportMp4", "Export MP4");
+    let gif_cta = catalog.t_or("editor.exportDialog.exportGif", "Export GIF");
+
+    let cancel_btn = gtk4::Button::with_label(&cancel_label_str);
+    cancel_btn.add_css_class("openscreen-seg-btn");
+    footer_row.append(&cancel_btn);
+
+    let footer_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    footer_spacer.set_hexpand(true);
+    footer_row.append(&footer_spacer);
+
+    let copy_action_btn = gtk4::Button::with_label(if fr {
+        "Copier (Ctrl+V)"
     } else {
-        "Output file"
-    }));
-    let movies = default_recordings_dir(&std::env::temp_dir());
-    let filename = openscreen_core::store::next_unique_id("export");
-    let extension = if gif_btn.is_active() { "gif" } else { "mp4" };
-    destination.set_text(
-        &movies
-            .join(filename)
-            .with_extension(extension)
-            .to_string_lossy(),
-    );
-    let browse_btn =
-        gtk4::Button::with_label(&catalog.t_or("editor.openProjectDialog.browseFiles", "Browse…"));
-    browse_btn.add_css_class("openscreen-seg-btn");
-    {
-        let dest_ref = destination.clone();
-        let gif_ref = gif_btn.clone();
-        let save_title_mp4 = catalog.t_or("dialogs.fileDialogs.saveVideo", "Save Exported Video");
-        let save_title_gif = catalog.t_or("dialogs.fileDialogs.saveGif", "Save Exported GIF");
-        browse_btn.connect_clicked(move |btn| {
-            let is_gif = gif_ref.is_active();
-            let current_path = PathBuf::from(dest_ref.text().as_str());
-            let initial_name = current_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| {
-                    if is_gif {
-                        "export.gif".into()
-                    } else {
-                        "export.mp4".into()
-                    }
-                });
-            let filter = gtk4::FileFilter::new();
-            if is_gif {
-                filter.set_name(Some("GIF"));
-                filter.add_pattern("*.gif");
-            } else {
-                filter.set_name(Some("MP4"));
-                filter.add_pattern("*.mp4");
-            }
-            let saver = gtk4::FileDialog::builder()
-                .title(if is_gif {
-                    &save_title_gif
-                } else {
-                    &save_title_mp4
-                })
-                .initial_name(&initial_name)
-                .default_filter(&filter)
-                .build();
-            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
-            let dr = dest_ref.clone();
-            saver.save(parent.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
-                if let Some(p) = res.ok().and_then(|f| f.path()) {
-                    let ext = if is_gif { "gif" } else { "mp4" };
-                    let final_p = if p.extension().is_none() {
-                        p.with_extension(ext)
-                    } else {
-                        p
-                    };
-                    dr.set_text(&final_p.to_string_lossy());
-                }
-            });
-        });
-    }
-    dest_row.append(&destination);
-    dest_row.append(&browse_btn);
-    body_box.append(&dest_row);
-
-    let summary_label = gtk4::Label::new(None);
-    summary_label.set_wrap(true);
-    summary_label.set_max_width_chars(80);
-    summary_label.add_css_class("caption");
-    summary_label.add_css_class("openscreen-muted");
-    summary_label.set_xalign(0.0);
-    summary_label.set_visible(false);
-
-    // Pinned live export progress section (always visible above footer actions while exporting).
-    let progress_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    progress_box.set_visible(false);
-    let progress_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let progress_status_lbl = gtk4::Label::new(Some(if fr {
-        "Exportation…"
+        "Copy (Ctrl+V)"
+    });
+    copy_action_btn.set_widget_name("export-copy-action-btn");
+    copy_action_btn.add_css_class("openscreen-seg-btn");
+    copy_action_btn.set_tooltip_text(Some(if fr {
+        "Rendre et copier le fichier vidéo dans le presse-papiers (Ctrl+V)"
     } else {
-        "Exporting…"
+        "Render and copy the video file onto the clipboard (Ctrl+V)"
     }));
-    progress_status_lbl.add_css_class("caption");
-    progress_status_lbl.set_xalign(0.0);
-    progress_status_lbl.set_hexpand(true);
-    let progress_pct_lbl = gtk4::Label::new(Some("0%"));
-    progress_pct_lbl.add_css_class("caption");
-    progress_pct_lbl.add_css_class("monospace");
-    progress_pct_lbl.add_css_class("openscreen-muted");
-    progress_pct_lbl.set_xalign(1.0);
-    progress_hdr.append(&progress_status_lbl);
-    progress_hdr.append(&progress_pct_lbl);
+    footer_row.append(&copy_action_btn);
 
-    let progress = gtk4::ProgressBar::new();
-    progress.add_css_class("openscreen-export-progress");
-    progress.set_fraction(0.0);
-    progress.set_hexpand(true);
-    progress_box.append(&progress_hdr);
-    progress_box.append(&progress);
+    let drive_action_btn = gtk4::Button::with_label("Google Drive");
+    drive_action_btn.set_widget_name("export-drive-action-btn");
+    drive_action_btn.add_css_class("openscreen-seg-btn");
+    drive_action_btn.set_tooltip_text(Some(if fr {
+        "Partager un MP4 directement vers votre Google Drive et copier le lien"
+    } else {
+        "Upload an MP4 directly to your Google Drive and copy the share link"
+    }));
+    footer_row.append(&drive_action_btn);
 
-    body_box.append(&summary_label);
+    let youtube_action_btn = gtk4::Button::with_label(if fr {
+        "YouTube (Non répertorié)"
+    } else {
+        "YouTube (Unlisted)"
+    });
+    youtube_action_btn.set_widget_name("export-youtube-action-btn");
+    youtube_action_btn.add_css_class("openscreen-seg-btn");
+    youtube_action_btn.set_tooltip_text(Some(if fr {
+        "Publier un MP4 en Non répertorié sur YouTube avec chapitres automatiques"
+    } else {
+        "Upload an Unlisted MP4 to YouTube with automatic timeline chapters"
+    }));
+    youtube_action_btn.set_visible(is_youtube_share_enabled() && !gif_btn.is_active());
+    footer_row.append(&youtube_action_btn);
 
-    // Post-export confirmation card (`dlg.export.post_actions`): recap + Show in folder + Open File + first-export GitHub Star prompt
+    let export_action_btn = gtk4::Button::new();
+    export_action_btn.set_widget_name("export-local-action-btn");
+    export_action_btn.add_css_class("openscreen-export-btn");
+    let exp_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    exp_box.append(&lucide_image(
+        VectorIcon::Download,
+        15,
+        "#0a0d12",
+        "document-save-symbolic",
+    ));
+    let format_label = gtk4::Label::new(Some(if gif_btn.is_active() {
+        &gif_cta
+    } else {
+        &mp4_cta
+    }));
+    exp_box.append(&format_label);
+    export_action_btn.set_child(Some(&exp_box));
+    footer_row.append(&export_action_btn);
+
+    content.append(&footer_row);
+    root_overlay.set_child(Some(&content));
+
+    // =========================================================================
+    // Unified Centered Floating Progress & Result Overlay (`gtk4::Overlay`)
+    // Covers Rendering (Phase 1/2), Upload (Phase 2/2), Error, and focused single result cards
+    // uniformly for ALL 4 actions (`Export MP4/GIF`, `Copy (Ctrl+V)`, `Google Drive`, `YouTube`).
+    // =========================================================================
+    let overlay_scrim = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    overlay_scrim.set_widget_name("export-overlay-scrim");
+    overlay_scrim.add_css_class("openscreen-modal-scrim");
+    overlay_scrim.set_hexpand(true);
+    overlay_scrim.set_vexpand(true);
+    overlay_scrim.set_visible(false);
+
+    let overlay_center = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    overlay_center.set_halign(gtk4::Align::Center);
+    overlay_center.set_valign(gtk4::Align::Center);
+    overlay_center.set_hexpand(true);
+    overlay_center.set_vexpand(true);
+    overlay_center.set_margin_start(20);
+    overlay_center.set_margin_end(20);
+
+    let overlay_card = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    overlay_card.set_widget_name("export-overlay-card");
+    overlay_card.add_css_class("openscreen-modal-card");
+    overlay_card.set_width_request(620);
+
+    let overlay_inner = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    overlay_inner.set_margin_top(18);
+    overlay_inner.set_margin_bottom(16);
+    overlay_inner.set_margin_start(20);
+    overlay_inner.set_margin_end(20);
+
+    let overlay_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let overlay_title_lbl = gtk4::Label::new(Some(dialog_title));
+    overlay_title_lbl.add_css_class("title-3");
+    overlay_title_lbl.set_xalign(0.0);
+    overlay_title_lbl.set_hexpand(true);
+    let overlay_close_btn = gtk4::Button::new();
+    overlay_close_btn.add_css_class("flat");
+    overlay_close_btn.set_valign(gtk4::Align::Start);
+    overlay_close_btn.set_tooltip_text(Some(&catalog.t_or("common.actions.close", "Close")));
+    overlay_close_btn.set_child(Some(&lucide_image(
+        VectorIcon::Close,
+        16,
+        "#8b95a3",
+        "window-close-symbolic",
+    )));
+    overlay_hdr_row.append(&overlay_title_lbl);
+    overlay_hdr_row.append(&overlay_close_btn);
+    overlay_inner.append(&overlay_hdr_row);
+
+    let overlay_stack = gtk4::Stack::new();
+    overlay_stack.set_vhomogeneous(false);
+
+    // --- Overlay View 1: Live Progress (Phase 1/2 Rendering & Phase 2/2 Authorizing / Uploading) ---
+    let progress_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    progress_card.add_css_class("openscreen-card");
+    let phase_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let phase_status_lbl = gtk4::Label::new(Some(if fr {
+        "Préparation de l'export…"
+    } else {
+        "Preparing export…"
+    }));
+    phase_status_lbl.add_css_class("heading");
+    phase_status_lbl.set_xalign(0.0);
+    phase_status_lbl.set_hexpand(true);
+    let phase_pct_lbl = gtk4::Label::new(Some("0%"));
+    phase_pct_lbl.add_css_class("caption");
+    phase_pct_lbl.add_css_class("monospace");
+    phase_pct_lbl.add_css_class("openscreen-muted");
+    phase_pct_lbl.set_xalign(1.0);
+    phase_hdr.append(&phase_status_lbl);
+    phase_hdr.append(&phase_pct_lbl);
+
+    let overlay_progress = gtk4::ProgressBar::new();
+    overlay_progress.add_css_class("openscreen-export-progress");
+    overlay_progress.set_fraction(0.0);
+    overlay_progress.set_hexpand(true);
+
+    let phase_detail_lbl = gtk4::Label::new(None);
+    phase_detail_lbl.add_css_class("caption");
+    phase_detail_lbl.add_css_class("openscreen-muted");
+    phase_detail_lbl.set_xalign(0.0);
+    phase_detail_lbl.set_wrap(true);
+
+    progress_card.append(&phase_hdr);
+    progress_card.append(&overlay_progress);
+    progress_card.append(&phase_detail_lbl);
+    overlay_stack.add_named(&progress_card, Some("progress"));
+
+    // --- Overlay View 2: Error (Render Error or Share Upload Error + Retry / Import OAuth JSON) ---
+    let error_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    error_card.add_css_class("openscreen-card-danger");
+    let err_title_lbl = gtk4::Label::new(Some(if fr {
+        "L'export a échoué"
+    } else {
+        "Export failed"
+    }));
+    err_title_lbl.add_css_class("heading");
+    err_title_lbl.set_xalign(0.0);
+    let err_msg_lbl = gtk4::Label::new(None);
+    err_msg_lbl.add_css_class("caption");
+    err_msg_lbl.set_xalign(0.0);
+    err_msg_lbl.set_wrap(true);
+    err_msg_lbl.set_selectable(true);
+
+    let err_actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let retry_share_btn = gtk4::Button::with_label(if fr { "Réessayer" } else { "Retry" });
+    retry_share_btn.add_css_class("openscreen-export-btn");
+    retry_share_btn.set_visible(false);
+    let import_oauth_btn = gtk4::Button::with_label(if fr {
+        "Importer JSON OAuth…"
+    } else {
+        "Import OAuth JSON…"
+    });
+    import_oauth_btn.add_css_class("openscreen-seg-btn");
+    import_oauth_btn.set_visible(false);
+    err_actions_row.append(&retry_share_btn);
+    err_actions_row.append(&import_oauth_btn);
+
+    error_card.append(&err_title_lbl);
+    error_card.append(&err_msg_lbl);
+    error_card.append(&err_actions_row);
+    overlay_stack.add_named(&error_card, Some("error"));
+
+    // Shared mutable state for active overlay result actions
     let last_exported_path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
-    let done_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    done_card.add_css_class("openscreen-export-done-card");
-    done_card.set_visible(false);
+    let last_shared_url: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let active_share_target: Rc<RefCell<Option<(ShareProvider, PathBuf)>>> =
+        Rc::new(RefCell::new(None));
 
-    let done_title_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    done_title_row.append(&lucide_image(
+    // --- Overlay View 3a: Drive / YouTube Result Card ---
+    let share_done_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    share_done_card.add_css_class("openscreen-export-done-card");
+    let share_done_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    share_done_hdr.append(&lucide_image(
         VectorIcon::Check,
         16,
         crate::theme::BRAND_HEX,
         "emblem-ok-symbolic",
     ));
-    let done_title_lbl = gtk4::Label::new(Some(&catalog.t_or(
+    let share_done_title = gtk4::Label::new(Some(if fr {
+        "✓ Lien copié dans le presse-papiers"
+    } else {
+        "✓ Link copied to clipboard"
+    }));
+    share_done_title.add_css_class("heading");
+    share_done_title.set_xalign(0.0);
+    share_done_title.set_hexpand(true);
+    let share_meta_lbl = gtk4::Label::new(None);
+    share_meta_lbl.add_css_class("caption");
+    share_meta_lbl.add_css_class("openscreen-muted");
+    share_meta_lbl.set_xalign(1.0);
+    share_done_hdr.append(&share_done_title);
+    share_done_hdr.append(&share_meta_lbl);
+    share_done_card.append(&share_done_hdr);
+
+    let share_url_lbl = gtk4::Label::new(None);
+    share_url_lbl.set_widget_name("export-share-url-label");
+    share_url_lbl.add_css_class("caption");
+    share_url_lbl.add_css_class("monospace");
+    share_url_lbl.set_xalign(0.0);
+    share_url_lbl.set_wrap(true);
+    share_url_lbl.set_selectable(true);
+    share_done_card.append(&share_url_lbl);
+
+    let share_actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let copy_link_default = if fr { "Copier le lien" } else { "Copy link" };
+    let copy_link_copied = if fr {
+        "✓ Lien copié !"
+    } else {
+        "✓ Link copied!"
+    };
+    let copy_link_btn = gtk4::Button::with_label(copy_link_default);
+    copy_link_btn.set_widget_name("export-copy-link-btn");
+    copy_link_btn.add_css_class("openscreen-seg-btn");
+    {
+        let url_ref = Rc::clone(&last_shared_url);
+        let btn_w = copy_link_btn.downgrade();
+        copy_link_btn.connect_clicked(move |_| {
+            if let Some(ref url) = *url_ref.borrow() {
+                if copy_to_clipboard(url) {
+                    if let Some(b) = btn_w.upgrade() {
+                        b.set_label(copy_link_copied);
+                    }
+                    let btn_reset = btn_w.clone();
+                    gtk4::glib::timeout_add_local_once(Duration::from_millis(1800), move || {
+                        if let Some(b) = btn_reset.upgrade() {
+                            b.set_label(copy_link_default);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    let open_link_btn = gtk4::Button::with_label(if fr {
+        "Ouvrir le lien"
+    } else {
+        "Open link"
+    });
+    open_link_btn.set_widget_name("export-open-link-btn");
+    open_link_btn.add_css_class("openscreen-export-btn");
+    {
+        let url_ref = Rc::clone(&last_shared_url);
+        open_link_btn.connect_clicked(move |btn| {
+            if let Some(ref url) = *url_ref.borrow() {
+                let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+                open_external_url_with_fallback(parent.as_ref(), url);
+            }
+        });
+    }
+    share_actions_row.append(&copy_link_btn);
+    share_actions_row.append(&open_link_btn);
+    share_done_card.append(&share_actions_row);
+    overlay_stack.add_named(&share_done_card, Some("result_share"));
+
+    // --- Overlay View 3b: Copy (Ctrl+V) Result Card ---
+    let copy_done_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    copy_done_card.add_css_class("openscreen-export-done-card");
+    let copy_done_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    copy_done_hdr.append(&lucide_image(
+        VectorIcon::Check,
+        16,
+        crate::theme::BRAND_HEX,
+        "emblem-ok-symbolic",
+    ));
+    let copy_done_title = gtk4::Label::new(Some(if fr {
+        "Vidéo copiée dans le presse-papiers"
+    } else {
+        "Video copied to clipboard"
+    }));
+    copy_done_title.add_css_class("heading");
+    copy_done_title.set_xalign(0.0);
+    copy_done_title.set_hexpand(true);
+    let copy_meta_lbl = gtk4::Label::new(None);
+    copy_meta_lbl.add_css_class("caption");
+    copy_meta_lbl.add_css_class("openscreen-muted");
+    copy_meta_lbl.set_xalign(1.0);
+    copy_done_hdr.append(&copy_done_title);
+    copy_done_hdr.append(&copy_meta_lbl);
+    copy_done_card.append(&copy_done_hdr);
+
+    let copy_done_sub = gtk4::Label::new(Some(if fr {
+        "Prêt à coller (Ctrl+V) dans Slack, Discord, Mail, GitHub…"
+    } else {
+        "Ready to paste (Ctrl+V) into Slack, Discord, Mail, GitHub…"
+    }));
+    copy_done_sub.add_css_class("caption");
+    copy_done_sub.set_xalign(0.0);
+    copy_done_sub.set_wrap(true);
+    copy_done_card.append(&copy_done_sub);
+
+    let copy_done_path_lbl = gtk4::Label::new(None);
+    copy_done_path_lbl.add_css_class("caption");
+    copy_done_path_lbl.add_css_class("monospace");
+    copy_done_path_lbl.add_css_class("openscreen-muted");
+    copy_done_path_lbl.set_xalign(0.0);
+    copy_done_path_lbl.set_wrap(true);
+    copy_done_path_lbl.set_selectable(true);
+    copy_done_card.append(&copy_done_path_lbl);
+
+    let copy_done_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let copy_again_default = if fr {
+        "Copier à nouveau (Ctrl+V)"
+    } else {
+        "Copy again (Ctrl+V)"
+    };
+    let copy_again_copied = if fr {
+        "✓ Copié ! (Ctrl+V)"
+    } else {
+        "✓ Copied! (Ctrl+V)"
+    };
+    let copy_again_btn = gtk4::Button::with_label(copy_again_default);
+    copy_again_btn.set_widget_name("export-copy-again-btn");
+    copy_again_btn.add_css_class("openscreen-export-btn");
+    {
+        let lp = Rc::clone(&last_exported_path);
+        let btn_w = copy_again_btn.downgrade();
+        let title_w = copy_done_title.downgrade();
+        let sub_w = copy_done_sub.downgrade();
+        copy_again_btn.connect_clicked(move |_| {
+            if let Some(ref p) = *lp.borrow() {
+                if copy_file_to_clipboard(p) {
+                    if let Some(t) = title_w.upgrade() {
+                        t.set_text(if fr {
+                            "Vidéo copiée dans le presse-papiers"
+                        } else {
+                            "Video copied to clipboard"
+                        });
+                    }
+                    if let Some(s) = sub_w.upgrade() {
+                        s.set_text(if fr {
+                            "Prêt à coller (Ctrl+V) dans Slack, Discord, Mail, GitHub…"
+                        } else {
+                            "Ready to paste (Ctrl+V) into Slack, Discord, Mail, GitHub…"
+                        });
+                    }
+                    if let Some(b) = btn_w.upgrade() {
+                        b.set_label(copy_again_copied);
+                    }
+                    let btn_reset = btn_w.clone();
+                    gtk4::glib::timeout_add_local_once(Duration::from_millis(1800), move || {
+                        if let Some(b) = btn_reset.upgrade() {
+                            b.set_label(copy_again_default);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    let copy_reveal_btn = gtk4::Button::with_label(&catalog.t_or(
+        "editor.exportDialog.showInFolder",
+        if fr {
+            "Afficher dans le dossier"
+        } else {
+            "Show in folder"
+        },
+    ));
+    copy_reveal_btn.add_css_class("openscreen-seg-btn");
+    {
+        let lp = Rc::clone(&last_exported_path);
+        copy_reveal_btn.connect_clicked(move |_| {
+            if let Some(ref p) = *lp.borrow() {
+                reveal_file_in_folder(p);
+            }
+        });
+    }
+    copy_done_actions.append(&copy_again_btn);
+    copy_done_actions.append(&copy_reveal_btn);
+    copy_done_card.append(&copy_done_actions);
+    overlay_stack.add_named(&copy_done_card, Some("result_copy"));
+
+    // --- Overlay View 3c: Local Export MP4/GIF Result Card (`dlg.export.post_actions` + `dlg.export.copy_video`) ---
+    let local_done_wrap = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    let local_done_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    local_done_card.add_css_class("openscreen-export-done-card");
+
+    let local_done_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    local_done_hdr.append(&lucide_image(
+        VectorIcon::Check,
+        16,
+        crate::theme::BRAND_HEX,
+        "emblem-ok-symbolic",
+    ));
+    let local_done_title_lbl = gtk4::Label::new(Some(&catalog.t_or(
         "editor.exportDialog.exportedVideo",
         if fr {
             "Vidéo exportée"
@@ -1043,26 +1477,71 @@ pub fn build_export_dialog_with_options(
             "Video exported"
         },
     )));
-    done_title_lbl.add_css_class("heading");
-    done_title_lbl.set_xalign(0.0);
-    done_title_row.append(&done_title_lbl);
-    done_card.append(&done_title_row);
+    local_done_title_lbl.add_css_class("heading");
+    local_done_title_lbl.set_xalign(0.0);
+    local_done_title_lbl.set_hexpand(true);
+    let local_done_recap_lbl = gtk4::Label::new(None);
+    local_done_recap_lbl.add_css_class("caption");
+    local_done_recap_lbl.add_css_class("openscreen-muted");
+    local_done_recap_lbl.set_xalign(1.0);
+    local_done_hdr.append(&local_done_title_lbl);
+    local_done_hdr.append(&local_done_recap_lbl);
+    local_done_card.append(&local_done_hdr);
 
-    let done_recap_lbl = gtk4::Label::new(None);
-    done_recap_lbl.add_css_class("caption");
-    done_recap_lbl.set_xalign(0.0);
-    done_card.append(&done_recap_lbl);
+    let local_done_path_lbl = gtk4::Label::new(None);
+    local_done_path_lbl.add_css_class("caption");
+    local_done_path_lbl.add_css_class("monospace");
+    local_done_path_lbl.add_css_class("openscreen-muted");
+    local_done_path_lbl.set_xalign(0.0);
+    local_done_path_lbl.set_wrap(true);
+    local_done_path_lbl.set_selectable(true);
+    local_done_card.append(&local_done_path_lbl);
 
-    let done_path_lbl = gtk4::Label::new(None);
-    done_path_lbl.add_css_class("caption");
-    done_path_lbl.add_css_class("monospace");
-    done_path_lbl.add_css_class("openscreen-muted");
-    done_path_lbl.set_xalign(0.0);
-    done_path_lbl.set_wrap(true);
-    done_path_lbl.set_selectable(true);
-    done_card.append(&done_path_lbl);
+    let local_actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
 
-    let post_actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let copy_video_default = if fr {
+        "Copier la vidéo (Ctrl+V)"
+    } else {
+        "Copy video (Ctrl+V)"
+    };
+    let copy_video_copied = if fr {
+        "Vidéo copiée ✓"
+    } else {
+        "Video copied ✓"
+    };
+    let copy_video_btn = gtk4::Button::new();
+    copy_video_btn.set_widget_name("export-copy-video-btn");
+    copy_video_btn.add_css_class("openscreen-export-btn");
+    copy_video_btn.set_tooltip_text(Some(copy_video_default));
+    let copy_video_lbl = gtk4::Label::new(Some(copy_video_default));
+    let copy_video_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    copy_video_box.append(&lucide_image(
+        VectorIcon::Film,
+        14,
+        "#0a0d12",
+        "edit-copy-symbolic",
+    ));
+    copy_video_box.append(&copy_video_lbl);
+    copy_video_btn.set_child(Some(&copy_video_box));
+    {
+        let lp = Rc::clone(&last_exported_path);
+        let lbl_w = copy_video_lbl.downgrade();
+        copy_video_btn.connect_clicked(move |_| {
+            if let Some(ref p) = *lp.borrow() {
+                if copy_file_to_clipboard(p) {
+                    if let Some(l) = lbl_w.upgrade() {
+                        l.set_text(copy_video_copied);
+                    }
+                    let lbl_reset = lbl_w.clone();
+                    gtk4::glib::timeout_add_local_once(Duration::from_millis(1800), move || {
+                        if let Some(l) = lbl_reset.upgrade() {
+                            l.set_text(copy_video_default);
+                        }
+                    });
+                }
+            }
+        });
+    }
 
     let reveal_btn = gtk4::Button::new();
     reveal_btn.add_css_class("openscreen-seg-btn");
@@ -1073,14 +1552,11 @@ pub fn build_export_dialog_with_options(
         crate::theme::BRAND_HEX,
         "folder-open-symbolic",
     ));
-    rev_box.append(&gtk4::Label::new(Some(&catalog.t_or(
-        "editor.exportDialog.showInFolder",
-        if fr {
-            "Afficher dans le dossier"
-        } else {
-            "Show in folder"
-        },
-    ))));
+    rev_box.append(&gtk4::Label::new(Some(if fr {
+        "Dossier"
+    } else {
+        "Reveal in folder"
+    })));
     reveal_btn.set_child(Some(&rev_box));
     {
         let lp = Rc::clone(&last_exported_path);
@@ -1104,7 +1580,7 @@ pub fn build_export_dialog_with_options(
         if fr {
             "Chemin copié"
         } else {
-            "File path copied to clipboard"
+            "Path copied"
         },
     );
     let copy_path_btn = gtk4::Button::new();
@@ -1145,17 +1621,17 @@ pub fn build_export_dialog_with_options(
     }
 
     let open_file_btn = gtk4::Button::new();
-    open_file_btn.add_css_class("openscreen-export-btn");
+    open_file_btn.add_css_class("openscreen-seg-btn");
     let open_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     open_box.append(&lucide_image(
         VectorIcon::Play,
         14,
-        "#0a0d12",
+        crate::theme::BRAND_HEX,
         "media-playback-start-symbolic",
     ));
     open_box.append(&gtk4::Label::new(Some(&catalog.t_or(
-        "editor.exportDialog.openFile",
-        if fr { "Ouvrir le fichier" } else { "Open File" },
+        "common.actions.open",
+        if fr { "Ouvrir" } else { "Open" },
     ))));
     open_file_btn.set_child(Some(&open_box));
     {
@@ -1167,50 +1643,14 @@ pub fn build_export_dialog_with_options(
         });
     }
 
-    post_actions_row.append(&reveal_btn);
-    post_actions_row.append(&copy_path_btn);
-    post_actions_row.append(&open_file_btn);
-    done_card.append(&post_actions_row);
+    local_actions_row.append(&copy_video_btn);
+    local_actions_row.append(&reveal_btn);
+    local_actions_row.append(&copy_path_btn);
+    local_actions_row.append(&open_file_btn);
+    local_done_card.append(&local_actions_row);
+    local_done_wrap.append(&local_done_card);
 
-    // Optional "Share on X" action (`dlg.export.share_on_x`, `#1702`):
-    // Shown ONLY when the completed export actually included the "Made with OpenScreen" credit.
-    let share_x_label = catalog.t_or(
-        "editor.exportDialog.shareOnX",
-        if fr { "Partager sur X" } else { "Share on X" },
-    );
-    let share_x_btn = gtk4::Button::new();
-    share_x_btn.set_widget_name("export-share-on-x-btn");
-    share_x_btn.add_css_class("openscreen-seg-btn");
-    share_x_btn.set_halign(gtk4::Align::Start);
-    share_x_btn.set_tooltip_text(Some(&share_x_label));
-    let share_x_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    share_x_box.append(&lucide_image(
-        VectorIcon::Send,
-        14,
-        crate::theme::BRAND_HEX,
-        "mail-send-symbolic",
-    ));
-    share_x_box.append(&gtk4::Label::new(Some(&share_x_label)));
-    share_x_btn.set_child(Some(&share_x_box));
-    share_x_btn.set_visible(false);
-    share_x_btn.connect_clicked(|btn| {
-        let url = openscreen_core::export::made_with_share_url();
-        let url_fb = url.clone();
-        let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
-        gtk4::UriLauncher::new(&url).launch(
-            parent.as_ref(),
-            gtk4::gio::Cancellable::NONE,
-            move |res| {
-                if res.is_err() {
-                    open_external_url_xdg(&url_fb);
-                }
-            },
-        );
-    });
-    done_card.append(&share_x_btn);
-
-    // First-export GitHub Star prompt (`electron/star-prompt.ts` + `ExportDialog.tsx:886-929`)
-    let star_cfg_dir = config_dir;
+    // First-export GitHub Star prompt (`electron/star-prompt.ts`)
     let star_prompt_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     star_prompt_box.add_css_class("openscreen-star-prompt-card");
     star_prompt_box.set_visible(false);
@@ -1249,7 +1689,7 @@ pub fn build_export_dialog_with_options(
     star_github_btn.set_child(Some(&star_inner));
     {
         let box_ref = star_prompt_box.clone();
-        let cfg_ref = star_cfg_dir.clone();
+        let cfg_ref = config_dir.clone();
         star_github_btn.connect_clicked(move |_| {
             open_external_url_xdg(OPENSCREEN_REPO_URL);
             dismiss_star_prompt(&cfg_ref);
@@ -1264,7 +1704,7 @@ pub fn build_export_dialog_with_options(
     star_no_thanks_btn.add_css_class("flat");
     {
         let box_ref = star_prompt_box.clone();
-        let cfg_ref = star_cfg_dir.clone();
+        let cfg_ref = config_dir.clone();
         star_no_thanks_btn.connect_clicked(move |_| {
             dismiss_star_prompt(&cfg_ref);
             box_ref.set_visible(false);
@@ -1273,144 +1713,336 @@ pub fn build_export_dialog_with_options(
     star_actions.append(&star_github_btn);
     star_actions.append(&star_no_thanks_btn);
     star_prompt_box.append(&star_actions);
-    done_card.append(&star_prompt_box);
+    local_done_wrap.append(&star_prompt_box);
+    overlay_stack.add_named(&local_done_wrap, Some("result_local"));
 
-    let done_scroll = gtk4::ScrolledWindow::new();
-    done_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
-    done_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
-    done_scroll.set_propagate_natural_height(false);
-    done_scroll.set_min_content_height(0);
-    done_scroll.set_vexpand(true);
-    done_scroll.set_child(Some(&done_card));
-    export_body_stack.add_named(&done_scroll, Some("done"));
-    export_body_stack.set_visible_child_name("form");
+    overlay_inner.append(&overlay_stack);
 
-    content.append(&progress_box);
-    content.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    // Floating overlay footer: right-aligned `Cancel` (while busy) OR `Done` / `Close` (when finished)
+    let overlay_footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    overlay_footer.set_halign(gtk4::Align::End);
+    let overlay_cancel_btn = gtk4::Button::with_label(&cancel_label_str);
+    overlay_cancel_btn.add_css_class("openscreen-seg-btn");
+    overlay_cancel_btn.set_visible(false);
+    let overlay_done_btn = gtk4::Button::with_label(&done_close_label_str);
+    overlay_done_btn.add_css_class("openscreen-export-btn");
+    overlay_done_btn.set_visible(false);
+    overlay_footer.append(&overlay_cancel_btn);
+    overlay_footer.append(&overlay_done_btn);
+    overlay_inner.append(&overlay_footer);
 
-    let actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-    actions_row.set_halign(gtk4::Align::End);
-    let cancel_label_str = catalog.t_or("editor.exportDialog.cancel", "Cancel");
-    let done_close_label_str = catalog.t_or("common.actions.done", if fr { "Terminé" } else { "Done" });
-    let export_again_label_str = catalog.t_or(
-        "editor.exportDialog.exportAgain",
-        if fr { "Exporter à nouveau" } else { "Export again" },
-    );
-    let showing_done_view = Rc::new(Cell::new(false));
-    let cancel_btn = gtk4::Button::with_label(&cancel_label_str);
-    cancel_btn.add_css_class("openscreen-seg-btn");
-    let start_btn = gtk4::Button::new();
-    start_btn.add_css_class("openscreen-export-btn");
-    let exp_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    exp_box.append(&lucide_image(
-        VectorIcon::Download,
-        15,
-        "#0a0d12",
-        "document-save-symbolic",
-    ));
-    let mp4_cta = catalog.t_or("editor.exportDialog.exportMp4", "Export MP4");
-    let gif_cta = catalog.t_or("editor.exportDialog.exportGif", "Export GIF");
-    let format_label = gtk4::Label::new(Some(if gif_btn.is_active() {
-        &gif_cta
-    } else {
-        &mp4_cta
-    }));
-    exp_box.append(&format_label);
-    {
-        let target = destination.clone();
+    overlay_card.append(&overlay_inner);
+    overlay_center.append(&overlay_card);
+    overlay_scrim.append(&overlay_center);
+    root_overlay.add_overlay(&overlay_scrim);
+
+    // =========================================================================
+    // Smart-cache sync & live control bindings
+    // =========================================================================
+    let export_busy = Rc::new(Cell::new(false));
+    let share_busy = Rc::new(Cell::new(false));
+    let export_cancel = Arc::new(AtomicBool::new(false));
+    let share_cancel = Arc::new(AtomicBool::new(false));
+
+    let sync_state_from_widgets: VoidCallback = {
+        let st_ref = Rc::clone(&export_state);
+        let gif_r = gif_btn.clone();
+        let hevc_r = codec_hevc.clone();
+        let q720_r = q720.clone();
+        let qsrc_r = qsrc.clone();
+        let f24_r = f24.clone();
+        let f30_r = f30.clone();
+        let gf15_r = gf15.clone();
+        let gf25_r = gf25.clone();
+        let gf30_r = gf30.clone();
+        let gs_s = gs_small.clone();
+        let gs_l = gs_large.clone();
+        let gs_o = gs_orig.clone();
+        let gl_sw = gif_loop_sw.clone();
+        let cr_sw = made_with_credit_sw.clone();
+        Rc::new(move || {
+            let mut st = st_ref.borrow_mut();
+            st.format = if gif_r.is_active() {
+                ExportFormat::Gif
+            } else {
+                ExportFormat::Mp4
+            };
+            st.codec = if hevc_available && hevc_r.is_active() {
+                UiVideoCodec::Hevc
+            } else {
+                UiVideoCodec::H264
+            };
+            st.quality = if q720_r.is_active() {
+                UiExportQuality::P720
+            } else if qsrc_r.is_active() {
+                UiExportQuality::Source
+            } else {
+                UiExportQuality::P1080
+            };
+            st.fps = if f24_r.is_active() {
+                24
+            } else if f30_r.is_active() {
+                30
+            } else {
+                60
+            };
+            st.gif_fps = if gf15_r.is_active() {
+                15
+            } else if gf25_r.is_active() {
+                25
+            } else if gf30_r.is_active() {
+                30
+            } else {
+                20
+            };
+            st.gif_size = if gs_s.is_active() {
+                UiGifSize::Small
+            } else if gs_l.is_active() {
+                UiGifSize::Large
+            } else if gs_o.is_active() {
+                UiGifSize::Original
+            } else {
+                UiGifSize::Medium
+            };
+            st.gif_loop = gl_sw.is_active();
+            st.export_credit = cr_sw.is_active();
+        })
+    };
+
+    let refresh_smart_cache: VoidCallback = {
+        let sync_fn = Rc::clone(&sync_state_from_widgets);
+        let st_ref = Rc::clone(&export_state);
+        let doc_ref = Rc::clone(&doc);
         let stack_ref = options_stack.clone();
+        let gif_r = gif_btn.clone();
+        let yt_btn = youtube_action_btn.clone();
         let fl = format_label.clone();
         let mp4_s = mp4_cta.clone();
         let gif_s = gif_cta.clone();
-        gif_btn.connect_toggled(move |b| {
-            let is_gif = b.is_active();
+        let banner = smart_cache_banner.clone();
+        let banner_lbl = smart_cache_lbl.clone();
+        Rc::new(move || {
+            sync_fn();
+            let is_gif = gif_r.is_active();
             stack_ref.set_visible_child_name(if is_gif { "gif" } else { "mp4" });
-            let ext = if is_gif { "gif" } else { "mp4" };
-            target.set_text(
-                &PathBuf::from(target.text().as_str())
-                    .with_extension(ext)
-                    .to_string_lossy(),
-            );
+            yt_btn.set_visible(is_youtube_share_enabled() && !is_gif);
             fl.set_text(if is_gif { &gif_s } else { &mp4_s });
-        });
-    }
-    start_btn.set_child(Some(&exp_box));
-    actions_row.append(&cancel_btn);
-    actions_row.append(&start_btn);
 
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    let cancel_on_close = cancel_flag.clone();
-    dialog.connect_closed(move |_| cancel_on_close.store(true, Ordering::Relaxed));
-    {
-        let c_flag = Arc::clone(&cancel_flag);
-        let d_ref = dialog.clone();
-        cancel_btn.connect_clicked(move |_| {
-            c_flag.store(true, Ordering::Relaxed);
-            d_ref.close();
-        });
-    }
-
-    // Escape closes Export modal cleanly before, during, and after Export Complete
-    {
-        let c_flag = Arc::clone(&cancel_flag);
-        let d_weak = dialog.downgrade();
-        let esc = gtk4::EventControllerKey::new();
-        esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        esc.connect_key_pressed(move |_, keyval, _, _| {
-            if keyval == gdk::Key::Escape {
-                c_flag.store(true, Ordering::Relaxed);
-                if let Some(d) = d_weak.upgrade() {
-                    d.close();
-                }
-                return gtk4::glib::Propagation::Stop;
+            let d = doc_ref.borrow();
+            let st = st_ref.borrow();
+            let can_reuse = st.can_reuse_render(&d);
+            if can_reuse {
+                let badge = st.current_render_fingerprint(&d).summary_badge(fr);
+                banner_lbl.set_text(&if fr {
+                    format!(
+                        "Rendu identique prêt ({badge}) — partage instantané sans ré-encoder"
+                    )
+                } else {
+                    format!(
+                        "Matching render already ready ({badge}) — skips re-rendering"
+                    )
+                });
             }
-            gtk4::glib::Propagation::Proceed
+            banner.set_visible(can_reuse);
+        })
+    };
+
+    // Wire live smart-cache invalidation onto every configuration control
+    for toggle in [
+        &mp4_btn,
+        &gif_btn,
+        &q720,
+        &q1080,
+        &qsrc,
+        &f24,
+        &f30,
+        &f60,
+        &codec_h264,
+        &codec_hevc,
+        &gf15,
+        &gf20,
+        &gf25,
+        &gf30,
+        &gs_small,
+        &gs_med,
+        &gs_large,
+        &gs_orig,
+    ] {
+        let refresh = Rc::clone(&refresh_smart_cache);
+        toggle.connect_toggled(move |b| {
+            if b.is_active() {
+                refresh();
+            }
         });
-        dialog.add_controller(esc);
+    }
+    {
+        let refresh = Rc::clone(&refresh_smart_cache);
+        gif_loop_sw.connect_active_notify(move |_| refresh());
+    }
+    {
+        let st_c = Rc::clone(&export_state);
+        let cfg_c = config_dir.clone();
+        let cb_c = on_export_credit_changed.clone();
+        let refresh = Rc::clone(&refresh_smart_cache);
+        made_with_credit_sw.connect_active_notify(move |sw| {
+            let active = sw.is_active();
+            st_c.borrow_mut().export_credit = active;
+            let mut persisted = load_persisted_settings(&cfg_c);
+            persisted.export_credit = active;
+            let _ = save_persisted_settings(&cfg_c, &persisted);
+            if let Some(ref cb) = cb_c {
+                cb(active);
+            }
+            refresh();
+        });
+    }
+    refresh_smart_cache();
+
+    // =========================================================================
+    // Floating overlay helpers: Dismiss, Copy Done, Local Done, Error, Share Upload, Render
+    // =========================================================================
+    let hide_overlay: VoidCallback = {
+        let scrim = overlay_scrim.clone();
+        let refresh = Rc::clone(&refresh_smart_cache);
+        let exp_b = Rc::clone(&export_busy);
+        let sh_b = Rc::clone(&share_busy);
+        Rc::new(move || {
+            if exp_b.get() || sh_b.get() {
+                return;
+            }
+            scrim.set_visible(false);
+            refresh();
+        })
+    };
+    {
+        let hide = Rc::clone(&hide_overlay);
+        overlay_close_btn.connect_clicked(move |_| hide());
+    }
+    {
+        let hide = Rc::clone(&hide_overlay);
+        overlay_done_btn.connect_clicked(move |_| hide());
+    }
+    {
+        let ec = Arc::clone(&export_cancel);
+        let sc = Arc::clone(&share_cancel);
+        let status_l = phase_status_lbl.clone();
+        overlay_cancel_btn.connect_clicked(move |_| {
+            ec.store(true, Ordering::Release);
+            sc.store(true, Ordering::Release);
+            status_l.set_text(if fr { "Annulation…" } else { "Cancelling…" });
+        });
     }
 
-    {
-        let st_ref = Rc::clone(&export_state);
-        let doc_ref = Rc::clone(&doc);
-        let gif_ref = gif_btn.clone();
-        let hevc_ref = codec_hevc.clone();
-        let confirmed_overwrite: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
-        let q720_ref = q720.clone();
-        let qsrc_ref = qsrc.clone();
-        let sum_ref = summary_label.clone();
-        let prog_box_ref = progress_box.clone();
-        let prog_ref = progress.clone();
-        let prog_status_ref = progress_status_lbl.clone();
-        let prog_pct_ref = progress_pct_lbl.clone();
-        let done_card_ref = done_card.clone();
-        let done_recap_ref = done_recap_lbl.clone();
-        let done_path_ref = done_path_lbl.clone();
-        let body_stack_ref = export_body_stack.clone();
-        let done_view_ref = Rc::clone(&showing_done_view);
-        let fmt_lbl_ref = format_label.clone();
-        let gif_cta_ref = gif_cta.clone();
-        let mp4_cta_ref = mp4_cta.clone();
-        let cancel_lbl_ref = cancel_label_str.clone();
-        let done_close_ref = done_close_label_str.clone();
-        let export_again_ref = export_again_label_str.clone();
-        let star_box_ref = star_prompt_box.clone();
-        let star_cfg_ref = star_cfg_dir.clone();
-        let credit_sw_ref = made_with_credit_sw.clone();
-        let share_x_ref = share_x_btn.clone();
-        let last_path_ref = Rc::clone(&last_exported_path);
-        let start_ref = start_btn.clone();
-        let cancel_ref = cancel_btn.clone();
-        let c_flag = Arc::clone(&cancel_flag);
-        let export_hook = on_export_active.clone();
-        let cancelled_msg = catalog.t_or("editor.export.canceled", "Export cancelled.");
-        let complete_prefix = catalog.t_or(
-            "editor.exportDialog.exportedVideo",
-            if fr {
-                "Vidéo exportée"
-            } else {
-                "Video exported"
-            },
+    type ErrorOverlayCallback = Rc<dyn Fn(&str, &str, bool, bool)>;
+    let show_error_overlay: ErrorOverlayCallback = {
+        let scrim = overlay_scrim.clone();
+        let stack = overlay_stack.clone();
+        let ov_title = overlay_title_lbl.clone();
+        let ov_close = overlay_close_btn.clone();
+        let ov_cancel = overlay_cancel_btn.clone();
+        let ov_done = overlay_done_btn.clone();
+        let e_title = err_title_lbl.clone();
+        let e_msg = err_msg_lbl.clone();
+        let retry_b = retry_share_btn.clone();
+        let import_b = import_oauth_btn.clone();
+        let close_lbl = close_err_label_str.clone();
+        Rc::new(move |heading: &str, msg: &str, show_retry: bool, show_import: bool| {
+            ov_title.set_text(heading);
+            e_title.set_text(heading);
+            e_msg.set_text(msg);
+            retry_b.set_visible(show_retry);
+            import_b.set_visible(show_import);
+            ov_close.set_visible(true);
+            ov_cancel.set_visible(false);
+            ov_done.set_label(&close_lbl);
+            ov_done.remove_css_class("openscreen-export-btn");
+            ov_done.add_css_class("openscreen-seg-btn");
+            ov_done.set_visible(true);
+            stack.set_visible_child_name("error");
+            scrim.set_visible(true);
+        })
+    };
+
+    let show_copy_done_overlay: Rc<dyn Fn(PathBuf, f64)> = {
+        let scrim = overlay_scrim.clone();
+        let stack = overlay_stack.clone();
+        let ov_title = overlay_title_lbl.clone();
+        let ov_close = overlay_close_btn.clone();
+        let ov_cancel = overlay_cancel_btn.clone();
+        let ov_done = overlay_done_btn.clone();
+        let copy_title_l = copy_done_title.clone();
+        let copy_sub_l = copy_done_sub.clone();
+        let meta_l = copy_meta_lbl.clone();
+        let path_l = copy_done_path_lbl.clone();
+        let lp_ref = Rc::clone(&last_exported_path);
+        let saved_to_prefix = catalog.t_or(
+            "editor.exportDialog.savedTo",
+            if fr { "Enregistré dans" } else { "Saved to" },
         );
+        let done_lbl = done_close_label_str.clone();
+        Rc::new(move |path: PathBuf, video_duration_s: f64| {
+            let copied_ok = copy_file_to_clipboard(&path);
+            *lp_ref.borrow_mut() = Some(path.clone());
+            if copied_ok {
+                copy_title_l.set_text(if fr {
+                    "Vidéo copiée dans le presse-papiers"
+                } else {
+                    "Video copied to clipboard"
+                });
+                copy_sub_l.set_text(if fr {
+                    "Prêt à coller (Ctrl+V) dans Slack, Discord, Mail, GitHub…"
+                } else {
+                    "Ready to paste (Ctrl+V) into Slack, Discord, Mail, GitHub…"
+                });
+            } else {
+                copy_title_l.set_text(if fr {
+                    "Copie dans le presse-papiers impossible"
+                } else {
+                    "Clipboard copy failed"
+                });
+                copy_sub_l.set_text(if fr {
+                    "Fichier prêt, mais le presse-papiers n'est pas disponible — cliquez sur Copier à nouveau."
+                } else {
+                    "File is ready, but the clipboard is unavailable — click Copy again."
+                });
+            }
+            let file_size = std::fs::metadata(&path).ok().map(|m| m.len());
+            let hms = format_hms(video_duration_s);
+            let meta = match file_size.filter(|&sz| sz > 0) {
+                Some(sz) => format!("{hms} · {}", format_export_file_size(sz)),
+                None => hms,
+            };
+            ov_title.set_text(if fr {
+                "Copier (Ctrl+V)"
+            } else {
+                "Copy (Ctrl+V)"
+            });
+            meta_l.set_text(&meta);
+            path_l.set_text(&format!("{saved_to_prefix} {}", path.display()));
+            ov_close.set_visible(true);
+            ov_cancel.set_visible(false);
+            ov_done.set_label(&done_lbl);
+            ov_done.remove_css_class("openscreen-seg-btn");
+            ov_done.add_css_class("openscreen-export-btn");
+            ov_done.set_visible(true);
+            stack.set_visible_child_name("result_copy");
+            scrim.set_visible(true);
+        })
+    };
+
+    let show_local_done_overlay: Rc<dyn Fn(PathBuf, bool, f64, f64)> = {
+        let scrim = overlay_scrim.clone();
+        let stack = overlay_stack.clone();
+        let ov_title = overlay_title_lbl.clone();
+        let ov_close = overlay_close_btn.clone();
+        let ov_cancel = overlay_cancel_btn.clone();
+        let ov_done = overlay_done_btn.clone();
+        let title_l = local_done_title_lbl.clone();
+        let recap_l = local_done_recap_lbl.clone();
+        let path_l = local_done_path_lbl.clone();
+        let star_b = star_prompt_box.clone();
+        let cfg_r = config_dir.clone();
+        let lp_ref = Rc::clone(&last_exported_path);
         let saved_to_prefix = catalog.t_or(
             "editor.exportDialog.savedTo",
             if fr { "Enregistré dans" } else { "Saved to" },
@@ -1423,134 +2055,403 @@ pub fn build_export_dialog_with_options(
                 "of video exported in"
             },
         );
-        let failed_prefix = catalog.t_or("editor.exportDialog.exportFailed", "Export failed");
+        let exported_video_str = catalog.t_or(
+            "editor.exportDialog.exportedVideo",
+            if fr {
+                "Vidéo exportée"
+            } else {
+                "Video exported"
+            },
+        );
+        let exported_gif_str = catalog.t_or(
+            "editor.exportDialog.exportedGif",
+            if fr { "GIF exporté" } else { "GIF exported" },
+        );
+        let done_lbl = done_close_label_str.clone();
+        Rc::new(move |path: PathBuf, is_gif: bool, video_duration_s: f64, wall_s: f64| {
+            *lp_ref.borrow_mut() = Some(path.clone());
+            let file_size = std::fs::metadata(&path).ok().map(|m| m.len());
+            let recap = format_export_recap_with_size(
+                video_duration_s,
+                wall_s,
+                file_size,
+                &exported_of_phrase,
+            );
+            let done_heading = if is_gif {
+                exported_gif_str.as_str()
+            } else {
+                exported_video_str.as_str()
+            };
+            ov_title.set_text(done_heading);
+            title_l.set_text(done_heading);
+            recap_l.set_text(&recap);
+            path_l.set_text(&format!("{saved_to_prefix} {}", path.display()));
+            star_b.set_visible(record_successful_export_and_check_star_prompt(&cfg_r));
+            ov_close.set_visible(true);
+            ov_cancel.set_visible(false);
+            ov_done.set_label(&done_lbl);
+            ov_done.remove_css_class("openscreen-seg-btn");
+            ov_done.add_css_class("openscreen-export-btn");
+            ov_done.set_visible(true);
+            stack.set_visible_child_name("result_local");
+            scrim.set_visible(true);
+        })
+    };
 
-        start_btn.connect_clicked(move |_| {
-            if done_view_ref.replace(false) {
-                body_stack_ref.set_visible_child_name("form");
-                done_card_ref.set_visible(false);
-                share_x_ref.set_visible(false);
-                star_box_ref.set_visible(false);
-                prog_box_ref.set_visible(false);
-                sum_ref.set_visible(false);
-                cancel_ref.set_label(&cancel_lbl_ref);
-                fmt_lbl_ref.set_text(if gif_ref.is_active() {
-                    &gif_cta_ref
+    let start_share_upload: Rc<dyn Fn(ShareProvider, PathBuf)> = {
+        let doc_ref = Rc::clone(&doc);
+        let vault_ref = Rc::clone(&vault);
+        let cfg_ref = config_dir.clone();
+        let scrim = overlay_scrim.clone();
+        let stack = overlay_stack.clone();
+        let ov_title = overlay_title_lbl.clone();
+        let ov_close = overlay_close_btn.clone();
+        let ov_cancel = overlay_cancel_btn.clone();
+        let ov_done = overlay_done_btn.clone();
+        let prog_bar = overlay_progress.clone();
+        let prog_status = phase_status_lbl.clone();
+        let prog_pct = phase_pct_lbl.clone();
+        let prog_detail = phase_detail_lbl.clone();
+        let url_lbl = share_url_lbl.clone();
+        let meta_lbl = share_meta_lbl.clone();
+        let last_url_ref = Rc::clone(&last_shared_url);
+        let target_ref = Rc::clone(&active_share_target);
+        let sh_busy = Rc::clone(&share_busy);
+        let sh_cancel = Arc::clone(&share_cancel);
+        let show_err = Rc::clone(&show_error_overlay);
+        let refresh = Rc::clone(&refresh_smart_cache);
+        let done_lbl = done_close_label_str.clone();
+        let dlg_weak = dialog.downgrade();
+
+        Rc::new(move |provider: ShareProvider, file_path: PathBuf| {
+            *target_ref.borrow_mut() = Some((provider, file_path.clone()));
+            let prov_name = provider.display_name(fr);
+
+            if resolve_google_oauth_client(&cfg_ref).is_none() {
+                let heading = if fr {
+                    format!("Configuration OAuth requise pour {prov_name}")
                 } else {
-                    &mp4_cta_ref
-                });
+                    format!("Google OAuth setup required for {prov_name}")
+                };
+                let msg = missing_google_oauth_client_message(&cfg_ref, fr);
+                show_err(&heading, &msg, true, true);
                 return;
             }
-            done_card_ref.set_visible(false);
-            share_x_ref.set_visible(false);
-            star_box_ref.set_visible(false);
-            *last_path_ref.borrow_mut() = None;
-            let (plan, saved_with_credit) = {
+
+            sh_cancel.store(false, Ordering::Release);
+            sh_busy.set(true);
+            ov_title.set_text(prov_name);
+            ov_close.set_visible(false);
+            ov_cancel.set_visible(true);
+            ov_done.set_visible(false);
+            prog_bar.set_fraction(0.15);
+            prog_pct.set_text("…");
+            prog_status.set_text(&if fr {
+                format!("Étape 2/2 · Connexion à {prov_name}…")
+            } else {
+                format!("Step 2/2 · Connecting to {prov_name}…")
+            });
+            prog_detail.set_text(if fr {
+                "Envoi direct depuis votre ordinateur — aucun serveur OpenScreen"
+            } else {
+                "Uploading directly from your computer — zero OpenScreen server"
+            });
+            stack.set_visible_child_name("progress");
+            scrim.set_visible(true);
+
+            let (title, description) = {
+                let d = doc_ref.borrow();
+                let desc = if provider == ShareProvider::YouTubeUnlisted {
+                    build_youtube_description(&d)
+                } else {
+                    String::new()
+                };
+                (d.project.title.clone(), desc)
+            };
+            let req = ShareRequest::for_file(provider, file_path, title, description);
+            let worker_vault = (*vault_ref).clone();
+            let cfg_w = cfg_ref.clone();
+            let cancel_w = Arc::clone(&sh_cancel);
+
+            enum ShareMsg {
+                Progress(ShareProgress),
+                Finished(anyhow::Result<ShareOutcome>),
+            }
+
+            let (tx, rx) = mpsc::channel::<ShareMsg>();
+            std::thread::spawn(move || {
+                let tx_p = tx.clone();
+                let endpoints = ShareEndpoints::from_env();
+                let res = publish_export(
+                    &cfg_w,
+                    &worker_vault,
+                    &req,
+                    &endpoints,
+                    open_url_in_system_browser,
+                    &cancel_w,
+                    move |prog| {
+                        let _ = tx_p.send(ShareMsg::Progress(prog));
+                    },
+                );
+                let _ = tx.send(ShareMsg::Finished(res));
+            });
+
+            let scrim_p = scrim.clone();
+            let stack_p = stack.clone();
+            let ov_title_p = ov_title.clone();
+            let ov_close_p = ov_close.clone();
+            let ov_cancel_p = ov_cancel.clone();
+            let ov_done_p = ov_done.clone();
+            let prog_bar_p = prog_bar.clone();
+            let prog_status_p = prog_status.clone();
+            let prog_pct_p = prog_pct.clone();
+            let prog_detail_p = prog_detail.clone();
+            let url_lbl_p = url_lbl.clone();
+            let meta_lbl_p = meta_lbl.clone();
+            let last_url_p = Rc::clone(&last_url_ref);
+            let sh_busy_p = Rc::clone(&sh_busy);
+            let sh_cancel_p = Arc::clone(&sh_cancel);
+            let show_err_p = Rc::clone(&show_err);
+            let refresh_p = Rc::clone(&refresh);
+            let cfg_p = cfg_ref.clone();
+            let done_lbl_p = done_lbl.clone();
+            let dw = dlg_weak.clone();
+
+            gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
+                if dw.upgrade().is_none() {
+                    sh_cancel_p.store(true, Ordering::Release);
+                    sh_busy_p.set(false);
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                loop {
+                    match rx.try_recv() {
+                        Ok(ShareMsg::Progress(ShareProgress::Authorizing)) => {
+                            prog_bar_p.set_fraction(0.20);
+                            prog_pct_p.set_text("…");
+                            prog_status_p.set_text(&if fr {
+                                format!("Étape 2/2 · Autorisez {prov_name} dans votre navigateur…")
+                            } else {
+                                format!("Step 2/2 · Sign in to {prov_name} in your browser…")
+                            });
+                        }
+                        Ok(ShareMsg::Progress(ShareProgress::Initiating)) => {
+                            prog_bar_p.set_fraction(0.25);
+                            prog_pct_p.set_text("…");
+                            prog_status_p.set_text(&if fr {
+                                format!("Étape 2/2 · Préparation de l'envoi vers {prov_name}…")
+                            } else {
+                                format!("Step 2/2 · Preparing upload to {prov_name}…")
+                            });
+                        }
+                        Ok(ShareMsg::Progress(ShareProgress::Uploading {
+                            uploaded_bytes,
+                            total_bytes,
+                        })) => {
+                            let frac = (uploaded_bytes as f64 / total_bytes.max(1) as f64)
+                                .clamp(0.0, 0.99);
+                            let pct = (frac * 100.0).round() as u8;
+                            prog_bar_p.set_fraction(frac);
+                            prog_pct_p.set_text(&format!("{pct}%"));
+                            prog_status_p.set_text(&if fr {
+                                format!("Étape 2/2 · Envoi vers {prov_name}…")
+                            } else {
+                                format!("Step 2/2 · Uploading to {prov_name}…")
+                            });
+                            prog_detail_p.set_text(&format!(
+                                "{} / {}",
+                                format_export_file_size(uploaded_bytes),
+                                format_export_file_size(total_bytes)
+                            ));
+                        }
+                        Ok(ShareMsg::Progress(ShareProgress::Finalizing)) => {
+                            prog_bar_p.set_fraction(0.99);
+                            prog_pct_p.set_text("99%");
+                            prog_status_p.set_text(&if fr {
+                                "Étape 2/2 · Création du lien partageable…".to_string()
+                            } else {
+                                "Step 2/2 · Creating shareable link…".to_string()
+                            });
+                        }
+                        Ok(ShareMsg::Finished(Ok(outcome))) => {
+                            sh_busy_p.set(false);
+                            let _ = copy_to_clipboard(&outcome.url);
+                            *last_url_p.borrow_mut() = Some(outcome.url.clone());
+                            ov_title_p.set_text(prov_name);
+                            url_lbl_p.set_text(&outcome.url);
+                            meta_lbl_p.set_text(&format_export_file_size(outcome.bytes));
+                            ov_close_p.set_visible(true);
+                            ov_cancel_p.set_visible(false);
+                            ov_done_p.set_label(&done_lbl_p);
+                            ov_done_p.remove_css_class("openscreen-seg-btn");
+                            ov_done_p.add_css_class("openscreen-export-btn");
+                            ov_done_p.set_visible(true);
+                            stack_p.set_visible_child_name("result_share");
+                            return gtk4::glib::ControlFlow::Break;
+                        }
+                        Ok(ShareMsg::Finished(Err(err))) => {
+                            sh_busy_p.set(false);
+                            if sh_cancel_p.load(Ordering::Acquire) {
+                                scrim_p.set_visible(false);
+                                refresh_p();
+                            } else {
+                                let heading = if fr {
+                                    format!("Impossible d'envoyer vers {prov_name}")
+                                } else {
+                                    format!("Couldn't upload to {prov_name}")
+                                };
+                                let missing_oauth = resolve_google_oauth_client(&cfg_p).is_none();
+                                show_err_p(&heading, &format!("{err:#}"), true, missing_oauth);
+                            }
+                            return gtk4::glib::ControlFlow::Break;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            sh_busy_p.set(false);
+                            scrim_p.set_visible(false);
+                            refresh_p();
+                            return gtk4::glib::ControlFlow::Break;
+                        }
+                    }
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        })
+    };
+
+    // Wire `Retry` and `Import OAuth JSON…` inside the floating error overlay
+    {
+        let target_ref = Rc::clone(&active_share_target);
+        let start_share = Rc::clone(&start_share_upload);
+        retry_share_btn.connect_clicked(move |_| {
+            let target = target_ref.borrow().clone();
+            if let Some((provider, path)) = target {
+                start_share(provider, path);
+            }
+        });
+    }
+    {
+        let cfg_ref = config_dir.clone();
+        let target_ref = Rc::clone(&active_share_target);
+        let start_share = Rc::clone(&start_share_upload);
+        let e_msg = err_msg_lbl.clone();
+        import_oauth_btn.connect_clicked(move |btn| {
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Google OAuth JSON"));
+            filter.add_pattern("*.json");
+            let chooser = gtk4::FileDialog::builder()
+                .title(if fr {
+                    "Sélectionner le fichier JSON OAuth Desktop Google Cloud"
+                } else {
+                    "Select Google Cloud Desktop OAuth JSON file"
+                })
+                .default_filter(&filter)
+                .build();
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let cfg_c = cfg_ref.clone();
+            let target_c = Rc::clone(&target_ref);
+            let start_c = Rc::clone(&start_share);
+            let msg_c = e_msg.clone();
+            chooser.open(parent.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
+                let Some(picked) = res.ok().and_then(|f| f.path()) else {
+                    return;
+                };
+                match import_google_oauth_client_json_file(&cfg_c, &picked) {
+                    Ok(_) => {
+                        let target = target_c.borrow().clone();
+                        if let Some((provider, path)) = target {
+                            start_c(provider, path);
+                        }
+                    }
+                    Err(err) => {
+                        msg_c.set_text(&if fr {
+                            format!("JSON OAuth invalide : {err:#}")
+                        } else {
+                            format!("Invalid Google OAuth JSON: {err:#}")
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    let start_render_for_destination: Rc<dyn Fn(ExportDestination, PathBuf)> = {
+        let st_ref = Rc::clone(&export_state);
+        let doc_ref = Rc::clone(&doc);
+        let sync_fn = Rc::clone(&sync_state_from_widgets);
+        let scrim = overlay_scrim.clone();
+        let stack = overlay_stack.clone();
+        let ov_title = overlay_title_lbl.clone();
+        let ov_close = overlay_close_btn.clone();
+        let ov_cancel = overlay_cancel_btn.clone();
+        let ov_done = overlay_done_btn.clone();
+        let prog_bar = overlay_progress.clone();
+        let prog_status = phase_status_lbl.clone();
+        let prog_pct = phase_pct_lbl.clone();
+        let prog_detail = phase_detail_lbl.clone();
+        let exp_busy = Rc::clone(&export_busy);
+        let exp_cancel = Arc::clone(&export_cancel);
+        let export_hook = on_export_active.clone();
+        let show_err = Rc::clone(&show_error_overlay);
+        let show_copy = Rc::clone(&show_copy_done_overlay);
+        let show_local = Rc::clone(&show_local_done_overlay);
+        let start_share = Rc::clone(&start_share_upload);
+        let refresh = Rc::clone(&refresh_smart_cache);
+        let failed_prefix = catalog.t_or("editor.exportDialog.exportFailed", "Export failed");
+        let dlg_weak = dialog.downgrade();
+
+        Rc::new(move |dest: ExportDestination, out_path: PathBuf| {
+            sync_fn();
+            let (plan, fingerprint, snapshot, config, is_gif) = {
+                let d = doc_ref.borrow();
                 let mut st = st_ref.borrow_mut();
-                st.format = if gif_ref.is_active() {
-                    ExportFormat::Gif
-                } else {
-                    ExportFormat::Mp4
-                };
-                st.codec = if hevc_available && hevc_ref.is_active() {
-                    UiVideoCodec::Hevc
-                } else {
-                    UiVideoCodec::H264
-                };
-                st.quality = if q720_ref.is_active() {
-                    UiExportQuality::P720
-                } else if qsrc_ref.is_active() {
-                    UiExportQuality::Source
-                } else {
-                    UiExportQuality::P1080
-                };
-                st.fps = if f24.is_active() {
-                    24
-                } else if f30.is_active() {
-                    30
-                } else {
-                    60
-                };
-                st.gif_fps = if gf15.is_active() {
-                    15
-                } else if gf25.is_active() {
-                    25
-                } else if gf30.is_active() {
-                    30
-                } else {
-                    20
-                };
-                st.gif_size = if gs_small.is_active() {
-                    UiGifSize::Small
-                } else if gs_large.is_active() {
-                    UiGifSize::Large
-                } else if gs_orig.is_active() {
-                    UiGifSize::Original
-                } else {
-                    UiGifSize::Medium
-                };
-                st.gif_loop = gif_loop_sw.is_active();
-                st.export_credit = credit_sw_ref.is_active();
-                let out = PathBuf::from(destination.text().trim())
-                    .with_extension(if gif_ref.is_active() { "gif" } else { "mp4" });
-                if out.as_os_str().is_empty() {
-                    sum_ref.set_visible(true);
-                    sum_ref.set_text(if fr {
-                        "Choisissez un fichier de sortie valide."
-                    } else {
-                        "Choose a valid output file path."
-                    });
-                    return;
-                }
-                if out.is_file() && confirmed_overwrite.borrow().as_ref() != Some(&out) {
-                    *confirmed_overwrite.borrow_mut() = Some(out);
-                    sum_ref.set_visible(true);
-                    sum_ref.set_text(if fr {
-                        "Ce fichier existe déjà — cliquez à nouveau sur Exporter pour l'écraser."
-                    } else {
-                        "File already exists — click Export again to overwrite it."
-                    });
-                    return;
-                }
-                *confirmed_overwrite.borrow_mut() = None;
-                st.output_path = out.to_string_lossy().to_string();
+                st.output_path = out_path.to_string_lossy().to_string();
                 st.exporting = true;
                 st.progress_pct = 0;
-                let credit_snapshot = st.export_credit;
-                (st.build_core_export_plan(&doc_ref.borrow()), credit_snapshot)
+                let fp = st.current_render_fingerprint(&d);
+                let is_gif_now = st.format == ExportFormat::Gif;
+                let plan_res = st.build_core_export_plan(&d);
+                (plan_res, fp, d.clone(), st.clone(), is_gif_now)
             };
-            sum_ref.set_visible(true);
-            prog_box_ref.set_visible(false);
-            prog_ref.set_fraction(0.0);
-            prog_pct_ref.set_text("0%");
+
             let plan = match plan {
                 Ok(p) => p,
                 Err(err) => {
-                    sum_ref.set_text(&format!("{failed_prefix}: {err}"));
                     st_ref.borrow_mut().exporting = false;
+                    show_err(&failed_prefix, &format!("{err:#}"), false, false);
                     return;
                 }
             };
 
-            c_flag.store(false, Ordering::Relaxed);
-            start_ref.set_sensitive(false);
-            cancel_ref.grab_focus();
-            prog_status_ref.set_text(if fr {
-                "Préparation de l'export…"
+            exp_cancel.store(false, Ordering::Release);
+            exp_busy.set(true);
+            let step_prefix = if dest.share_provider().is_some() {
+                if fr { "Étape 1/2 · " } else { "Step 1/2 · " }
             } else {
-                "Preparing export…"
-            });
-            prog_pct_ref.set_text("0%");
-            prog_ref.set_fraction(0.0);
-            prog_box_ref.set_visible(true);
-            sum_ref.set_text(&format!(
-                "{}×{} @ {}fps ({} clips) → {}",
+                ""
+            };
+            ov_title.set_text(dest.title(fr));
+            ov_close.set_visible(false);
+            ov_cancel.set_visible(true);
+            ov_done.set_visible(false);
+            prog_bar.set_fraction(0.0);
+            prog_pct.set_text("0%");
+            prog_status.set_text(&format!(
+                "{step_prefix}{}",
+                if fr {
+                    "Préparation de l'export…"
+                } else {
+                    "Preparing export…"
+                }
+            ));
+            prog_detail.set_text(&format!(
+                "{}×{} @ {}fps ({} clips)",
                 plan.scene.output.width,
                 plan.scene.output.height,
                 plan.scene.output.fps.unwrap_or(60.0),
-                plan.scene.clips.len(),
-                st_ref.borrow().output_path
+                plan.scene.clips.len()
             ));
+            stack.set_visible_child_name("progress");
+            scrim.set_visible(true);
 
             // EXP-P0-1: Pause live preview clock & decode worker before starting GPU export.
             let mut export_guard = Some(ExportSessionGuard::begin());
@@ -1564,9 +2465,7 @@ pub fn build_export_dialog_with_options(
             }
 
             let (tx, rx) = mpsc::channel::<ExportMsg>();
-            let worker_cancel = Arc::clone(&c_flag);
-            let snapshot = doc_ref.borrow().clone();
-            let config = st_ref.borrow().clone();
+            let worker_cancel = Arc::clone(&exp_cancel);
             std::thread::spawn(move || {
                 let tx_prog = tx.clone();
                 let mut last_sent = 0;
@@ -1586,118 +2485,314 @@ pub fn build_export_dialog_with_options(
             });
 
             let st_poll = Rc::clone(&st_ref);
-            let sum_poll = sum_ref.clone();
-            let prog_poll = prog_ref.clone();
-            let prog_status_poll = prog_status_ref.clone();
-            let prog_pct_poll = prog_pct_ref.clone();
-            let done_poll = done_card_ref.clone();
-            let done_recap_poll = done_recap_ref.clone();
-            let done_path_poll = done_path_ref.clone();
-            let body_stack_poll = body_stack_ref.clone();
-            let done_view_poll = Rc::clone(&done_view_ref);
-            let cancel_poll = cancel_ref.clone();
-            let fmt_lbl_poll = fmt_lbl_ref.clone();
-            let done_close_poll = done_close_ref.clone();
-            let export_again_poll = export_again_ref.clone();
-            let star_poll = star_box_ref.clone();
-            let star_cfg_poll = star_cfg_ref.clone();
-            let share_x_poll = share_x_ref.clone();
-            let last_p_poll = Rc::clone(&last_path_ref);
-            let start_poll = start_ref.clone();
+            let scrim_p = scrim.clone();
+            let prog_bar_p = prog_bar.clone();
+            let prog_status_p = prog_status.clone();
+            let prog_pct_p = prog_pct.clone();
+            let exp_busy_p = Rc::clone(&exp_busy);
+            let exp_cancel_p = Arc::clone(&exp_cancel);
             let hook_poll = export_hook.clone();
-            let cancelled_c = cancelled_msg.clone();
-            let complete_c = complete_prefix.clone();
-            let saved_to_c = saved_to_prefix.clone();
-            let exported_of_c = exported_of_phrase.clone();
+            let show_err_p = Rc::clone(&show_err);
+            let show_copy_p = Rc::clone(&show_copy);
+            let show_local_p = Rc::clone(&show_local);
+            let start_share_p = Rc::clone(&start_share);
+            let refresh_p = Rc::clone(&refresh);
             let failed_c = failed_prefix.clone();
+            let out_path_c = out_path.clone();
+            let dw = dlg_weak.clone();
 
-            // Throttle export UI polling to <=10 Hz (100 ms) to avoid GTK main-thread contention.
             gtk4::glib::timeout_add_local(Duration::from_millis(100), move || {
+                if dw.upgrade().is_none() {
+                    exp_cancel_p.store(true, Ordering::Release);
+                    exp_busy_p.set(false);
+                    export_guard.take();
+                    if let Some(ref hook) = hook_poll {
+                        hook(false);
+                    }
+                    return gtk4::glib::ControlFlow::Break;
+                }
                 loop {
                     match rx.try_recv() {
                         Ok(ExportMsg::Progress(pct)) => {
                             st_poll.borrow_mut().progress_pct = pct;
-                            prog_poll.set_fraction(pct as f64 / 100.0);
-                            prog_pct_poll.set_text(&format!("{pct}%"));
-                            prog_status_poll.set_text(if fr {
-                                "Exportation en cours…"
-                            } else {
-                                "Exporting…"
-                            });
+                            prog_bar_p.set_fraction(pct as f64 / 100.0);
+                            prog_pct_p.set_text(&format!("{pct}%"));
+                            prog_status_p.set_text(&format!(
+                                "{step_prefix}{}",
+                                if is_gif {
+                                    if fr { "Rendu du GIF…" } else { "Rendering GIF…" }
+                                } else if fr {
+                                    "Rendu de la vidéo…"
+                                } else {
+                                    "Rendering video…"
+                                }
+                            ));
                         }
                         Ok(ExportMsg::Finished(Ok(outcome))) => {
                             st_poll.borrow_mut().exporting = false;
+                            exp_busy_p.set(false);
                             export_guard.take();
                             if let Some(ref hook) = hook_poll {
                                 hook(false);
                             }
-                            if outcome.cancelled {
-                                prog_status_poll.set_text(&cancelled_c);
-                                sum_poll.set_text(&cancelled_c);
-                            } else {
-                                st_poll.borrow_mut().progress_pct = 100;
-                                prog_poll.set_fraction(1.0);
-                                prog_pct_poll.set_text("100%");
-                                prog_status_poll.set_text(&complete_c);
-                                let out_str = st_poll.borrow().output_path.clone();
-                                let out_path = PathBuf::from(&out_str);
-                                let file_size = std::fs::metadata(&out_path).ok().map(|m| m.len());
-                                let recap = format_export_recap_with_size(
+                            if !outcome.cancelled {
+                                st_poll.borrow_mut().record_completed_render(
+                                    fingerprint.clone(),
+                                    out_path_c.clone(),
                                     outcome.video_duration_s,
                                     outcome.wall_s,
-                                    file_size,
-                                    &exported_of_c,
                                 );
-                                sum_poll.set_text(&format!("{complete_c} · {recap}"));
-                                done_recap_poll.set_text(&recap);
-                                done_path_poll.set_text(&format!("{saved_to_c} {out_str}"));
-                                *last_p_poll.borrow_mut() = Some(out_path);
-                                share_x_poll.set_visible(saved_with_credit);
-                                star_poll.set_visible(
-                                    record_successful_export_and_check_star_prompt(&star_cfg_poll),
-                                );
-                                done_poll.set_visible(true);
-                                body_stack_poll.set_visible_child_name("done");
-                                done_view_poll.set(true);
-                                cancel_poll.set_label(&done_close_poll);
-                                fmt_lbl_poll.set_text(&export_again_poll);
                             }
-                            start_poll.set_sensitive(true);
-                            start_poll.grab_focus();
+                            if outcome.cancelled || exp_cancel_p.load(Ordering::Acquire) {
+                                scrim_p.set_visible(false);
+                                refresh_p();
+                            } else {
+                                st_poll.borrow_mut().progress_pct = 100;
+                                match dest {
+                                    ExportDestination::LocalFile => {
+                                        show_local_p(
+                                            out_path_c.clone(),
+                                            is_gif,
+                                            outcome.video_duration_s,
+                                            outcome.wall_s,
+                                        );
+                                    }
+                                    ExportDestination::CopyClipboard => {
+                                        show_copy_p(out_path_c.clone(), outcome.video_duration_s);
+                                    }
+                                    ExportDestination::GoogleDrive => {
+                                        start_share_p(ShareProvider::GoogleDrive, out_path_c.clone());
+                                    }
+                                    ExportDestination::YouTubeUnlisted => {
+                                        start_share_p(
+                                            ShareProvider::YouTubeUnlisted,
+                                            out_path_c.clone(),
+                                        );
+                                    }
+                                }
+                            }
                             return gtk4::glib::ControlFlow::Break;
                         }
                         Ok(ExportMsg::Finished(Err(err))) => {
                             st_poll.borrow_mut().exporting = false;
+                            exp_busy_p.set(false);
                             export_guard.take();
                             if let Some(ref hook) = hook_poll {
                                 hook(false);
                             }
-                            prog_status_poll.set_text(&failed_c);
-                            sum_poll.set_text(&format!("{failed_c}: {err}"));
-                            start_poll.set_sensitive(true);
-                            start_poll.grab_focus();
+                            if exp_cancel_p.load(Ordering::Acquire) {
+                                scrim_p.set_visible(false);
+                                refresh_p();
+                            } else {
+                                show_err_p(&failed_c, &format!("{err:#}"), false, false);
+                            }
                             return gtk4::glib::ControlFlow::Break;
                         }
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
                             st_poll.borrow_mut().exporting = false;
+                            exp_busy_p.set(false);
                             export_guard.take();
                             if let Some(ref hook) = hook_poll {
                                 hook(false);
                             }
-                            start_poll.set_sensitive(true);
+                            scrim_p.set_visible(false);
+                            refresh_p();
                             return gtk4::glib::ControlFlow::Break;
                         }
                     }
                 }
                 gtk4::glib::ControlFlow::Continue
             });
+        })
+    };
+
+    // Unified destination trigger used by all 4 footer buttons
+    let trigger_destination: Rc<dyn Fn(ExportDestination, Option<gtk4::Window>)> = {
+        let doc_ref = Rc::clone(&doc);
+        let st_ref = Rc::clone(&export_state);
+        let cfg_ref = config_dir.clone();
+        let mp4_r = mp4_btn.clone();
+        let gif_r = gif_btn.clone();
+        let exp_busy = Rc::clone(&export_busy);
+        let sh_busy = Rc::clone(&share_busy);
+        let refresh = Rc::clone(&refresh_smart_cache);
+        let start_render = Rc::clone(&start_render_for_destination);
+        let show_copy = Rc::clone(&show_copy_done_overlay);
+        let start_share = Rc::clone(&start_share_upload);
+        let save_title_mp4 = catalog.t_or("dialogs.fileDialogs.saveVideo", "Save Exported Video");
+        let save_title_gif = catalog.t_or("dialogs.fileDialogs.saveGif", "Save Exported GIF");
+
+        Rc::new(move |dest: ExportDestination, parent: Option<gtk4::Window>| {
+            if exp_busy.get() || sh_busy.get() {
+                return;
+            }
+            if dest.requires_mp4() && gif_r.is_active() {
+                mp4_r.set_active(true);
+            }
+            refresh();
+
+            let is_gif = gif_r.is_active();
+            let ext = if is_gif { "gif" } else { "mp4" };
+
+            if dest == ExportDestination::LocalFile {
+                let initial_name = openscreen_core::export::sanitize_export_filename(
+                    &doc_ref.borrow().project.title,
+                    ext,
+                );
+                let filter = gtk4::FileFilter::new();
+                if is_gif {
+                    filter.set_name(Some("GIF"));
+                    filter.add_pattern("*.gif");
+                } else {
+                    filter.set_name(Some("MP4"));
+                    filter.add_pattern("*.mp4");
+                }
+                let saver = gtk4::FileDialog::builder()
+                    .title(if is_gif {
+                        &save_title_gif
+                    } else {
+                        &save_title_mp4
+                    })
+                    .initial_name(&initial_name)
+                    .default_filter(&filter)
+                    .build();
+                let render_cb = Rc::clone(&start_render);
+                saver.save(parent.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
+                    if let Some(p) = res.ok().and_then(|f| f.path()) {
+                        let final_p = if p.extension().is_none() {
+                            p.with_extension(ext)
+                        } else {
+                            p
+                        };
+                        render_cb(ExportDestination::LocalFile, final_p);
+                    }
+                });
+                return;
+            }
+
+            // Quick-export destinations (Copy / Google Drive / YouTube) reuse matching cached
+            // render automatically or write directly under `<exports_root>` (zero file chooser).
+            let cached_hit = {
+                let d = doc_ref.borrow();
+                let st = st_ref.borrow();
+                if st.can_reuse_render(&d) {
+                    st.last_render_path
+                        .clone()
+                        .map(|p| (p, st.last_render_video_duration_ms as f64 / 1000.0))
+                } else {
+                    None
+                }
+            };
+
+            if let Some((cached_path, cached_dur_s)) = cached_hit {
+                match dest {
+                    ExportDestination::CopyClipboard => show_copy(cached_path, cached_dur_s),
+                    ExportDestination::GoogleDrive => {
+                        start_share(ShareProvider::GoogleDrive, cached_path);
+                    }
+                    ExportDestination::YouTubeUnlisted => {
+                        start_share(ShareProvider::YouTubeUnlisted, cached_path);
+                    }
+                    ExportDestination::LocalFile => {}
+                }
+                return;
+            }
+
+            let exports_root = default_quick_exports_root(&cfg_ref);
+            let title = doc_ref.borrow().project.title.clone();
+            let out_path = default_quick_export_path(&exports_root, &title, ext);
+            start_render(dest, out_path);
+        })
+    };
+
+    {
+        let trig = Rc::clone(&trigger_destination);
+        copy_action_btn.connect_clicked(move |btn| {
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            trig(ExportDestination::CopyClipboard, parent);
+        });
+    }
+    {
+        let trig = Rc::clone(&trigger_destination);
+        drive_action_btn.connect_clicked(move |btn| {
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            trig(ExportDestination::GoogleDrive, parent);
+        });
+    }
+    {
+        let trig = Rc::clone(&trigger_destination);
+        youtube_action_btn.connect_clicked(move |btn| {
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            trig(ExportDestination::YouTubeUnlisted, parent);
+        });
+    }
+    {
+        let trig = Rc::clone(&trigger_destination);
+        export_action_btn.connect_clicked(move |btn| {
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            trig(ExportDestination::LocalFile, parent);
         });
     }
 
-    content.append(&actions_row);
-    apply_interactive_cursors(&content);
-    dialog.set_child(Some(&content));
+    // Dialog-level close & Escape handling:
+    // - While floating overlay is shown: Escape cancels active work OR hides ONLY the overlay.
+    // - When floating overlay is hidden: Cancel / Escape closes the Export & Share modal.
+    {
+        let ec = Arc::clone(&export_cancel);
+        let sc = Arc::clone(&share_cancel);
+        dialog.connect_closed(move |_| {
+            ec.store(true, Ordering::Release);
+            sc.store(true, Ordering::Release);
+        });
+    }
+    {
+        let ec = Arc::clone(&export_cancel);
+        let sc = Arc::clone(&share_cancel);
+        let d_ref = dialog.clone();
+        cancel_btn.connect_clicked(move |_| {
+            ec.store(true, Ordering::Release);
+            sc.store(true, Ordering::Release);
+            d_ref.close();
+        });
+    }
+    {
+        let ec = Arc::clone(&export_cancel);
+        let sc = Arc::clone(&share_cancel);
+        let exp_b = Rc::clone(&export_busy);
+        let sh_b = Rc::clone(&share_busy);
+        let scrim = overlay_scrim.clone();
+        let status_l = phase_status_lbl.clone();
+        let hide = Rc::clone(&hide_overlay);
+        let d_weak = dialog.downgrade();
+        let esc = gtk4::EventControllerKey::new();
+        esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        esc.connect_key_pressed(move |_, keyval, _, _| {
+            if keyval == gdk::Key::Escape {
+                if scrim.get_visible() {
+                    if exp_b.get() || sh_b.get() {
+                        ec.store(true, Ordering::Release);
+                        sc.store(true, Ordering::Release);
+                        status_l.set_text(if fr { "Annulation…" } else { "Cancelling…" });
+                    } else {
+                        hide();
+                    }
+                    return gtk4::glib::Propagation::Stop;
+                }
+                ec.store(true, Ordering::Release);
+                sc.store(true, Ordering::Release);
+                if let Some(d) = d_weak.upgrade() {
+                    d.close();
+                }
+                return gtk4::glib::Propagation::Stop;
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+        dialog.add_controller(esc);
+    }
+
+    apply_interactive_cursors(&root_overlay);
+    dialog.set_child(Some(&root_overlay));
     dialog
 }
 
@@ -3083,11 +4178,11 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
 }
 
 // =============================================================================
-// V3 4-Tab AI Settings Dialog (`dlg.settings.mcp`, `dlg.settings.chat_ai`,
-// `dlg.settings.stt`, `dlg.settings.voice`)
+// Unified 6-Tab Settings Dialog (`dlg.settings.{acp_harness,mcp,stt,voice,sharing,hotkeys}`)
 // =============================================================================
 
-/// Initial tab opened in the 5-Tab Settings dialog (`MCP` | `Chat AI` | `Transcription` | `Voice` | `Hotkeys`).
+/// Initial tab opened in the 6-Tab Settings dialog (`ACP Harness` | `MCP` | `Transcription` |
+/// `Voice, Lip-Sync & Translation` | `Sharing` | `Hotkeys`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiSettingsTab {
     Mcp,
@@ -3095,10 +4190,11 @@ pub enum AiSettingsTab {
     Chat,
     Transcription,
     Voice,
+    Sharing,
     Hotkeys,
 }
 
-/// Dependencies for the Settings dialog (`dlg.settings.{mcp,chat_ai,stt,voice,hotkeys}`).
+/// Dependencies for the Settings dialog (`dlg.settings.{mcp,acp_harness,stt,voice,sharing,hotkeys}`).
 pub struct AiSettingsDialogDeps {
     pub vault: Rc<LinuxSecretServiceStore>,
     pub settings: Rc<RefCell<PersistedNativeSettings>>,
@@ -3112,7 +4208,7 @@ pub struct AiSettingsDialogDeps {
     pub initial_tab: AiSettingsTab,
 }
 
-/// Settings Dialog (`ACP Harness` | `MCP` | `Transcription` | `Voice, Lip-Sync & Translation` | `Hotkeys`).
+/// Unified Settings Dialog (`ACP Harness` | `MCP` | `Transcription` | `Voice, Lip-Sync & Translation` | `Sharing` | `Hotkeys`).
 pub fn build_ai_settings_dialog(
     deps: AiSettingsDialogDeps,
     catalog: &LocaleCatalog,
@@ -3130,9 +4226,9 @@ pub fn build_ai_settings_dialog(
 
     let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
-    let dlg_title = catalog.t_or("editor.providerSettings.title", "AI settings");
-    dialog.set_title(&dlg_title);
-    dialog.set_content_width(740);
+    let dlg_title = if fr { "Paramètres" } else { "Settings" };
+    dialog.set_title(dlg_title);
+    dialog.set_content_width(820);
     dialog.set_content_height(560);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
@@ -3146,13 +4242,14 @@ pub fn build_ai_settings_dialog(
     let hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let hdr_txt = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     hdr_txt.set_hexpand(true);
-    let title_lbl = gtk4::Label::new(Some(&dlg_title));
+    let title_lbl = gtk4::Label::new(Some(dlg_title));
     title_lbl.add_css_class("title-2");
     title_lbl.set_xalign(0.0);
-    let sub_lbl = gtk4::Label::new(Some(&catalog.t_or(
-        "editor.providerSettings.subtitle",
-        "Choose a provider. Your keys are stored securely on this computer.",
-    )));
+    let sub_lbl = gtk4::Label::new(Some(if fr {
+        "Agents IA, transcription, voix, partage et raccourcis. Vos identifiants restent enregistrés localement sur cet ordinateur."
+    } else {
+        "AI harnesses, transcription, voice, sharing, and hotkeys. Credentials stay stored locally on this computer."
+    }));
     sub_lbl.add_css_class("openscreen-muted");
     sub_lbl.set_wrap(true);
     sub_lbl.set_xalign(0.0);
@@ -3178,7 +4275,7 @@ pub fn build_ai_settings_dialog(
     hdr_row.append(&close_ai);
     outer.append(&hdr_row);
 
-    // Canonical 5-tab bar: ACP Harness | MCP | Transcription | Voice, Lip-Sync & Translation | Hotkeys
+    // Canonical 6-tab bar: ACP Harness | MCP | Transcription | Voice, Lip-Sync & Translation | Sharing | Hotkeys
     let tabs_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     tabs_bar.add_css_class("openscreen-mode-pill");
     let tab_chat = gtk4::ToggleButton::with_label(if fr { "Agent ACP" } else { "ACP Harness" });
@@ -3191,28 +4288,39 @@ pub fn build_ai_settings_dialog(
     } else {
         "Voice, Lip-Sync & Translation"
     });
+    let tab_sharing = gtk4::ToggleButton::with_label(if fr { "Partage" } else { "Sharing" });
     let tab_hotkeys = gtk4::ToggleButton::with_label(&catalog.t_or(
         "editor.providerSettings.hotkeysTab",
         if fr { "Raccourcis" } else { "Hotkeys" },
     ));
-    for b in [&tab_chat, &tab_mcp, &tab_trans, &tab_voice, &tab_hotkeys] {
+    for b in [
+        &tab_chat,
+        &tab_mcp,
+        &tab_trans,
+        &tab_voice,
+        &tab_sharing,
+        &tab_hotkeys,
+    ] {
         b.set_hexpand(true);
     }
     tab_mcp.set_group(Some(&tab_chat));
     tab_trans.set_group(Some(&tab_chat));
     tab_voice.set_group(Some(&tab_chat));
+    tab_sharing.set_group(Some(&tab_chat));
     tab_hotkeys.set_group(Some(&tab_chat));
     match initial_tab {
         AiSettingsTab::Mcp => tab_mcp.set_active(true),
         AiSettingsTab::Chat => tab_chat.set_active(true),
         AiSettingsTab::Transcription => tab_trans.set_active(true),
         AiSettingsTab::Voice => tab_voice.set_active(true),
+        AiSettingsTab::Sharing => tab_sharing.set_active(true),
         AiSettingsTab::Hotkeys => tab_hotkeys.set_active(true),
     }
     tabs_bar.append(&tab_chat);
     tabs_bar.append(&tab_mcp);
     tabs_bar.append(&tab_trans);
     tabs_bar.append(&tab_voice);
+    tabs_bar.append(&tab_sharing);
     tabs_bar.append(&tab_hotkeys);
     outer.append(&tabs_bar);
 
@@ -5403,7 +6511,297 @@ pub fn build_ai_settings_dialog(
     tab_stack.add_named(&wrap_tab(&voice_box), Some("voice"));
 
     // =========================================================================
-    // TAB 5: Hotkeys (`dlg.settings.hotkeys`, PR #1809)
+    // TAB 5: Sharing (`dlg.settings.sharing` — Google Drive / YouTube OAuth in Linux Secret Service)
+    // =========================================================================
+    let sharing_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    sharing_box.set_widget_name("settings-sharing-tab");
+
+    let sharing_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let sharing_hdr = gtk4::Label::new(Some(if fr {
+        "Compte Google (Drive & YouTube)"
+    } else {
+        "Google Account (Drive & YouTube)"
+    }));
+    sharing_hdr.add_css_class("title-4");
+    sharing_hdr.set_xalign(0.0);
+    sharing_hdr.set_hexpand(true);
+    let sharing_badge = gtk4::Label::new(None);
+    sharing_hdr_row.append(&sharing_hdr);
+    sharing_hdr_row.append(&sharing_badge);
+    sharing_box.append(&sharing_hdr_row);
+
+    let sharing_status_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    let sharing_card_title = gtk4::Label::new(None);
+    sharing_card_title.add_css_class("heading");
+    sharing_card_title.set_xalign(0.0);
+    sharing_card_title.set_wrap(true);
+    let sharing_services_lbl = gtk4::Label::new(None);
+    sharing_services_lbl.add_css_class("caption");
+    sharing_services_lbl.set_xalign(0.0);
+    sharing_services_lbl.set_wrap(true);
+    let sharing_privacy_lbl = gtk4::Label::new(None);
+    sharing_privacy_lbl.add_css_class("caption");
+    sharing_privacy_lbl.add_css_class("openscreen-muted");
+    sharing_privacy_lbl.set_xalign(0.0);
+    sharing_privacy_lbl.set_wrap(true);
+    sharing_status_card.append(&sharing_card_title);
+    sharing_status_card.append(&sharing_services_lbl);
+    sharing_status_card.append(&sharing_privacy_lbl);
+    sharing_box.append(&sharing_status_card);
+
+    let sharing_actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let sharing_unlink_btn = gtk4::Button::with_label(if fr {
+        "Dissocier Google d'OpenScreen"
+    } else {
+        "Unlink Google from OpenScreen"
+    });
+    sharing_unlink_btn.set_widget_name("settings-sharing-unlink-btn");
+    sharing_unlink_btn.add_css_class("openscreen-danger-btn");
+
+    let sharing_perms_btn = gtk4::Button::with_label(if fr {
+        "Accès Google ↗"
+    } else {
+        "Google permissions ↗"
+    });
+    sharing_perms_btn.add_css_class("openscreen-seg-btn");
+    sharing_perms_btn.connect_clicked(|btn| {
+        let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+        open_external_url_with_fallback(
+            parent.as_ref(),
+            "https://myaccount.google.com/permissions",
+        );
+    });
+    sharing_actions_row.append(&sharing_unlink_btn);
+    sharing_actions_row.append(&sharing_perms_btn);
+    sharing_box.append(&sharing_actions_row);
+
+    // Optional Google OAuth Desktop JSON setup card (shown only when no OAuth client is configured)
+    let sharing_oauth_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    sharing_oauth_card.add_css_class("openscreen-card-warn");
+    let sharing_oauth_title = gtk4::Label::new(Some(if fr {
+        "Client OAuth Desktop Google non configuré"
+    } else {
+        "Google Desktop OAuth client not configured"
+    }));
+    sharing_oauth_title.add_css_class("heading");
+    sharing_oauth_title.set_xalign(0.0);
+    let sharing_oauth_hint =
+        gtk4::Label::new(Some(&missing_google_oauth_client_message(&config_dir, fr)));
+    sharing_oauth_hint.add_css_class("caption");
+    sharing_oauth_hint.add_css_class("openscreen-muted");
+    sharing_oauth_hint.set_xalign(0.0);
+    sharing_oauth_hint.set_wrap(true);
+    let sharing_import_oauth_btn = gtk4::Button::with_label(if fr {
+        "Importer le JSON OAuth Google…"
+    } else {
+        "Import Google OAuth JSON…"
+    });
+    sharing_import_oauth_btn.set_widget_name("settings-sharing-import-oauth-btn");
+    sharing_import_oauth_btn.add_css_class("openscreen-seg-btn");
+    sharing_import_oauth_btn.set_halign(gtk4::Align::Start);
+    sharing_oauth_card.append(&sharing_oauth_title);
+    sharing_oauth_card.append(&sharing_oauth_hint);
+    sharing_oauth_card.append(&sharing_import_oauth_btn);
+    sharing_box.append(&sharing_oauth_card);
+
+    let sharing_feedback_lbl = gtk4::Label::new(None);
+    sharing_feedback_lbl.add_css_class("caption");
+    sharing_feedback_lbl.add_css_class("openscreen-muted");
+    sharing_feedback_lbl.set_xalign(0.0);
+    sharing_feedback_lbl.set_wrap(true);
+    sharing_box.append(&sharing_feedback_lbl);
+
+    let refresh_sharing_ui: VoidCallback = {
+        let v_ref = Rc::clone(&vault);
+        let dir_ref = config_dir.clone();
+        let hdr_l = sharing_hdr.clone();
+        let badge_l = sharing_badge.clone();
+        let card_b = sharing_status_card.clone();
+        let title_l = sharing_card_title.clone();
+        let svc_l = sharing_services_lbl.clone();
+        let priv_l = sharing_privacy_lbl.clone();
+        let unlink_b = sharing_unlink_btn.clone();
+        let oauth_c = sharing_oauth_card.clone();
+        Rc::new(move || {
+            let drive_connected = is_provider_connected(v_ref.as_ref(), ShareProvider::GoogleDrive);
+            let yt_connected =
+                is_provider_connected(v_ref.as_ref(), ShareProvider::YouTubeUnlisted);
+            let show_yt = is_youtube_share_enabled() || yt_connected;
+            let connected = drive_connected || yt_connected;
+
+            hdr_l.set_text(if show_yt {
+                if fr {
+                    "Compte Google (Drive & YouTube)"
+                } else {
+                    "Google Account (Drive & YouTube)"
+                }
+            } else if fr {
+                "Compte Google (Drive)"
+            } else {
+                "Google Account (Drive)"
+            });
+
+            badge_l.remove_css_class("openscreen-badge-accent");
+            badge_l.remove_css_class("openscreen-badge-muted");
+            card_b.remove_css_class("openscreen-card-active");
+            card_b.remove_css_class("openscreen-card");
+
+            if connected {
+                badge_l.set_text(if fr { "Lié ✓" } else { "Linked ✓" });
+                badge_l.add_css_class("openscreen-badge-accent");
+                card_b.add_css_class("openscreen-card-active");
+
+                let mut linked_names = Vec::new();
+                if drive_connected {
+                    linked_names.push("Google Drive");
+                }
+                if yt_connected {
+                    linked_names.push(if fr {
+                        "YouTube (Non répertorié)"
+                    } else {
+                        "YouTube (Unlisted)"
+                    });
+                }
+                title_l.set_text(&if fr {
+                    format!("Lié pour : {}", linked_names.join(" · "))
+                } else {
+                    format!("Linked for: {}", linked_names.join(" · "))
+                });
+
+                let mut status_parts = vec![if drive_connected {
+                    if fr {
+                        "Google Drive : Connecté ✓"
+                    } else {
+                        "Google Drive: Connected ✓"
+                    }
+                } else if fr {
+                    "Google Drive : Non lié"
+                } else {
+                    "Google Drive: Not linked"
+                }];
+                if show_yt {
+                    status_parts.push(if yt_connected {
+                        if fr {
+                            "YouTube (Non répertorié) : Connecté ✓"
+                        } else {
+                            "YouTube (Unlisted): Connected ✓"
+                        }
+                    } else if fr {
+                        "YouTube (Non répertorié) : Non lié"
+                    } else {
+                        "YouTube (Unlisted): Not linked"
+                    });
+                }
+                svc_l.set_text(&status_parts.join("   ·   "));
+                svc_l.set_visible(true);
+
+                priv_l.set_text(if fr {
+                    "Les jetons OAuth sont stockés dans Linux Secret Service (avec un fichier local protégé 0600 si Secret Service est indisponible — aucun serveur OpenScreen). Dissocier supprime immédiatement les jetons locaux et demande la révocation chez Google sans vous déconnecter du navigateur."
+                } else {
+                    "OAuth tokens are stored in Linux Secret Service (falling back to a user-only local file when Secret Service is unavailable — zero OpenScreen servers). Unlinking removes local tokens immediately and requests revocation without signing you out of Google in your browser."
+                });
+            } else {
+                badge_l.set_text(if fr { "Non lié" } else { "Not linked" });
+                badge_l.add_css_class("openscreen-badge-muted");
+                card_b.add_css_class("openscreen-card");
+                title_l.set_text(if fr {
+                    "Aucun compte Google lié"
+                } else {
+                    "No Google account linked"
+                });
+                if show_yt {
+                    svc_l.set_text(if fr {
+                        "Google Drive : Non lié   ·   YouTube (Non répertorié) : Non lié"
+                    } else {
+                        "Google Drive: Not linked   ·   YouTube (Unlisted): Not linked"
+                    });
+                    svc_l.set_visible(true);
+                } else {
+                    svc_l.set_visible(false);
+                }
+                priv_l.set_text(if fr {
+                    "La connexion s'effectue automatiquement la première fois que vous partagez depuis Exporter et partager. Les jetons OAuth utilisent Linux Secret Service (ou un fichier local protégé 0600 si Secret Service est indisponible — aucun serveur OpenScreen)."
+                } else {
+                    "Sign-in happens automatically the first time you share from Export & Share. OAuth tokens use Linux Secret Service (falling back to a user-only local file when Secret Service is unavailable — zero OpenScreen servers)."
+                });
+            }
+
+            unlink_b.set_visible(connected);
+            oauth_c.set_visible(resolve_google_oauth_client(&dir_ref).is_none());
+        })
+    };
+    refresh_sharing_ui();
+
+    {
+        let v_ref = Rc::clone(&vault);
+        let refresh = Rc::clone(&refresh_sharing_ui);
+        let fb_l = sharing_feedback_lbl.clone();
+        sharing_unlink_btn.connect_clicked(move |_| {
+            let (disconnect_res, _handle) = unlink_and_revoke_google_account_async(v_ref.as_ref());
+            refresh();
+            match disconnect_res {
+                Ok(()) => fb_l.set_text(if fr {
+                    "Compte Google dissocié localement d'OpenScreen ; révocation distante demandée."
+                } else {
+                    "Google account unlinked locally from OpenScreen; remote revocation requested."
+                }),
+                Err(err) => fb_l.set_text(&if fr {
+                    format!("Impossible de supprimer certains identifiants locaux : {err:#}")
+                } else {
+                    format!("Could not clear some local credentials: {err:#}")
+                }),
+            }
+        });
+    }
+    {
+        let dir_ref = config_dir.clone();
+        let refresh = Rc::clone(&refresh_sharing_ui);
+        let fb_l = sharing_feedback_lbl.clone();
+        sharing_import_oauth_btn.connect_clicked(move |btn| {
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Google OAuth JSON"));
+            filter.add_pattern("*.json");
+            let chooser = gtk4::FileDialog::builder()
+                .title(if fr {
+                    "Sélectionner le fichier JSON OAuth Desktop Google Cloud"
+                } else {
+                    "Select Google Cloud Desktop OAuth JSON file"
+                })
+                .default_filter(&filter)
+                .build();
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let dir_c = dir_ref.clone();
+            let refresh_c = Rc::clone(&refresh);
+            let fb_c = fb_l.clone();
+            chooser.open(parent.as_ref(), gtk4::gio::Cancellable::NONE, move |res| {
+                let Some(picked) = res.ok().and_then(|f| f.path()) else {
+                    return;
+                };
+                match import_google_oauth_client_json_file(&dir_c, &picked) {
+                    Ok(_) => {
+                        refresh_c();
+                        fb_c.set_text(if fr {
+                            "✓ Client OAuth Google importé avec succès."
+                        } else {
+                            "✓ Imported Google OAuth Desktop client JSON."
+                        });
+                    }
+                    Err(err) => {
+                        fb_c.set_text(&if fr {
+                            format!("JSON OAuth invalide : {err:#}")
+                        } else {
+                            format!("Invalid Google OAuth JSON: {err:#}")
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    tab_stack.add_named(&wrap_tab(&sharing_box), Some("sharing"));
+
+    // =========================================================================
+    // TAB 6: Hotkeys (`dlg.settings.hotkeys`, PR #1809)
     // =========================================================================
     let hotkeys_panel = build_shortcuts_editor_panel(shortcuts, config_dir, &dialog, catalog, true);
     hotkeys_panel.root.set_widget_name("dlg.settings.hotkeys");
@@ -5414,6 +6812,7 @@ pub fn build_ai_settings_dialog(
         AiSettingsTab::Chat => "chat",
         AiSettingsTab::Transcription => "transcription",
         AiSettingsTab::Voice => "voice",
+        AiSettingsTab::Sharing => "sharing",
         AiSettingsTab::Hotkeys => "hotkeys",
     });
 
@@ -5422,14 +6821,19 @@ pub fn build_ai_settings_dialog(
         (&tab_chat, "chat"),
         (&tab_trans, "transcription"),
         (&tab_voice, "voice"),
+        (&tab_sharing, "sharing"),
         (&tab_hotkeys, "hotkeys"),
     ] {
         let st = tab_stack.clone();
         let cancel_cap = Rc::clone(&hotkeys_panel.cancel_capture);
+        let refresh_sh = Rc::clone(&refresh_sharing_ui);
         tab_btn.connect_toggled(move |b| {
             if b.is_active() {
                 if name != "hotkeys" {
                     cancel_cap();
+                }
+                if name == "sharing" {
+                    refresh_sh();
                 }
                 st.set_visible_child_name(name);
             }
@@ -6962,5 +8366,116 @@ mod tests {
         assert!(snap.harnesses.iter().any(|h| h.id == "custom"));
 
         let _ = std::fs::remove_dir_all(&cfg_dir);
+    }
+
+    #[test]
+    fn import_google_oauth_json_and_unlink_purge_vault_atomically() {
+        use super::{
+            import_google_oauth_client_json_file,
+            unlink_and_revoke_google_account_with_endpoints_async,
+        };
+        use openscreen_app::sharing::{
+            is_provider_connected, resolve_google_oauth_client, save_provider_tokens,
+            GoogleOAuthTokens, ShareEndpoints, ShareProvider, GOOGLE_DRIVE_SCOPE,
+        };
+        use openscreen_core::secrets::InMemorySecretStore;
+        use std::collections::BTreeSet;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("os_linux_share_{}", next_unique_id("sh")));
+        let cfg_dir = dir.join("config");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let bad_json = dir.join("bad.json");
+        std::fs::write(&bad_json, r#"{"not_oauth": true}"#).unwrap();
+        assert!(import_google_oauth_client_json_file(&cfg_dir, &bad_json).is_err());
+
+        let good_json = dir.join("client.json");
+        std::fs::write(
+            &good_json,
+            r#"{"installed":{"client_id":"12345.apps.googleusercontent.com","client_secret":"sec-xyz"}}"#,
+        )
+        .unwrap();
+        let parsed = import_google_oauth_client_json_file(&cfg_dir, &good_json).unwrap();
+        assert_eq!(parsed.client_id, "12345.apps.googleusercontent.com");
+        assert_eq!(parsed.client_secret.as_deref(), Some("sec-xyz"));
+        assert!(resolve_google_oauth_client(&cfg_dir).is_some());
+
+        let vault = InMemorySecretStore::new();
+        let mut scopes = BTreeSet::new();
+        scopes.insert(GOOGLE_DRIVE_SCOPE.to_string());
+        save_provider_tokens(
+            &vault,
+            ShareProvider::GoogleDrive,
+            &GoogleOAuthTokens {
+                access_token: "acc-drive".to_string(),
+                refresh_token: Some("ref-drive".to_string()),
+                expires_at_epoch_sec: 4_000_000_000,
+                scopes,
+            },
+        )
+        .unwrap();
+        assert!(is_provider_connected(&vault, ShareProvider::GoogleDrive));
+
+        // Local loopback mock server verifies remote `POST /revoke` fires off the main thread
+        // without touching the public network.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 2048];
+            let header_end = loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break req.len(),
+                    Ok(n) => {
+                        req.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    }
+                    Err(_) => break req.len(),
+                }
+            };
+            let head = String::from_utf8_lossy(&req[..header_end]).into_owned();
+            let content_len: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        v.trim().parse().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            while req.len() < header_end.saturating_add(content_len) {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            String::from_utf8_lossy(&req).into_owned()
+        });
+        let endpoints =
+            ShareEndpoints::from_loopback_base_url(&format!("http://127.0.0.1:{port}")).unwrap();
+
+        // Unlink purges local vault synchronously BEFORE the background revoke thread completes.
+        let (disconnect_res, handle) =
+            unlink_and_revoke_google_account_with_endpoints_async(&vault, endpoints);
+        disconnect_res.unwrap();
+        assert!(!is_provider_connected(&vault, ShareProvider::GoogleDrive));
+        let _ = handle.join();
+        let req_raw = server.join().unwrap();
+        assert!(
+            req_raw.starts_with("POST /revoke ") && req_raw.contains("token=ref-drive"),
+            "Expected background POST /revoke with refresh token, got: {req_raw}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

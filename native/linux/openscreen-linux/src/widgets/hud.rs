@@ -4790,7 +4790,11 @@ impl HudWindowWidget {
             .is_some_and(PipeWireCaptureProcess::is_capture_started)
     }
 
+    /// Does nothing while Restart asks: the take has to stay paused behind the question.
     pub fn toggle_pause_recording(&self) -> Option<bool> {
+        if self.restart_prompt.borrow().is_some() {
+            return None;
+        }
         (self.toggle_pause_fn)()
     }
 

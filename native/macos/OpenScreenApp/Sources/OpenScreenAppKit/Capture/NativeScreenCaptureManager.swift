@@ -1475,7 +1475,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private var pausedStartedAt: Date?
     private var totalPausedDuration: TimeInterval = 0
     private var lastContent: SCShareableContent?
-    private var isChoosingRestartSource = false
+    /// Restart is asking, or waiting for a source. The take has to stay paused until then.
+    public private(set) var isChoosingRestartSource = false
     /// The Restart question, while it is open.
     private weak var restartAlertWindow: NSWindow?
     private var pickerBridge: AnyObject?
@@ -2184,7 +2185,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     }
 
     public func togglePause() {
-        guard isRecording, !pauseToggleInFlight else { return }
+        guard isRecording, !pauseToggleInFlight, !isChoosingRestartSource else { return }
         pauseToggleInFlight = true
         defer { pauseToggleInFlight = false }
         heldPhysicalKeyCodes.removeAll()

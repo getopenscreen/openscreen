@@ -1338,7 +1338,8 @@ fn cut_pauses_from_webcam(webcam: &Path, pauses: &[(f64, f64)]) -> Result<()> {
     }
     key_frames.sort_by(f64::total_cmp);
 
-    let source = webcam.to_string_lossy().replace('\'', r"'\''");
+    // FFmpeg looks for a relative `file` in the folder of the list, not in the current one.
+    let source = std::path::absolute(webcam)?.to_string_lossy().replace('\'', r"'\''");
     let mut list = String::from("ffconcat version 1.0\n");
     for part in webcam_parts_around(pauses, &key_frames) {
         list.push_str(&format!("file '{source}'\ninpoint {:.6}\n", part.from));
@@ -2356,8 +2357,10 @@ Source #52
             .unwrap();
         assert!(made.success());
 
-        // 7 s with 2.2 s and 0.5 s paused.
-        cut_pauses_from_webcam(&cam, &[(2.1, 4.3), (5.2, 5.7)]).unwrap();
+        // 7 s with 2.2 s and 0.5 s paused, by a path relative to the current folder.
+        let depth = std::env::current_dir().unwrap().components().count() - 1;
+        let relative = PathBuf::from("../".repeat(depth)).join(cam.strip_prefix("/").unwrap());
+        cut_pauses_from_webcam(&relative, &[(2.1, 4.3), (5.2, 5.7)]).unwrap();
         let cut = probe_video_metadata(&cam).unwrap().duration_sec;
         assert!((cut - 4.3).abs() < 0.05, "{cut}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "temporary files are removed");

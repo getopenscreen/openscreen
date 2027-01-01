@@ -7002,7 +7002,10 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_HOTKEY if wparam.0 as i32 == HOTKEY_PAUSE_RESUME_ID => {
-                if ctx.capture.is_some() && !ctx.hud.saving {
+                if ctx.capture.is_some()
+                    && !ctx.hud.saving
+                    && !RESTART_PROMPT_OPEN.load(Ordering::Relaxed)
+                {
                     let was_paused = ctx.hud.paused;
                     execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::PauseResume);
                     let kind = if was_paused {
@@ -17140,6 +17143,9 @@ fn cancel_wgc_recording(hud_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     }
 }
 
+/// Set while Restart asks: the shortcut and the tray must not resume the take behind the dialog.
+static RESTART_PROMPT_OPEN: AtomicBool = AtomicBool::new(false);
+
 fn restart_wgc_recording(ctx: &mut EditorWindowCtx) {
     if ctx.hud.saving {
         return;
@@ -17159,7 +17165,9 @@ fn restart_wgc_recording(ctx: &mut EditorWindowCtx) {
     ctx.hud_needs_paint = true;
     let (title, body) = restart_recording_dialog_copy(&ctx.hud);
     // Owned by the HUD, which keeps its buttons disabled until the dialog closes.
+    RESTART_PROMPT_OPEN.store(true, Ordering::Relaxed);
     let restart = confirm_restart_recording(ctx.hud_hwnd, &title, &body);
+    RESTART_PROMPT_OPEN.store(false, Ordering::Relaxed);
     // A shortcut or the tray may have ended this take while the dialog was open.
     let Some(cap) = ctx.capture.as_ref().filter(|cap| cap.screen_path == take) else {
         return;
@@ -17408,6 +17416,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 start_wgc_recording(ctx.editor_hwnd, ctx, RecTargetMode::NewProject, false);
             }
         }
+        HudHitAction::PauseResume if RESTART_PROMPT_OPEN.load(Ordering::Relaxed) => {}
         HudHitAction::PauseResume => {
             if let Some(cap) = &mut ctx.capture {
                 let res = if cap.process.is_paused() {

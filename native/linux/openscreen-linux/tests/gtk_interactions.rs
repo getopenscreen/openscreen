@@ -891,6 +891,8 @@ done
     hud.restart_btn.emit_clicked();
     assert_eq!(*hud.restart_prompt.borrow(), prompt);
     assert!(is_paused(), "the recording waits for the answer");
+    assert_eq!(hud.toggle_pause_recording(), None);
+    assert!(is_paused(), "the pause shortcut does not resume it behind the question");
     answer("keep");
     assert!(!is_paused(), "the recording goes on");
     assert!(first.exists() && hud.policy.borrow().recording);

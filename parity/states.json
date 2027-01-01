@@ -29,10 +29,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"picker",
-				"direct-import"
-			]
+			"rubric": ["picker", "direct-import"]
 		},
 		{
 			"id": "TRReview",
@@ -76,9 +73,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"transcript-linked"
-			]
+			"rubric": ["transcript-linked"]
 		},
 		{
 			"id": "TRWriting",
@@ -111,9 +106,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"transcript-playhead"
-			]
+			"rubric": ["transcript-playhead"]
 		},
 		{
 			"id": "ACPChat",
@@ -182,9 +175,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"acp-wizard-and-live-chat"
-			]
+			"rubric": ["acp-wizard-and-live-chat"]
 		},
 		{
 			"id": "I18N-RTL-FA",
@@ -226,10 +217,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"os-chrome",
-				"i18n-rtl-unclipped"
-			]
+			"rubric": ["os-chrome", "i18n-rtl-unclipped"]
 		},
 		{
 			"id": "CaptureHud",
@@ -274,12 +262,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"os-chrome",
-				"os-capture-api",
-				"hud-no-clip-teleport",
-				"hud-marquee-markers-ssot"
-			]
+			"rubric": ["os-chrome", "os-capture-api", "hud-no-clip-teleport", "hud-marquee-markers-ssot"]
 		},
 		{
 			"id": "HotkeysKeystrokes",
@@ -343,11 +326,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"os-chrome",
-				"export-ffprobe-parity",
-				"hotkeys-keystrokes-ssot"
-			]
+			"rubric": ["os-chrome", "export-ffprobe-parity", "hotkeys-keystrokes-ssot"]
 		},
 		{
 			"id": "CamCutoutPro",
@@ -375,10 +354,7 @@
 			"requiredControls": [],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"webcam-cutout-pro-parity",
-				"export-ffprobe-parity"
-			]
+			"rubric": ["webcam-cutout-pro-parity", "export-ffprobe-parity"]
 		},
 		{
 			"id": "AudioAec",
@@ -427,9 +403,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"aec-ssot-zero-ducking"
-			]
+			"rubric": ["aec-ssot-zero-ducking"]
 		},
 		{
 			"id": "EDSilencesWaveTc",
@@ -478,10 +452,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"smooth-scrub-no-freeze",
-				"pills-clips-no-regression"
-			]
+			"rubric": ["smooth-scrub-no-freeze", "pills-clips-no-regression"]
 		},
 		{
 			"id": "EDChromaTouchCtxCredit",
@@ -558,11 +529,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"pills-clips-no-regression",
-				"export-ffprobe-parity",
-				"os-chrome"
-			]
+			"rubric": ["pills-clips-no-regression", "export-ffprobe-parity", "os-chrome"]
 		},
 		{
 			"id": "ExpShare",
@@ -626,11 +593,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"os-chrome",
-				"export-ffprobe-parity",
-				"modals-responsive-unclipped"
-			]
+			"rubric": ["os-chrome", "export-ffprobe-parity", "modals-responsive-unclipped"]
 		}
 	]
 }

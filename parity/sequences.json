@@ -12,11 +12,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/**",
 				"native/linux/openscreen-linux/src/widgets/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"launchMode": "hud"
 			},
@@ -52,10 +48,7 @@
 					"expect": "Popover renders on-screen and cleanly dismisses with pixel match"
 				}
 			],
-			"rubric": [
-				"os-chrome",
-				"hud-no-clip-teleport"
-			],
+			"rubric": ["os-chrome", "hud-no-clip-teleport"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 3
@@ -79,11 +72,7 @@
 				"native/linux/openscreen-linux/src/widgets/hud.rs",
 				"native/linux/openscreen-linux/src/widgets/header_bar.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"launchMode": "hud"
 			},
@@ -137,11 +126,7 @@
 					"reason": "macOS 26+ excludes HUD via SCContentFilter(excludingWindows:) instead of window sharingType."
 				}
 			],
-			"rubric": [
-				"os-chrome",
-				"os-capture-api",
-				"hud-no-clip-teleport"
-			]
+			"rubric": ["os-chrome", "os-capture-api", "hud-no-clip-teleport"]
 		},
 		{
 			"id": "J2",
@@ -159,11 +144,7 @@
 				"native/linux/openscreen-linux/src/capture.rs",
 				"native/linux/openscreen-linux/src/audio.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"microphoneAttached": true
 			},
@@ -193,10 +174,7 @@
 					"expect": "Non-empty file (size > 0) with valid H.264 video and AAC/PCM audio"
 				}
 			],
-			"rubric": [
-				"os-capture-api",
-				"real-capture-audio-sync"
-			],
+			"rubric": ["os-capture-api", "real-capture-audio-sync"],
 			"assertions": {
 				"minDurationSec": 3,
 				"requireAudioTrack": true,
@@ -217,11 +195,7 @@
 				"native/linux/openscreen-linux/src/capture.rs",
 				"native/linux/openscreen-linux/src/webcam.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"launchMode": "hud"
 			},
@@ -257,10 +231,7 @@
 					"reason": "Source selection is delegated to XDG Desktop Portal when recording starts."
 				}
 			],
-			"rubric": [
-				"os-capture-api",
-				"real-capture-audio-sync"
-			]
+			"rubric": ["os-capture-api", "real-capture-audio-sync"]
 		},
 		{
 			"id": "CAM-CUTOUT-PRO",
@@ -284,11 +255,7 @@
 				"crates/openscreen-win/src/mac_bridge.rs",
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"hasWebcamTrack": true
@@ -319,11 +286,7 @@
 					"expect": "Motion-adaptive temporal EMA prevents static edge boiling without motion ghosting, reset_segmentation_temporal keeps seek/clip switches deterministic, and Preview == Export matches bit-for-bit across all 3 OSes"
 				}
 			],
-			"rubric": [
-				"webcam-cutout-pro-parity",
-				"export-ffprobe-parity",
-				"smooth-scrub-no-freeze"
-			],
+			"rubric": ["webcam-cutout-pro-parity", "export-ffprobe-parity", "smooth-scrub-no-freeze"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 2
@@ -346,11 +309,7 @@
 				"native/linux/openscreen-linux/src/widgets/timeline/**",
 				"native/linux/openscreen-linux/src/gpu_surface.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -380,9 +339,7 @@
 					"expect": "Scrubbing across the purple freeze-hold clip stays smooth without frozen-frame stalls while camera and captions advance"
 				}
 			],
-			"rubric": [
-				"smooth-scrub-no-freeze"
-			],
+			"rubric": ["smooth-scrub-no-freeze"],
 			"assertions": {
 				"minDurationSec": 2,
 				"maxFrozenFrameRun": 2,
@@ -404,11 +361,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
 				"native/linux/openscreen-linux/src/widgets/timeline/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -438,9 +391,7 @@
 					"expect": "Audio pill moves and trims cleanly with live waveform update"
 				}
 			],
-			"rubric": [
-				"pills-clips-no-regression"
-			],
+			"rubric": ["pills-clips-no-regression"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 3
@@ -464,11 +415,7 @@
 				"native/linux/openscreen-linux/src/widgets/timeline/**",
 				"native/linux/openscreen-linux/src/widgets/timeline.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"minClips": 2
@@ -511,11 +458,7 @@
 					"expect": "Target clip removes cleanly without triggering scrub or reorder"
 				}
 			],
-			"rubric": [
-				"pills-clips-no-regression",
-				"modals-responsive-unclipped",
-				"os-chrome"
-			],
+			"rubric": ["pills-clips-no-regression", "modals-responsive-unclipped", "os-chrome"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 3
@@ -536,11 +479,7 @@
 				"native/linux/openscreen-linux/src/compositor_bridge.rs",
 				"native/linux/openscreen-linux/src/video_player.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"hasWebcamTrack": true
@@ -565,9 +504,7 @@
 					"expect": "Zero frozen stale webcam frames; PiP hides/shows accurately per clip"
 				}
 			],
-			"rubric": [
-				"smooth-scrub-no-freeze"
-			],
+			"rubric": ["smooth-scrub-no-freeze"],
 			"assertions": {
 				"minDurationSec": 2,
 				"maxFrozenFrameRun": 1,
@@ -589,11 +526,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
 				"native/linux/openscreen-linux/src/widgets/timeline/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -623,9 +556,7 @@
 					"expect": "Annotations stay anchored to clip on reorder; cursor lens renders crisply"
 				}
 			],
-			"rubric": [
-				"pills-clips-no-regression"
-			]
+			"rubric": ["pills-clips-no-regression"]
 		},
 		{
 			"id": "TS-WRITING",
@@ -644,11 +575,7 @@
 				"native/linux/openscreen-linux/src/widgets/transcript.rs",
 				"native/linux/openscreen-linux/src/widgets/transcript/writing.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"hasTimedTranscript": true
@@ -679,9 +606,7 @@
 					"expect": "Speech guide renders accurate word-rate markers without clipping"
 				}
 			],
-			"rubric": [
-				"transcript-playhead"
-			]
+			"rubric": ["transcript-playhead"]
 		},
 		{
 			"id": "J7",
@@ -699,11 +624,7 @@
 				"native/linux/openscreen-linux/src/widgets/transcript.rs",
 				"native/linux/openscreen-linux/src/widgets/transcript/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"hasTimedTranscript": true
@@ -740,10 +661,7 @@
 					"expect": "Floating popup cleanly dismisses on both outside click and Esc"
 				}
 			],
-			"rubric": [
-				"transcript-popup-clean",
-				"transcript-linked"
-			],
+			"rubric": ["transcript-popup-clean", "transcript-linked"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 3
@@ -762,11 +680,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationModel.swift",
 				"native/linux/openscreen-linux/src/widgets/transcript/review.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"hasTimedTranscript": true
@@ -797,9 +711,7 @@
 					"expect": "Original voice, camera, and clip timing restore completely"
 				}
 			],
-			"rubric": [
-				"transcript-linked"
-			]
+			"rubric": ["transcript-linked"]
 		},
 		{
 			"id": "TS-EXPORT",
@@ -814,11 +726,7 @@
 				"crates/openscreen-core/src/document.rs",
 				"crates/compositor/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"hasTimedTranscript": true
@@ -843,10 +751,7 @@
 					"expect": "Decoded output duration matches edited transport with valid video + audio streams"
 				}
 			],
-			"rubric": [
-				"export-ffprobe-parity",
-				"transcript-linked"
-			],
+			"rubric": ["export-ffprobe-parity", "transcript-linked"],
 			"assertions": {
 				"minDurationSec": 2,
 				"requireAudioTrack": true,
@@ -866,11 +771,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/**",
 				"native/linux/openscreen-linux/src/widgets/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -900,10 +801,7 @@
 					"expect": "Every hovered icon button displays a readable, unclipped native tooltip"
 				}
 			],
-			"rubric": [
-				"os-chrome",
-				"modals-responsive-unclipped"
-			]
+			"rubric": ["os-chrome", "modals-responsive-unclipped"]
 		},
 		{
 			"id": "J9",
@@ -917,11 +815,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
 				"native/linux/openscreen-linux/src/widgets/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -945,9 +839,7 @@
 					"expect": "Clean bottom breathing margin retained above Timeline divider in default and resized states"
 				}
 			],
-			"rubric": [
-				"modals-responsive-unclipped"
-			],
+			"rubric": ["modals-responsive-unclipped"],
 			"assertions": {
 				"minDurationSec": 2,
 				"maxFrozenFrameRun": 3
@@ -965,11 +857,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/**",
 				"native/linux/openscreen-linux/src/widgets/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -999,10 +887,7 @@
 					"expect": "Real OS cursor API reports default arrow (default/left_ptr)"
 				}
 			],
-			"rubric": [
-				"os-cursor-api",
-				"os-chrome"
-			],
+			"rubric": ["os-cursor-api", "os-chrome"],
 			"assertions": {
 				"minDurationSec": 2
 			}
@@ -1020,11 +905,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
 				"native/linux/openscreen-linux/src/widgets/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -1054,9 +935,7 @@
 					"expect": "Export modal remains unclipped and dismisses cleanly (including post-export)"
 				}
 			],
-			"rubric": [
-				"modals-responsive-unclipped"
-			],
+			"rubric": ["modals-responsive-unclipped"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 3
@@ -1075,11 +954,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
 				"native/linux/openscreen-linux/src/widgets/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -1109,9 +984,7 @@
 					"expect": "Zero clipped bottom action buttons or overflowing controls at narrow widths"
 				}
 			],
-			"rubric": [
-				"modals-responsive-unclipped"
-			],
+			"rubric": ["modals-responsive-unclipped"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 3
@@ -1133,11 +1006,7 @@
 				"native/linux/openscreen-linux/src/i18n.rs",
 				"native/linux/openscreen-linux/src/theme.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -1167,9 +1036,7 @@
 					"expect": "Adjacent buttons repaint hover immediately with zero inert states, buttons show tactile pressed feedback on click, CTAs render clean flat without offset glow, and window caption buttons show balanced centered rounded hover"
 				}
 			],
-			"rubric": [
-				"os-chrome"
-			]
+			"rubric": ["os-chrome"]
 		},
 		{
 			"id": "I18N-RTL-FA",
@@ -1190,11 +1057,7 @@
 				"native/linux/openscreen-linux/src/widgets/app.rs",
 				"native/linux/openscreen-linux/src/widgets/timeline.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -1224,11 +1087,7 @@
 					"expect": "Editor, floating HUD, popovers, and widget layout directions cleanly revert to LTR with zero stale RTL alignment artifacts"
 				}
 			],
-			"rubric": [
-				"os-chrome",
-				"modals-responsive-unclipped",
-				"i18n-rtl-unclipped"
-			],
+			"rubric": ["os-chrome", "modals-responsive-unclipped", "i18n-rtl-unclipped"],
 			"assertions": {
 				"minDurationSec": 2
 			}
@@ -1247,11 +1106,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Services/**",
 				"native/linux/openscreen-linux/src/exporter.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -1281,9 +1136,7 @@
 					"expect": "size > 0, valid H.264 video + AAC audio streams, duration matches edited timeline"
 				}
 			],
-			"rubric": [
-				"export-ffprobe-parity"
-			],
+			"rubric": ["export-ffprobe-parity"],
 			"assertions": {
 				"minDurationSec": 2,
 				"requireAudioTrack": true,
@@ -1303,11 +1156,7 @@
 				"crates/openscreen-core/src/audio_dsp.rs",
 				"crates/openscreen-core/src/perf_telemetry.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"minClips": 2,
@@ -1333,9 +1182,7 @@
 					"expect": "Zero A/V drift, zero clipped pops at clip joins, monotonic PTS"
 				}
 			],
-			"rubric": [
-				"export-ffprobe-parity"
-			],
+			"rubric": ["export-ffprobe-parity"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 1,
@@ -1357,11 +1204,7 @@
 				"crates/openscreen-core/src/captions.rs",
 				"crates/openscreen-core/src/narration/**"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"packagedBuild": true,
 				"allowPaid": false
@@ -1392,10 +1235,7 @@
 					"expect": "16/16 stdio scenarios PASS with identical SRT/WebVTT across all 3 OSes"
 				}
 			],
-			"rubric": [
-				"mcp-parity-no-mutation",
-				"export-ffprobe-parity"
-			],
+			"rubric": ["mcp-parity-no-mutation", "export-ffprobe-parity"],
 			"assertions": {
 				"requireAudioTrack": true,
 				"requireMonotonicTimecode": true
@@ -1413,11 +1253,7 @@
 				"crates/openscreen-core/src/captions.rs",
 				"crates/openscreen-core/src/export.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"transport": "loopback-http"
 			},
@@ -1441,9 +1277,7 @@
 					"expect": "Source .openscreen SHA-256 and revision stay unchanged; cues match MP4 frames"
 				}
 			],
-			"rubric": [
-				"mcp-parity-no-mutation"
-			]
+			"rubric": ["mcp-parity-no-mutation"]
 		},
 		{
 			"id": "MCP-LIVE",
@@ -1458,11 +1292,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift",
 				"native/linux/openscreen-linux/src/widgets/app.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"packagedBuild": true
@@ -1487,9 +1317,7 @@
 					"expect": "Live MCP edits cleanly undo in one step and restore timeline & preview state"
 				}
 			],
-			"rubric": [
-				"mcp-parity-no-mutation"
-			],
+			"rubric": ["mcp-parity-no-mutation"],
 			"assertions": {
 				"minDurationSec": 2
 			}
@@ -1512,11 +1340,7 @@
 				"native/linux/openscreen-linux/src/widgets/chat_panel.rs",
 				"native/linux/openscreen-linux/src/widgets/dialogs.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -1546,10 +1370,7 @@
 					"expect": "Banner shows copyable official login command and 1-click Switch to OpenCode + fal.ai transitions directly to OpenCode setup/connect"
 				}
 			],
-			"rubric": [
-				"acp-wizard-and-live-chat",
-				"modals-responsive-unclipped"
-			],
+			"rubric": ["acp-wizard-and-live-chat", "modals-responsive-unclipped"],
 			"assertions": {
 				"minDurationSec": 2
 			}
@@ -1571,11 +1392,7 @@
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ChatStripView.swift",
 				"native/linux/openscreen-linux/src/widgets/chat_panel.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -1605,10 +1422,7 @@
 					"expect": "Active turn cancels cleanly without wedging the session and zero orphan ACP child processes remain after app exit"
 				}
 			],
-			"rubric": [
-				"acp-wizard-and-live-chat",
-				"mcp-parity-no-mutation"
-			],
+			"rubric": ["acp-wizard-and-live-chat", "mcp-parity-no-mutation"],
 			"assertions": {
 				"minDurationSec": 3
 			}
@@ -1748,11 +1562,7 @@
 				"native/linux/openscreen-linux/src/widgets/header_bar.rs",
 				".github/workflows/release-native.yml"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"packagedBuild": true
 			},
@@ -1788,10 +1598,7 @@
 					"reason": "Must test via signed rc.N -> rc.(N+1) feed without modifying signed .app bundle seal."
 				}
 			],
-			"rubric": [
-				"os-updater-package",
-				"updater-click-only"
-			]
+			"rubric": ["os-updater-package", "updater-click-only"]
 		},
 		{
 			"id": "PLAT-NATIVE",
@@ -1805,11 +1612,7 @@
 				"native/linux/openscreen-linux/**",
 				".github/workflows/release-native.yml"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"packagedBuild": true
 			},
@@ -1843,10 +1646,7 @@
 					"reason": "Windows distribution prioritizes Microsoft Store packaging (Store-signed); standalone NSIS/EXE installers do not require a third-party Authenticode certificate."
 				}
 			],
-			"rubric": [
-				"os-updater-package",
-				"os-capture-api"
-			]
+			"rubric": ["os-updater-package", "os-capture-api"]
 		},
 		{
 			"id": "LINUX-PERF-HYPR",
@@ -1876,9 +1676,7 @@
 				"native/linux/openscreen-linux/src/webcam.rs",
 				"native/linux/openscreen-linux/src/widgets/hud.rs"
 			],
-			"platforms": [
-				"linux"
-			],
+			"platforms": ["linux"],
 			"preconditions": {
 				"launchMode": "hud"
 			},
@@ -1914,12 +1712,7 @@
 					"reason": "Hyprland IPC cursor telemetry, window rules, and restore_token persistence are strictly gated on HYPRLAND_INSTANCE_SIGNATURE; 4K60 DMA-BUF/VA-API, sws_scale_frame, SSE4.1 copy, arrival-slot pacing, and Device Settings release apply to all Linux desktops."
 				}
 			],
-			"rubric": [
-				"os-capture-api",
-				"os-chrome",
-				"hud-no-clip-teleport",
-				"real-capture-audio-sync"
-			],
+			"rubric": ["os-capture-api", "os-chrome", "hud-no-clip-teleport", "real-capture-audio-sync"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 1,
@@ -1949,11 +1742,7 @@
 				"native/linux/openscreen-linux/src/widgets/timeline.rs",
 				"native/linux/openscreen-linux/src/desktop.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"launchMode": "hud"
 			},
@@ -1989,12 +1778,7 @@
 					"reason": "On Wayland sessions where global pointer coordinates are unavailable to clients, HUD monitor relocation gracefully no-ops and falls back to the compositor surface monitor."
 				}
 			],
-			"rubric": [
-				"os-chrome",
-				"os-capture-api",
-				"hud-no-clip-teleport",
-				"hud-marquee-markers-ssot"
-			],
+			"rubric": ["os-chrome", "os-capture-api", "hud-no-clip-teleport", "hud-marquee-markers-ssot"],
 			"assertions": {
 				"minDurationSec": 4,
 				"maxFrozenFrameRun": 3
@@ -2029,11 +1813,7 @@
 				"native/linux/openscreen-linux/src/widgets/dialogs.rs",
 				"native/linux/openscreen-linux/src/widgets/inspector.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"launchMode": "hud"
 			},
@@ -2069,11 +1849,7 @@
 					"reason": "Global hotkeys use org.freedesktop.portal.GlobalShortcuts when available on Wayland/X11, falling back to X11 key grabs when the portal is absent."
 				}
 			],
-			"rubric": [
-				"os-chrome",
-				"export-ffprobe-parity",
-				"hotkeys-keystrokes-ssot"
-			],
+			"rubric": ["os-chrome", "export-ffprobe-parity", "hotkeys-keystrokes-ssot"],
 			"assertions": {
 				"minDurationSec": 4,
 				"requireMonotonicTimecode": true
@@ -2114,11 +1890,7 @@
 				"native/linux/openscreen-linux/src/widgets/hud.rs",
 				"native/linux/openscreen-linux/src/widgets/app.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"launchMode": "hud",
 				"microphoneAttached": true
@@ -2213,11 +1985,7 @@
 				"native/linux/openscreen-linux/src/audio.rs",
 				"native/linux/openscreen-linux/src/widgets/inspector.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"launchMode": "editor",
 				"fixture": "stereo-right-only-mic-clip"
@@ -2257,12 +2025,7 @@
 			"assertions": {
 				"requireAudioTrack": true,
 				"requireBalancedMonoLrDiffMax": 0.001,
-				"requireLufsMonotonicPresets": [
-					-23,
-					-16,
-					-14,
-					-12
-				],
+				"requireLufsMonotonicPresets": [-23, -16, -14, -12],
 				"requireZeroLufsOffsetForOff": true,
 				"requireVoiceEnhanceZeroDelayShift": true,
 				"requireAcpCancelPermissionReply": true
@@ -2303,11 +2066,7 @@
 				"native/linux/openscreen-linux/src/widgets/timeline/edit.rs",
 				"native/linux/openscreen-linux/src/widgets/timeline/tools.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true,
 				"hasWebcamTrack": true
@@ -2344,11 +2103,7 @@
 					"expect": "Exported MP4 matches Editor preview frame-for-frame across all positioned PiP corners and transitions with zero aspect-ratio distortion or stale webcam frames"
 				}
 			],
-			"rubric": [
-				"preview-export-layout-parity",
-				"smooth-scrub-no-freeze",
-				"export-ffprobe-parity"
-			],
+			"rubric": ["preview-export-layout-parity", "smooth-scrub-no-freeze", "export-ffprobe-parity"],
 			"assertions": {
 				"minDurationSec": 3,
 				"requireVideoTrack": true,
@@ -2386,11 +2141,7 @@
 				"native/linux/openscreen-linux/src/widgets/inspector.rs",
 				"native/linux/openscreen-linux/src/ui_state.rs"
 			],
-			"platforms": [
-				"macos",
-				"windows",
-				"linux"
-			],
+			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -2420,10 +2171,7 @@
 					"expect": "Exported MP4 footage matches live GPU preview pixel-for-pixel across D3D11, Metal, and Vulkan with zero wallpaper/cursor/caption corruption"
 				}
 			],
-			"rubric": [
-				"os-chrome",
-				"export-ffprobe-parity"
-			],
+			"rubric": ["os-chrome", "export-ffprobe-parity"],
 			"assertions": {
 				"minDurationSec": 3,
 				"requirePreviewExportParity": true
@@ -2454,11 +2202,7 @@
 				"native/linux/openscreen-linux/src/widgets/app.rs",
 				".github/workflows/release-native.yml"
 			],
-			"platforms": [
-				"windows",
-				"macos",
-				"linux"
-			],
+			"platforms": ["windows", "macos", "linux"],
 			"preconditions": {
 				"editMode": true
 			},
@@ -2488,11 +2232,7 @@
 					"expect": "Drive requests only drive.file and stores under openscreen.share.google.drive.*; YouTube requests ONLY youtube.upload with zero drive.file and zero include_granted_scopes (preserving Google Brand Accounts) and includes timeline chapters in description; Settings -> Sharing -> Unlink sends remote POST /revoke for all unique tokens and purges all OS vault keys; openscreen-cli share --history --json lists both shared links"
 				}
 			],
-			"rubric": [
-				"os-chrome",
-				"export-ffprobe-parity",
-				"modals-responsive-unclipped"
-			],
+			"rubric": ["os-chrome", "export-ffprobe-parity", "modals-responsive-unclipped"],
 			"assertions": {
 				"minDurationSec": 3,
 				"requireFaststartMoovBeforeMdat": true,

@@ -1240,7 +1240,7 @@ impl ZeroCopyGpuPipeline {
             HudPopoverKind::DeviceSettings => {
                 let title = hud.tr("launch.settings.title", "Settings");
                 self.draw_text_ellipsized(
-                    title,
+                    &title,
                     RectF {
                         x: if hud_rtl { pr.x + 42.0 } else { pr.x + 14.0 },
                         y: pr.y + 7.0,

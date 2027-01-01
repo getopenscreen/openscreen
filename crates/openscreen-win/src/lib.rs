@@ -2387,7 +2387,7 @@ mod tests {
         assert!(!hud.is_action_locked(&HudHitAction::CloseHud));
         let rec_uia = build_hud_uia_tree(&hud);
         assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.pause"));
-        assert!(!rec_uia.children.iter().any(|c| c.automation_id == "hud.restart"));
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.restart"));
         assert!(!rec_uia.children.iter().any(|c| c.automation_id == "hud.cancel"));
         assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.notes"));
         assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.deviceSettings"));
@@ -8213,7 +8213,7 @@ mod tests {
         assert!(hud.is_action_locked(&HudHitAction::ToggleSysAudio));
         assert!(hud.is_action_locked(&HudHitAction::ToggleMic));
         assert!(hud.is_action_locked(&HudHitAction::ToggleCamera));
-        assert!(hud.is_action_locked(&HudHitAction::OpenDeviceSettings));
+        assert!(!hud.is_action_locked(&HudHitAction::OpenDeviceSettings));
         assert!(hud.is_action_locked(&HudHitAction::ToggleCursor));
         assert!(hud.is_action_locked(&HudHitAction::ToggleLanguageMenu));
         assert!(hud.is_action_locked(&HudHitAction::OpenStudio));
@@ -8231,6 +8231,7 @@ mod tests {
         assert!(!hud.is_action_locked(&HudHitAction::CloseHud));
         assert!(hud.is_action_locked(&HudHitAction::ToggleSourcePicker));
         assert!(hud.is_action_locked(&HudHitAction::ToggleRecord));
+        assert!(hud.is_action_locked(&HudHitAction::OpenDeviceSettings));
         assert!(hud.is_action_locked(&HudHitAction::OpenStudio));
     }
 

@@ -241,7 +241,8 @@ const char *osc_pw_frame_bounds_reason(uint32_t data_type, uint32_t maxsize, siz
 /* DMA-BUF mapoffset and shared-mapping lifecycle test helpers. */
 int osc_pw_dmabuf_mapped_len(size_t allocation_len, uint32_t mapoffset, size_t *mapped_len);
 int osc_pw_dmabuf_map_lifecycle_valid(void);
-int osc_pw_dmabuf_add_buffer_route(int fd, int prefer_dmabuf);
+int osc_pw_dmabuf_add_buffer_route(int fd, int prefer_dmabuf, uint64_t modifier, uint32_t width,
+                                   int32_t stride, uint32_t previous_width);
 
 /* The modifiers of `out` that `mods` also holds, kept in place; returns their count. */
 int osc_pw_keep_common_modifiers(uint64_t *out, int n, const uint64_t *mods, int m);

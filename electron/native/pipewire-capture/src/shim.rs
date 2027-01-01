@@ -156,7 +156,14 @@ extern "C" {
     #[cfg(test)]
     fn osc_pw_dmabuf_map_lifecycle_valid() -> i32;
     #[cfg(test)]
-    fn osc_pw_dmabuf_add_buffer_route(fd: i32, prefer_dmabuf: i32) -> i32;
+    fn osc_pw_dmabuf_add_buffer_route(
+        fd: i32,
+        prefer_dmabuf: i32,
+        modifier: u64,
+        width: u32,
+        stride: i32,
+        previous_width: u32,
+    ) -> i32;
     #[cfg(test)]
     fn osc_pw_keep_common_modifiers(out: *mut u64, n: i32, mods: *const u64, m: i32) -> i32;
     #[cfg(test)]
@@ -1702,11 +1709,16 @@ mod tests {
     }
 
     /// A LINEAR dmabuf maps, and used to be read on the CPU for that reason even
-    /// with the VAAPI import available. A regular file stands in for one: it
-    /// seeks to its size and maps, which is all `osc_on_add_buffer` asks of it.
+    /// with the VAAPI import available. It still is when its pitch is one the
+    /// import would misread. A regular file stands in for one: it seeks to its
+    /// size and maps, which is all `osc_on_add_buffer` asks of it.
     #[test]
-    fn a_mappable_dmabuf_goes_to_the_gpu_import_when_it_is_available() {
+    fn a_dmabuf_goes_to_the_gpu_import_unless_its_pitch_would_be_misread() {
         use std::os::fd::AsRawFd;
+
+        const CPU: i32 = 1;
+        const GPU: i32 = 2;
+        const TILED: i64 = 0x0100_0000_0000_0009; // I915_FORMAT_MOD_4_TILED
 
         let path = std::env::temp_dir()
             .join(format!("osc-linear-dmabuf-{}", std::process::id()));
@@ -1714,16 +1726,32 @@ mod tests {
         let plane = std::fs::File::open(&path).expect("open the stand-in plane");
         let _ = std::fs::remove_file(&path);
 
-        // SAFETY: `plane` stays open across both calls; the helper builds its own
-        // synthetic session and buffer, and unmaps whatever it mapped.
-        let (cpu, gpu) = unsafe {
-            (
-                osc_pw_dmabuf_add_buffer_route(plane.as_raw_fd(), 0),
-                osc_pw_dmabuf_add_buffer_route(plane.as_raw_fd(), 1),
-            )
-        };
-        assert_eq!(cpu, 1, "without the import, a mappable plane is read on the CPU");
-        assert_eq!(gpu, 2, "with the import, it is left unmapped for the GPU");
+        // (what, prefer_dmabuf, modifier, width, stride, previous_width, route)
+        let cases = [
+            ("no import available", 0, DRM_FORMAT_MOD_LINEAR, 2880, 11520, 0, CPU),
+            ("aligned pitch", 1, DRM_FORMAT_MOD_LINEAR, 2880, 11520, 0, GPU),
+            ("unaligned pitch", 1, DRM_FORMAT_MOD_LINEAR, 2578, 10312, 0, CPU),
+            ("unaligned width, stride unknown", 1, DRM_FORMAT_MOD_LINEAR, 2578, 0, 0, CPU),
+            ("unaligned width, padded rows", 1, DRM_FORMAT_MOD_LINEAR, 2578, 10496, 0, GPU),
+            ("tiled, whatever its width", 1, TILED, 2578, 10312, 0, GPU),
+            ("resized from an unaligned width", 1, DRM_FORMAT_MOD_LINEAR, 2560, 10240, 2578, CPU),
+            ("resized to an unaligned width", 1, DRM_FORMAT_MOD_LINEAR, 2578, 10312, 2560, CPU),
+        ];
+        for (what, prefer, modifier, width, stride, previous, route) in cases {
+            // SAFETY: `plane` stays open across the call; the helper builds its own
+            // synthetic session and buffer, and unmaps whatever it mapped.
+            let taken = unsafe {
+                osc_pw_dmabuf_add_buffer_route(
+                    plane.as_raw_fd(),
+                    prefer,
+                    modifier as u64,
+                    width,
+                    stride,
+                    previous,
+                )
+            };
+            assert_eq!(taken, route, "{what}");
+        }
     }
 
     /// `maxsize` is advisory on the DMA-BUF path, so it can be arbitrarily

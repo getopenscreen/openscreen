@@ -228,11 +228,17 @@ struct osc_pw_session {
     /* Set from the negotiated format's SPA_VIDEO_FLAG_MODIFIER, which is what
      * decides whether buffers arrive as dmabuf fds or shared memory. */
     int uses_dmabuf;
-    /* Latched when a dmabuf buffer is left unmapped: always under prefer_dmabuf,
-     * and otherwise when it cannot be CPU-mmap'd (a tiled buffer on, e.g.,
-     * AMD/mutter). Frames then travel as raw dmabuf descriptors for a GPU import
-     * (issue #507) instead of the shared-memory path. */
+    /* Latched when a dmabuf buffer is left unmapped: under prefer_dmabuf unless
+     * linear_on_cpu says otherwise, and without it when the buffer cannot be
+     * CPU-mmap'd (a tiled buffer on, e.g., AMD/mutter). Frames then travel as raw
+     * dmabuf descriptors for a GPU import (issue #507) instead of the
+     * shared-memory path. */
     int import_dmabuf;
+    /* Latched when a LINEAR buffer had a pitch the VAAPI import would misread.
+     * Every later LINEAR buffer is then read on the CPU too: a capture that
+     * opened on a CPU frame has no importer, so a window resized to an aligned
+     * width must not switch route mid-recording. */
+    int linear_on_cpu;
     /* Set when the VAAPI import is unavailable but EGL can import dmabufs (the
      * proprietary NVIDIA driver, issue #1503). The dmabuf offer then carries the
      * modifiers EGL imports, and osc_read_frame reads each tiled frame back
@@ -1227,6 +1233,32 @@ static uint64_t osc_live_buffer_generation(struct osc_pw_session *session,
     return 0;
 }
 
+/* The row pitch, in bytes, Intel's iHD driver rounds an imported surface up to. */
+#define OSC_VA_PITCH_ALIGNMENT 64
+
+/*
+ * Whether the VAAPI import would misread this LINEAR buffer.
+ *
+ * Mesa's Intel drivers allocate a LINEAR buffer with tightly packed rows, so an
+ * arbitrary window width gives a pitch off the 64-byte boundary. iHD imports it
+ * without an error but reads it at the rounded-up pitch, which shears the whole
+ * picture (2578 px rows read as 2592). The producer's stride decides, since other
+ * drivers pad their rows; the width stands in while the stride is not filled in.
+ */
+static int osc_linear_pitch_misread(const struct osc_pw_session *session,
+                                    const struct spa_data *data)
+{
+    uint64_t pitch = (uint64_t)session->format.size.width * 4;
+
+    if (session->format.modifier != OSC_DRM_FORMAT_MOD_LINEAR) {
+        return 0;
+    }
+    if (data->chunk != NULL && data->chunk->stride > 0) {
+        pitch = (uint64_t)data->chunk->stride;
+    }
+    return pitch % OSC_VA_PITCH_ALIGNMENT != 0;
+}
+
 static void osc_on_add_buffer(void *userdata, struct pw_buffer *pw_buf)
 {
     struct osc_pw_session *session = userdata;
@@ -1248,18 +1280,24 @@ static void osc_on_add_buffer(void *userdata, struct pw_buffer *pw_buf)
     }
     /*
      * With the VAAPI import available, every dmabuf goes to the GPU, a LINEAR one
-     * included. A LINEAR buffer does map, which is why it used to take the CPU
-     * route: copied out of write-combined memory on this thread, converted to
-     * NV12 by swscale and uploaded straight back to the GPU it came from — about
-     * 10 ms of main-thread work per 4K frame (xdg-desktop-portal-hyprland hands
-     * out nothing else). The import reads the same buffer where it already is.
-     * Nothing is mapped, exactly as for a tiled buffer.
+     * included, unless the import would misread its pitch (see
+     * osc_linear_pitch_misread). A LINEAR buffer does map, which is why it used
+     * to take the CPU route: copied out of write-combined memory on this thread,
+     * converted to NV12 by swscale and uploaded straight back to the GPU it came
+     * from — about 10 ms of main-thread work per 4K frame
+     * (xdg-desktop-portal-hyprland hands out nothing else). The import reads the
+     * same buffer where it already is. Nothing is mapped, exactly as for a tiled
+     * buffer.
      *
      * On the EGL readback path (VAAPI unavailable), a tiled buffer is never read
      * through a CPU mapping even where the driver would allow the mmap: its bytes
      * are not in raster order.
      */
-    if (session->prefer_dmabuf ||
+    if (session->prefer_dmabuf && osc_linear_pitch_misread(session, data)) {
+        session->linear_on_cpu = 1;
+    }
+    if ((session->prefer_dmabuf &&
+         !(session->linear_on_cpu && session->format.modifier == OSC_DRM_FORMAT_MOD_LINEAR)) ||
         (session->egl_readback && session->format.modifier != OSC_DRM_FORMAT_MOD_LINEAR &&
          session->format.modifier != OSC_DRM_FORMAT_MOD_INVALID)) {
         session->import_dmabuf = 1;
@@ -1354,13 +1392,17 @@ static void osc_on_remove_buffer(void *userdata, struct pw_buffer *pw_buf)
 /*
  * The route osc_on_add_buffer gives a DMA-BUF plane backed by `fd`, which the
  * caller makes mappable: 1 when it stored a CPU mapping, 2 when it left the
- * plane unmapped for a GPU import, 0 for anything else. The buffer is removed
- * again before returning, so no mapping outlives the call.
+ * plane unmapped for a GPU import, 0 for anything else. `stride` 0 is a producer
+ * that has not filled it in. A `previous_width` above 0 first adds and removes a
+ * buffer of that width in the same session, as a resized window does. Every
+ * buffer is removed again before returning, so no mapping outlives the call.
  */
-int osc_pw_dmabuf_add_buffer_route(int fd, int prefer_dmabuf)
+int osc_pw_dmabuf_add_buffer_route(int fd, int prefer_dmabuf, uint64_t modifier, uint32_t width,
+                                   int32_t stride, uint32_t previous_width)
 {
     struct osc_pw_session session;
     struct spa_data data;
+    struct spa_chunk chunk;
     struct spa_buffer buffer;
     struct pw_buffer pw_buf;
     int mapped = 0;
@@ -1369,23 +1411,34 @@ int osc_pw_dmabuf_add_buffer_route(int fd, int prefer_dmabuf)
 
     memset(&session, 0, sizeof(session));
     memset(&data, 0, sizeof(data));
+    memset(&chunk, 0, sizeof(chunk));
     memset(&buffer, 0, sizeof(buffer));
     memset(&pw_buf, 0, sizeof(pw_buf));
     session.prefer_dmabuf = prefer_dmabuf;
+    session.format.modifier = modifier;
     data.type = SPA_DATA_DmaBuf;
     data.fd = fd;
     data.flags = SPA_DATA_FLAG_READABLE | SPA_DATA_FLAG_MAPPABLE;
+    data.chunk = &chunk;
     buffer.n_datas = 1;
     buffer.datas = &data;
     pw_buf.buffer = &buffer;
 
+    if (previous_width > 0) {
+        session.format.size.width = previous_width;
+        osc_on_add_buffer(&session, &pw_buf);
+        osc_on_remove_buffer(&session, &pw_buf);
+    }
+    session.format.size.width = width;
+    chunk.stride = stride;
     osc_on_add_buffer(&session, &pw_buf);
     for (i = 0; i < OSC_MAX_DMABUF_MAPS; i++) {
         mapped |= session.dmabuf_maps[i].ptr != NULL;
     }
-    if (mapped && !session.import_dmabuf) {
+    /* A mapping wins over the import_dmabuf latch, as it does in osc_read_frame. */
+    if (mapped) {
         route = 1;
-    } else if (!mapped && session.import_dmabuf) {
+    } else if (session.import_dmabuf) {
         route = 2;
     }
     osc_on_remove_buffer(&session, &pw_buf);
@@ -1610,7 +1663,7 @@ static int osc_read_frame(struct osc_pw_session *session, const struct spa_buffe
             if (!session->import_dmabuf) {
                 return 0;
             }
-            /* No CPU mapping exists (any dmabuf under prefer_dmabuf, or a tiled
+            /* No CPU mapping exists (a dmabuf routed to the import, or a tiled
              * one). It travels up as a raw descriptor for a GPU import instead of
              * being read here. */
             is_dmabuf_import = 1;

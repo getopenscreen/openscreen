@@ -355,6 +355,31 @@ pub struct Capture {
     /// then place it in a rectangle the file does not show. This is the one the
     /// file DOES show.
     content: shim::CropRect,
+    /// A committed-size picture holding a frame smaller than that. Empty until a
+    /// window shrinks, then reused. See [`pad_to_committed`].
+    padded: Vec<u8>,
+}
+
+/// Copies a picture into the top-left corner of a black one of the `committed`
+/// size, cropping whatever sticks out, and returns the stride of the result.
+fn pad_to_committed(
+    padded: &mut Vec<u8>,
+    pixels: &[u8],
+    stride: usize,
+    (width, height): (i32, i32),
+    (committed_width, committed_height): (i32, i32),
+) -> usize {
+    let padded_stride = committed_width as usize * BYTES_PER_SOURCE_PIXEL;
+    padded.clear();
+    padded.resize(padded_stride * committed_height as usize, 0);
+    let row = width.min(committed_width).max(0) as usize * BYTES_PER_SOURCE_PIXEL;
+    let rows = height.min(committed_height).max(0) as usize;
+    for (to, from) in padded.chunks_exact_mut(padded_stride).zip(pixels.chunks(stride)).take(rows) {
+        // The last row may be short of a full stride, but never of its pixels.
+        let row = row.min(from.len());
+        to[..row].copy_from_slice(&from[..row]);
+    }
+    padded_stride
 }
 
 /// The outcome of staging one captured frame.
@@ -500,6 +525,7 @@ impl Capture {
                 committed_width: width,
                 committed_height: height,
                 content: shim::CropRect { x: 0, y: 0, width, height },
+                padded: Vec::new(),
             },
             selection,
         ))
@@ -629,7 +655,20 @@ impl Capture {
             .get(offset..)
             .ok_or_else(|| format!("crop offset {offset} is past the end of the frame"))?;
 
-        self.encoder.stage(pixels, frame.stride, format)?;
+        // Hyprland renegotiates a shrunk window to a smaller buffer, which no read
+        // origin can fit the committed size into.
+        if frame.width < self.committed_width || frame.height < self.committed_height {
+            let stride = pad_to_committed(
+                &mut self.padded,
+                pixels,
+                frame.stride,
+                (frame.width, frame.height),
+                (self.committed_width, self.committed_height),
+            );
+            self.encoder.stage(&self.padded, stride, format)?;
+        } else {
+            self.encoder.stage(pixels, frame.stride, format)?;
+        }
         self.mark_staged(frame.arrived);
         Ok(StageOutcome::Staged)
     }
@@ -1569,6 +1608,57 @@ mod tests {
         assert!(staged.is_ok(), "the read must be clamped back inside the frame: {staged:?}");
         let _ = capture.finish();
         let _ = std::fs::remove_file(&output);
+    }
+
+    /// Hyprland renegotiates the stream when a window is resized, so the whole
+    /// buffer ends up smaller than the committed size: narrower, shorter, or
+    /// narrower and taller. None of them may end the recording.
+    #[test]
+    fn a_frame_smaller_than_the_committed_size_is_staged() {
+        let output = std::env::temp_dir().join("openscreen-capture-smaller.mp4");
+        let (mut capture, _) =
+            Capture::start(&output, 320, 240, 30, Some(1_000_000), Some(Backend::Software), Vec::new(), None)
+                .expect("start");
+
+        for (width, height) in [(200, 240), (320, 100), (200, 100), (200, 400)] {
+            let staged = capture.stage(&cropped_frame(
+                width,
+                height,
+                shim::CropRect { x: 0, y: 0, width, height },
+                shim::constants().video_format_bgrx,
+            ));
+            assert_eq!(staged, Ok(StageOutcome::Staged), "{width}x{height}");
+        }
+        let _ = capture.finish();
+        let _ = std::fs::remove_file(&output);
+    }
+
+    #[test]
+    fn padding_keeps_rows_in_place_and_blacks_out_the_rest() {
+        // 2x3 px at a stride of 12 bytes, the last row cut right after its pixels.
+        let mut pixels = Vec::new();
+        for value in 1..=3u8 {
+            pixels.extend([value; 8]);
+            pixels.extend([0xEE; 4]);
+        }
+        pixels.truncate(2 * 12 + 8);
+
+        // A dirty buffer from an earlier frame must not show through.
+        let mut padded = vec![0xFF; 64];
+        let stride = pad_to_committed(&mut padded, &pixels, 12, (2, 3), (3, 4));
+
+        assert_eq!(stride, 12);
+        let mut expected = Vec::new();
+        for value in [1u8, 2, 3] {
+            expected.extend([value; 8]);
+            expected.extend([0; 4]);
+        }
+        expected.extend([0; 12]);
+        assert_eq!(padded, expected);
+
+        // Narrower but taller: the extra rows are cut off.
+        pad_to_committed(&mut padded, &pixels, 12, (2, 3), (3, 2));
+        assert_eq!(padded, expected[..24]);
     }
 
     /// A window whose size is odd is rounded down once, at encoder open. Judging

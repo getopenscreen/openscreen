@@ -2607,4 +2607,170 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertEqual(pressedReduced.brightness, pressed.brightness, accuracy: 0.0001)
         XCTAssertEqual(pressedReduced.scale, 1.0, accuracy: 0.0001)
     }
+
+    func testTranscriptWritingTextResolvesParagraphDirectionPerUAX9() {
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("سلام دنیا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("مرحبا بالعالم"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("1. سلام دنیا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("۱. سلام دنیا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("\u{0661}. مرحبا"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("\u{0E51}. مرحبا"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("\u{2160}. مرحبا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("\u{07C1}. Welcome"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("\u{2460}. مرحبا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("\u{2066}English\u{2069} مرحبا"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("مرحبا OpenScreen!"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("Welcome to مرحبا world!"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("APIها"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("\u{FD3E}Welcome\u{FD3F}"))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("\u{FD40}\u{FDCF}\u{FDFD}\u{FDFF}Welcome"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("\u{FDFC}Welcome"))
+        XCTAssertTrue(TranscriptWritingText.isRTLParagraph("123 ...", fallback: true))
+        XCTAssertFalse(TranscriptWritingText.isRTLParagraph("123 ...", fallback: false))
+    }
+
+    func testNarrationPlaybackMapsScalarProgressToUTF16() {
+        let text = "a\u{1F600}b"
+        let cases: [(CGFloat, CGFloat)] = [
+            (-1, 0), (1.0 / 3, 1), (0.5, 2), (2.0 / 3, 3), (2, 4),
+        ]
+        for (fraction, expected) in cases {
+            XCTAssertEqual(NarrationTextView.playbackUTF16Position(in: text, fraction: fraction), expected, accuracy: 1e-8)
+        }
+    }
+
+    func testNarrationPlayheadAdvancesRightToLeftForRTLAndLeftToRightForLTR() throws {
+        func makeTextView(_ text: String, paraDir: NSWritingDirection, width: CGFloat = 240, silenceRange: NSRange? = nil) -> NSTextView {
+            let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 240))
+            tv.textContainerInset = NSSize(width: NarrationTextView.TextLayout.textContainerInsetX, height: NarrationTextView.TextLayout.textContainerInsetY)
+            tv.textContainer?.lineFragmentPadding = NarrationTextView.TextLayout.defaultLineFragmentPadding
+            tv.textContainer?.widthTracksTextView = true
+            let ps = NSMutableParagraphStyle()
+            ps.minimumLineHeight = 24
+            ps.paragraphSpacing = 10
+            ps.baseWritingDirection = paraDir
+            let attr = NSMutableAttributedString(string: text, attributes: [
+                .paragraphStyle: ps,
+                .font: NSFont.systemFont(ofSize: 14),
+                .baselineOffset: 3.5,
+            ])
+            if let silenceRange {
+                let blank = NSAttributedString(string: "\u{00a0}", attributes: [.font: NSFont.systemFont(ofSize: 14)]).size().width
+                attr.addAttribute(.kern, value: 6.8 - blank, range: silenceRange)
+            }
+            tv.textStorage?.setAttributedString(attr)
+            tv.layoutManager?.ensureLayout(for: tv.textContainer!)
+            return tv
+        }
+
+        let supplementary = makeTextView("a\u{1F600}b", paraDir: .leftToRight)
+        let supplementaryLayout = try XCTUnwrap(supplementary.layoutManager)
+        let supplementaryContainer = try XCTUnwrap(supplementary.textContainer)
+        let supplementaryStorage = try XCTUnwrap(supplementary.textStorage)
+        let afterA = try XCTUnwrap(NarrationTextView.playheadGeometry(
+            for: NSRange(location: 0, length: 1), fraction: 1,
+            in: supplementaryLayout, container: supplementaryContainer, storage: supplementaryStorage,
+            origin: supplementary.textContainerOrigin
+        ))
+        let scalarBoundary = try XCTUnwrap(NarrationTextView.playheadGeometry(
+            for: NSRange(location: 0, length: 4), fraction: 1.0 / 3,
+            in: supplementaryLayout, container: supplementaryContainer, storage: supplementaryStorage,
+            origin: supplementary.textContainerOrigin
+        ))
+        XCTAssertEqual(scalarBoundary.x, afterA.x, accuracy: 0.01)
+
+        let cases: [(text: String, word: String, dir: NSWritingDirection, width: CGFloat, expectRTL: Bool)] = [
+            ("سلام دنیا خوبی", "سلام", .rightToLeft, 240, true),
+            ("سلام دنیا خوبی   ", "دنیا", .rightToLeft, 240, true),
+            ("لا اله الا", "لا", .rightToLeft, 240, true),
+            ("می‌روم خانه‌تان امروز", "خانه‌تان", .rightToLeft, 240, true),
+            ("بِسْمِ اللّٰهِ", "بِسْمِ", .rightToLeft, 240, true),
+            ("سلام OpenScreen عزیز", "OpenScreen", .rightToLeft, 240, false),
+            ("OpenScreen سلام دنیا", "سلام", .leftToRight, 240, true),
+            ("سلام دنیا خوبی چطوری امروز همه چیز خوب است یا نه؟", "چطوری", .rightToLeft, 160, true),
+            ("Hello world today", "world", .leftToRight, 240, false),
+        ]
+
+        for item in cases {
+            let tv = makeTextView(item.text, paraDir: item.dir, width: item.width)
+            let lm = try XCTUnwrap(tv.layoutManager)
+            let tc = try XCTUnwrap(tv.textContainer)
+            let storage = try XCTUnwrap(tv.textStorage)
+            let wordRange = (item.text as NSString).range(of: item.word)
+            XCTAssertNotEqual(wordRange.location, NSNotFound)
+            let glyphRange = lm.glyphRange(forCharacterRange: wordRange, actualCharacterRange: nil)
+            let enc = NarrationTextView.visualBounds(forGlyphRange: glyphRange, in: lm, container: tc)
+                .offsetBy(dx: tv.textContainerOrigin.x, dy: tv.textContainerOrigin.y)
+
+            let xs = try stride(from: 0.0, through: 1.0, by: 0.25).map { frac -> CGFloat in
+                let geom = try XCTUnwrap(NarrationTextView.playheadGeometry(
+                    for: wordRange,
+                    fraction: CGFloat(frac),
+                    in: lm,
+                    container: tc,
+                    storage: storage,
+                    origin: tv.textContainerOrigin
+                ))
+                XCTAssertGreaterThanOrEqual(geom.x, enc.minX - 0.5, "\(item.text) / \(item.word)")
+                XCTAssertLessThanOrEqual(geom.x, enc.maxX + 0.5, "\(item.text) / \(item.word)")
+                return geom.x
+            }
+            // Shaping can repeat intermediate positions, but the word must advance overall.
+            let start = try XCTUnwrap(xs.first)
+            let end = try XCTUnwrap(xs.last)
+            let advance = item.expectRTL ? start - end : end - start
+            XCTAssertGreaterThan(advance, 0.01, "Word \(item.word) must advance in its reading direction: \(xs)")
+            for i in 1..<xs.count {
+                if item.expectRTL {
+                    XCTAssertLessThanOrEqual(xs[i], xs[i - 1] + 0.01, "RTL word \(item.word) must progress right-to-left: \(xs)")
+                } else {
+                    XCTAssertGreaterThanOrEqual(xs[i], xs[i - 1] - 0.01, "LTR word \(item.word) must progress left-to-right: \(xs)")
+                }
+            }
+        }
+
+        // Verify RTL silence gap with kern advances monotonically right-to-left.
+        let silenceRange = NSRange(location: 5, length: 5)
+        let silenceTV = makeTextView("سلام \u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0} دنیا", paraDir: .rightToLeft, silenceRange: silenceRange)
+        let sLM = try XCTUnwrap(silenceTV.layoutManager)
+        let sTC = try XCTUnwrap(silenceTV.textContainer)
+        let sStorage = try XCTUnwrap(silenceTV.textStorage)
+        let sStart = try XCTUnwrap(NarrationTextView.playheadGeometry(
+            for: silenceRange, fraction: 0.1,
+            in: sLM, container: sTC, storage: sStorage, origin: silenceTV.textContainerOrigin
+        ))
+        let sEnd = try XCTUnwrap(NarrationTextView.playheadGeometry(
+            for: silenceRange, fraction: 0.9,
+            in: sLM, container: sTC, storage: sStorage, origin: silenceTV.textContainerOrigin
+        ))
+        XCTAssertLessThan(sEnd.x, sStart.x)
+    }
+
+    func testNarrationVisualBoundsMatchesEnclosingRectForRTLCutMarker() throws {
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 240, height: 200))
+        tv.textContainerInset = NSSize(width: 9, height: 10)
+        tv.textContainer?.lineFragmentPadding = 5
+        tv.textContainer?.widthTracksTextView = true
+        let ps = NSMutableParagraphStyle()
+        ps.baseWritingDirection = .rightToLeft
+        let attr = NSMutableAttributedString(string: "سلام برش\u{00a0}\u{00a0} دنیا", attributes: [
+            .paragraphStyle: ps,
+            .font: NSFont.systemFont(ofSize: 14),
+        ])
+        attr.addAttribute(.kern, value: 6, range: NSRange(location: 8, length: 2))
+        tv.textStorage?.setAttributedString(attr)
+        let lm = try XCTUnwrap(tv.layoutManager)
+        let tc = try XCTUnwrap(tv.textContainer)
+        lm.ensureLayout(for: tc)
+        let glyphs = lm.glyphRange(forCharacterRange: NSRange(location: 8, length: 2), actualCharacterRange: nil)
+        let visual = NarrationTextView.visualBounds(forGlyphRange: glyphs, in: lm, container: tc)
+        var enclosing = NSRect.null
+        lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: tc) { r, _ in
+            enclosing = enclosing.isNull ? r : enclosing.union(r)
+        }
+        XCTAssertFalse(enclosing.isNull)
+        XCTAssertEqual(visual.minX, enclosing.minX, accuracy: 0.01)
+        XCTAssertEqual(visual.width, enclosing.width, accuracy: 0.01)
+        XCTAssertLessThan(visual.width, 30.0)
+    }
 }

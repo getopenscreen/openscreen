@@ -1930,6 +1930,26 @@ pub enum HudPopoverKind {
 
 pub use crate::win_design::HudGlassTheme;
 
+/// Live global-hotkey display labels synced from `ShortcutMap` for HUD tooltips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudShortcutHints {
+    pub start_recording: String,
+    pub stop_recording: String,
+    pub pause_resume: String,
+    pub add_marker: String,
+}
+
+impl Default for HudShortcutHints {
+    fn default() -> Self {
+        Self {
+            start_recording: "Shift+Alt+R".to_string(),
+            stop_recording: "Shift+Alt+S".to_string(),
+            pause_resume: "Shift+Alt+P".to_string(),
+            add_marker: "Shift+Alt+M".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HudSettingsTab {
     #[default]
@@ -2120,6 +2140,8 @@ pub struct HudPilotState {
     pub settings_tab: HudSettingsTab,
     /// User-selected glass preset (`Adaptive` default | `SolidWhite` | `LiquidWhite`).
     pub glass_theme: HudGlassTheme,
+    /// Live global-hotkey labels sourced from `ShortcutMap` (shown only on actions with real bindings).
+    pub shortcut_hints: HudShortcutHints,
 }
 
 impl HudPilotState {
@@ -2233,6 +2255,7 @@ impl HudPilotState {
             tooltip_visible: false,
             settings_tab: HudSettingsTab::Devices,
             glass_theme: HudGlassTheme::Adaptive,
+            shortcut_hints: HudShortcutHints::default(),
         };
         hud.recompute_layout();
         hud
@@ -2489,30 +2512,30 @@ impl HudPilotState {
         self.reanchor_canvas_in_work_area(work);
     }
 
-    /// Pivot Horizontal ↔ Vertical IN PLACE around the orientation toggle button, clamping the
-    /// resulting pill cleanly inside `work` (no teleport, no off-screen clipping at 720p!).
+    /// Pivot Horizontal ↔ Vertical IN PLACE around the bar center (present in both layouts),
+    /// clamping the resulting pill cleanly inside `work` (no teleport, no off-screen clipping at 720p!).
     pub fn toggle_orientation_in_place(&mut self, work: RectF, margin: f32) {
         if !self.vertical_layout {
             // Leaving horizontal mode: remember where the horizontal bar sat so toggling back
             // restores it instead of jumping upward from a clamped vertical pivot (`hud_05`).
             let saved_h = (self.bar_rect.x, self.bar_rect.y);
-            let pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-            let pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+            let pivot_x = self.bar_rect.x + self.bar_rect.width * 0.5;
+            let pivot_y = self.bar_rect.y + self.bar_rect.height * 0.5;
             self.bounds.width = HUD_CANVAS_W.min(work.width.max(320.0));
             self.bounds.height = HUD_CANVAS_H.min(work.height.max(240.0));
             self.vertical_layout = true;
             self.bar_pinned = false;
             self.recompute_layout();
-            let new_pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-            let new_pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+            let new_pivot_x = self.bar_rect.x + self.bar_rect.width * 0.5;
+            let new_pivot_y = self.bar_rect.y + self.bar_rect.height * 0.5;
             let target_x = self.bar_rect.x + (pivot_x - new_pivot_x);
             let target_y = self.bar_rect.y + (pivot_y - new_pivot_y);
             self.move_bar_to_screen(target_x, target_y, work, margin);
             self.pre_vertical_bar_pos = Some(saved_h);
         } else {
             let restore = self.pre_vertical_bar_pos.take();
-            let pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-            let pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+            let pivot_x = self.bar_rect.x + self.bar_rect.width * 0.5;
+            let pivot_y = self.bar_rect.y + self.bar_rect.height * 0.5;
             self.bounds.width = HUD_CANVAS_W.min(work.width.max(320.0));
             self.bounds.height = HUD_CANVAS_H.min(work.height.max(240.0));
             self.vertical_layout = false;
@@ -2521,8 +2544,8 @@ impl HudPilotState {
             let (target_x, target_y) = if let Some((hx, hy)) = restore {
                 (hx, hy)
             } else {
-                let new_pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-                let new_pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+                let new_pivot_x = self.bar_rect.x + self.bar_rect.width * 0.5;
+                let new_pivot_y = self.bar_rect.y + self.bar_rect.height * 0.5;
                 (
                     self.bar_rect.x + (pivot_x - new_pivot_x),
                     self.bar_rect.y + (pivot_y - new_pivot_y),
@@ -2568,11 +2591,11 @@ impl HudPilotState {
         if !self.vertical_layout {
             // Compact Full-Pill Adaptive Smart Glass horizontal layout:
             // Idle:      [Screen ▾] | [Sys] [Mic] [Cam] [Eye?] [Cursor] | [●] [Studio] [Notes] [⚙️] [×]
-            // Recording: [Screen ▾] | [Sys] [Mic] [Cam] [Eye?] [Cursor] | [■ 00:00] [⏸] [Notes] [⚙️] [×]
-            // Empty padding anywhere inside `bar_rect` drags the bar with center snap.
+            // Recording: [Screen ▾] | [Sys] [Mic] [Cam] [Eye?] [Cursor] | [■ 00:00] [⏸] [↺] [Notes] [⚙️] [×]
+            // Empty padding anywhere inside `bar_rect` drags the bar with silent center snap.
             let cam_extra = if show_cam_eye { 41.0 } else { 0.0 };
             let bar_w = if active_take {
-                499.0 + cam_extra
+                540.0 + cam_extra
             } else {
                 453.0 + cam_extra
             };
@@ -2621,15 +2644,16 @@ impl HudPilotState {
                 self.studio_btn = zero;
                 self.pause_btn =
                     RectF { x: bx + 331.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
-                self.restart_btn = zero;
+                self.restart_btn =
+                    RectF { x: bx + 372.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
                 self.cancel_btn = zero;
                 self.marker_btn = zero;
                 self.notes_btn =
-                    RectF { x: bx + 372.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
-                self.device_settings_btn =
                     RectF { x: bx + 413.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
-                self.close_btn =
+                self.device_settings_btn =
                     RectF { x: bx + 454.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
+                self.close_btn =
+                    RectF { x: bx + 495.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
             } else {
                 self.record_btn =
                     RectF { x: bx + 244.0 + cam_extra, y: btn_y, width: 36.0, height: 36.0 };
@@ -3055,7 +3079,7 @@ impl HudPilotState {
                 };
                 self.popover_items.push(HudPopoverItem {
                     id: "hud.pop.settingsTab.devices".into(),
-                    label: "Devices".into(),
+                    label: self.tr("launch.settings.tabDevices", "Devices"),
                     sublabel: String::new(),
                     rect: RectF { x: dev_tab_x, y: tab_y, width: tab_w, height: 28.0 },
                     active: self.settings_tab == HudSettingsTab::Devices,
@@ -3064,7 +3088,7 @@ impl HudPilotState {
                 });
                 self.popover_items.push(HudPopoverItem {
                     id: "hud.pop.settingsTab.general".into(),
-                    label: "General".into(),
+                    label: self.tr("launch.settings.tabGeneral", "General"),
                     sublabel: String::new(),
                     rect: RectF { x: gen_tab_x, y: tab_y, width: tab_w, height: 28.0 },
                     active: self.settings_tab == HudSettingsTab::General,
@@ -3116,38 +3140,54 @@ impl HudPilotState {
                     self.popover_mic_meter_rect = None;
                     self.popover_cam_preview_rect = None;
                     let mut gy = vis_top + 8.0 - scroll;
+                    let theme_val = match self.glass_theme {
+                        HudGlassTheme::Adaptive => {
+                            self.tr("launch.settings.themeAdaptive", "Adaptive")
+                        }
+                        HudGlassTheme::SolidWhite => {
+                            self.tr("launch.settings.themeSolidWhite", "Solid Glass")
+                        }
+                        HudGlassTheme::LiquidWhite => {
+                            self.tr("launch.settings.themeLiquidWhite", "Liquid Glass")
+                        }
+                    };
+                    let layout_val = if self.vertical_layout {
+                        self.tr("launch.settings.layoutVertical", "Vertical")
+                    } else {
+                        self.tr("launch.settings.layoutHorizontal", "Horizontal")
+                    };
                     let rows = [
                         (
                             "hud.pop.general.theme",
-                            "Theme",
-                            self.glass_theme.label().to_string(),
+                            self.tr("launch.settings.theme", "Theme"),
+                            theme_val,
                             false,
                             HudPopoverAction::CycleHudTheme,
                         ),
                         (
                             "hud.pop.general.layout",
-                            "Bar Layout",
-                            if self.vertical_layout { "Vertical" } else { "Horizontal" }.to_string(),
+                            self.tr("launch.settings.barLayout", "Bar Layout"),
+                            layout_val,
                             false,
                             HudPopoverAction::ToggleBarLayout,
                         ),
                         (
                             "hud.pop.general.language",
-                            "Language",
+                            self.tr("launch.language", "Language"),
                             locale_display_name(&self.active_locale).to_string(),
                             false,
                             HudPopoverAction::OpenLanguageMenuFromSettings,
                         ),
                         (
                             "hud.pop.general.hotkeys",
-                            "Global Hotkeys",
-                            "Edit".to_string(),
+                            self.tr("launch.settings.globalHotkeys", "Global Hotkeys"),
+                            self.tr("common.actions.edit", "Edit"),
                             true,
                             HudPopoverAction::OpenGlobalHotkeys,
                         ),
                         (
                             "hud.pop.general.hide",
-                            "Hide recording bar",
+                            self.tr("launch.tooltips.hideHUD", "Hide recording bar"),
                             String::new(),
                             false,
                             HudPopoverAction::HideHudFromSettings,
@@ -3156,7 +3196,7 @@ impl HudPilotState {
                     for (id, label, sublabel, use_arrow, action) in rows {
                         self.popover_items.push(HudPopoverItem {
                             id: id.into(),
-                            label: label.into(),
+                            label,
                             sublabel,
                             rect: RectF { x: row_left, y: gy, width: row_w, height: 30.0 },
                             active: false,
@@ -3291,9 +3331,14 @@ impl HudPilotState {
                 let ph = 320.0_f32;
                 let mut pr = anchor_box(self.bounds, self.bar_rect, self.vertical_layout, pw, ph);
                 if !self.vertical_layout {
-                    // Align above Language button cleanly
+                    // Align above Language button when visible, otherwise above Settings.
+                    let anchor = if self.locale_btn.width > 0.0 {
+                        self.locale_btn
+                    } else {
+                        self.device_settings_btn
+                    };
                     pr.x = safe_clamp_pos(
-                        self.locale_btn.x + self.locale_btn.width * 0.5 - pw * 0.5,
+                        anchor.x + anchor.width * 0.5 - pw * 0.5,
                         self.bounds.x + 8.0,
                         self.bounds.x + self.bounds.width - pw - 8.0,
                     )
@@ -3451,26 +3496,45 @@ impl HudPilotState {
                 | HudHitAction::ToggleSysAudio
                 | HudHitAction::ToggleMic
                 | HudHitAction::ToggleCamera
-                | HudHitAction::OpenDeviceSettings
                 | HudHitAction::ToggleCursor
                 | HudHitAction::ToggleLanguageMenu
                 | HudHitAction::OpenStudio
         )
     }
 
-    pub fn tooltip_shortcut_for(&self, act: &HudHitAction) -> Option<&'static str> {
+    pub fn is_popover_action_locked(&self, act: &HudPopoverAction) -> bool {
+        if self.saving {
+            return !matches!(act, HudPopoverAction::Close);
+        }
+        if !self.recording {
+            return false;
+        }
+        !matches!(
+            act,
+            HudPopoverAction::Close
+                | HudPopoverAction::SwitchSettingsTab(_)
+                | HudPopoverAction::CycleHudTheme
+                | HudPopoverAction::ToggleBarLayout
+                | HudPopoverAction::HideHudFromSettings
+        )
+    }
+
+    pub fn tooltip_shortcut_for(&self, act: &HudHitAction) -> Option<String> {
+        let pick = |s: &str| (!s.is_empty()).then(|| s.to_string());
         match act {
-            HudHitAction::ToggleSourcePicker => Some("S"),
-            HudHitAction::ToggleSysAudio => Some("A"),
-            HudHitAction::ToggleMic => Some("M"),
-            HudHitAction::ToggleCamera => Some("C"),
-            HudHitAction::ToggleCursor => Some("E"),
-            HudHitAction::ToggleRecord => Some("Ctrl+Shift+R"),
-            HudHitAction::PauseResume => Some("Space"),
-            HudHitAction::OpenStudio => Some("O"),
-            HudHitAction::ToggleNotes => Some("N"),
-            HudHitAction::OpenDeviceSettings => Some(","),
-            HudHitAction::CloseHud => Some("Esc"),
+            HudHitAction::ToggleRecord if !self.saving => {
+                if self.recording {
+                    pick(&self.shortcut_hints.stop_recording)
+                } else {
+                    pick(&self.shortcut_hints.start_recording)
+                }
+            }
+            HudHitAction::PauseResume if self.recording && !self.saving => {
+                pick(&self.shortcut_hints.pause_resume)
+            }
+            HudHitAction::AddMarker if self.recording && !self.paused && !self.saving => {
+                pick(&self.shortcut_hints.add_marker)
+            }
             _ => None,
         }
     }
@@ -3525,7 +3589,7 @@ impl HudPilotState {
                     self.tr("launch.floatingCamera.show", "Show camera preview")
                 }
             }
-            HudHitAction::OpenDeviceSettings => "Settings".to_string(),
+            HudHitAction::OpenDeviceSettings => self.tr("launch.settings.title", "Settings"),
             HudHitAction::ToggleCursor => {
                 if self.editable_cursor {
                     self.tr(
@@ -3577,9 +3641,12 @@ impl HudPilotState {
             HudHitAction::OpenStudio => self.tr("launch.tooltips.openStudio", "Open Studio"),
             HudHitAction::ToggleNotes => {
                 if self.notes_open {
-                    "Close Notes".to_string()
+                    self.tr("launch.tooltips.closeNotes", "Close Notes")
                 } else {
-                    "Open Notes".to_string()
+                    self.tr(
+                        "launch.tooltips.openNotes",
+                        "Open Notes: text to read while you record",
+                    )
                 }
             }
             HudHitAction::ToggleLanguageMenu => self

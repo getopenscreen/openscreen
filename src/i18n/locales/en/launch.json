@@ -22,6 +22,7 @@
 		"camera": "Camera: records you as a separate layer you can move in the editor",
 		"openStudio": "Open Studio: the editor for your recordings",
 		"openNotes": "Open Notes: text to read while you record",
+		"closeNotes": "Close Notes",
 		"openNotesPlaceholder": "Take notes here...",
 		"notesToolbar": {
 			"bold": "Bold",
@@ -160,5 +161,18 @@
 			"screenRequired": "Screen recording is needed to record.",
 			"ready": "You're all set."
 		}
+	},
+	"settings": {
+		"title": "Settings",
+		"tabDevices": "Devices",
+		"tabGeneral": "General",
+		"theme": "Theme",
+		"themeAdaptive": "Adaptive",
+		"themeSolidWhite": "Solid Glass",
+		"themeLiquidWhite": "Liquid Glass",
+		"barLayout": "Bar Layout",
+		"layoutHorizontal": "Horizontal",
+		"layoutVertical": "Vertical",
+		"globalHotkeys": "Global Hotkeys"
 	}
 }

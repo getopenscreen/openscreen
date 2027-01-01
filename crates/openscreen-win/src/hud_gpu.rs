@@ -244,20 +244,8 @@ impl ZeroCopyGpuPipeline {
             }
         };
 
-        // ── 0. Magnetic snap-to-center guide (visible only while dragging) ──
-        if hud.is_dragging {
-            let guide_b = self.make_brush(crate::theme::BRAND.with_alpha(0.45))?;
-            let gx = (w * 0.5).round() + 0.5;
-            self.d2d_context.DrawLine(
-                D2D_POINT_2F { x: gx, y: (bar.y - 34.0).max(8.0) },
-                D2D_POINT_2F { x: gx, y: (bar.y + bar.height + 12.0).min(h - 4.0) },
-                &guide_b,
-                1.0,
-                None,
-            );
-        }
-
-        // ── 1. Tight outer drop shadow + Full-Pill Adaptive Smart Glass Bar ──
+        // ── 0. Tight outer drop shadow + Full-Pill Adaptive Smart Glass Bar ──
+        // Magnetic center snap runs silently during drag (no guide line rendered on the bar).
         if !opaque {
             let sh1 = self.make_brush(RgbaColor::from_hex(0x000000, if dark_glass { 0.24 } else { 0.08 }))?;
             let sh2 = self.make_brush(RgbaColor::from_hex(0x000000, if dark_glass { 0.14 } else { 0.05 }))?;
@@ -1016,6 +1004,7 @@ impl ZeroCopyGpuPipeline {
                     let tip_surface =
                         resolve_adaptive_hud_tooltip_surface(hud.accessibility, dark_glass);
                     if let Some(k) = shortcut {
+                        let max_pill_w = 320.0_f32.min((w - 16.0).max(56.0));
                         let tip_txt_w = self.measure_text_width(
                             &tip,
                             10.5,
@@ -1024,13 +1013,15 @@ impl ZeroCopyGpuPipeline {
                             &hud.active_locale,
                         );
                         let kbd_w = self.measure_text_width(
-                            k,
+                            &k,
                             9.5,
                             DWRITE_FONT_WEIGHT_NORMAL,
                             FontFamilyKind::Ui,
                             "en",
                         );
-                        let tip_w = (tip_txt_w + 13.0 + kbd_w + 18.0).clamp(56.0, 320.0);
+                        let max_txt_w = (max_pill_w - 13.0 - kbd_w - 18.0).max(40.0);
+                        let draw_txt_w = tip_txt_w.min(max_txt_w);
+                        let tip_w = (draw_txt_w + 13.0 + kbd_w + 18.0).clamp(56.0, max_pill_w);
                         let tip_h = 24.0_f32;
                         let (tx, ty) = if matches!(act, HudHitAction::PopoverItem(_)) {
                             let x = (anchor.x + (anchor.width - tip_w) * 0.5)
@@ -1071,10 +1062,10 @@ impl ZeroCopyGpuPipeline {
                         let text_rect = RectF {
                             x: tr.x + 9.0,
                             y: tr.y,
-                            width: tip_txt_w + 1.0,
+                            width: draw_txt_w + 1.0,
                             height: tr.height,
                         };
-                        self.draw_text(
+                        self.draw_text_ellipsized(
                             &tip,
                             text_rect,
                             10.5,
@@ -1084,7 +1075,7 @@ impl ZeroCopyGpuPipeline {
                             hud_bright,
                             &hud.active_locale,
                         )?;
-                        let div_x = (text_rect.x + tip_txt_w + 6.0).round() + 0.5;
+                        let div_x = (text_rect.x + draw_txt_w + 6.0).round() + 0.5;
                         let tip_div_b = self.make_brush(if dark_glass {
                             RgbaColor::from_hex(0xffffff, 0.16)
                         } else {
@@ -1097,12 +1088,12 @@ impl ZeroCopyGpuPipeline {
                             1.0,
                             None,
                         );
-                        self.draw_text(
-                            k,
+                        self.draw_text_ellipsized(
+                            &k,
                             RectF {
                                 x: div_x + 6.0,
                                 y: tr.y,
-                                width: kbd_w + 2.0,
+                                width: (tr.x + tr.width - (div_x + 6.0) - 8.0).max(16.0),
                                 height: tr.height,
                             },
                             9.5,
@@ -1247,7 +1238,7 @@ impl ZeroCopyGpuPipeline {
                 )?;
             }
             HudPopoverKind::DeviceSettings => {
-                let title = "Settings";
+                let title = hud.tr("launch.settings.title", "Settings");
                 self.draw_text_ellipsized(
                     title,
                     RectF {
@@ -1847,9 +1838,11 @@ impl ZeroCopyGpuPipeline {
                     )?;
                 }
                 HudPopoverItemKind::ActionRow { use_arrow } => {
-                    if hov {
+                    let item_locked = hud.is_popover_action_locked(&item.action);
+                    if hov && !item_locked {
                         self.fill_round(r, r_btn, &row_hov_b);
                     }
+                    let row_alpha = if item_locked { 0.45 } else { 1.0 };
                     let (lbl_x, icon_x, val_x, val_w) = if hud_rtl {
                         (r.x + 110.0, r.x + 14.0, r.x + 24.0, 82.0)
                     } else {
@@ -1867,7 +1860,7 @@ impl ZeroCopyGpuPipeline {
                         DWRITE_FONT_WEIGHT_NORMAL,
                         FontFamilyKind::Ui,
                         TextAlignKind::Natural,
-                        fg_hi,
+                        fg_hi.with_alpha(fg_hi.a * row_alpha),
                         &hud.active_locale,
                     )?;
                     if !item.sublabel.is_empty() {
@@ -1883,7 +1876,7 @@ impl ZeroCopyGpuPipeline {
                             DWRITE_FONT_WEIGHT_NORMAL,
                             FontFamilyKind::Ui,
                             if hud_rtl { TextAlignKind::Natural } else { TextAlignKind::Trailing },
-                            muted,
+                            muted.with_alpha(muted.a * row_alpha),
                             &hud.active_locale,
                         )?;
                     }
@@ -1892,7 +1885,7 @@ impl ZeroCopyGpuPipeline {
                         icon_x,
                         r.y + r.height * 0.5,
                         12.5,
-                        muted,
+                        muted.with_alpha(muted.a * row_alpha),
                     );
                 }
             }
@@ -1904,8 +1897,16 @@ impl ZeroCopyGpuPipeline {
         // Draw subtle scrollbar indicator whenever popover content exceeds scroll viewport
         // (along right edge in LTR, left edge in RTL) so overflowing controls are immediately clear.
         if let Some((track_abs, thumb_abs)) = hud.popover_scrollbar_rects() {
-            let track_b = self.make_brush(RgbaColor::from_hex(0x0f172a, if opaque { 0.14 } else { 0.08 }))?;
-            let thumb_b = self.make_brush(RgbaColor::from_hex(0x0f172a, if opaque { 0.40 } else { 0.26 }))?;
+            let track_b = self.make_brush(if dark_glass {
+                RgbaColor::from_hex(0xffffff, 0.14)
+            } else {
+                RgbaColor::from_hex(0x0f172a, if opaque { 0.14 } else { 0.08 })
+            })?;
+            let thumb_b = self.make_brush(if dark_glass {
+                RgbaColor::from_hex(0xffffff, 0.48)
+            } else {
+                RgbaColor::from_hex(0x0f172a, if opaque { 0.40 } else { 0.26 })
+            })?;
             self.fill_round(local(track_abs), 2.0, &track_b);
             self.fill_round(local(thumb_abs), 2.0, &thumb_b);
         }

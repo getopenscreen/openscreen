@@ -160,7 +160,11 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     }
     hud.vertical_layout = false;
     hud.recompute_layout();
-    assert!(rect_positive(hud.record_btn) && rect_positive(hud.pause_btn));
+    assert!(
+        rect_positive(hud.record_btn)
+            && rect_positive(hud.pause_btn)
+            && rect_positive(hud.restart_btn)
+    );
 
     // HUD Device Settings popover
     hud.recording = false;

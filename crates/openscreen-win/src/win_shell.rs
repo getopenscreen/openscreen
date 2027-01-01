@@ -971,9 +971,13 @@ pub fn acquire_single_instance(
     Some(SingleInstanceGuard { handle })
 }
 
+fn content_protection_disabled_by_env() -> bool {
+    std::env::var("OPENSCREEN_DISABLE_CONTENT_PROTECTION")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 pub fn apply_hud_content_protection(hwnd: HWND, protect: bool) -> Result<()> {
-    let disabled_by_env = std::env::var("OPENSCREEN_DISABLE_CONTENT_PROTECTION")
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let disabled_by_env = content_protection_disabled_by_env();
     let flag = if protect && !disabled_by_env {
         WDA_EXCLUDEFROMCAPTURE
     } else {
@@ -2495,7 +2499,29 @@ fn paint_hud_window(
     }
 }
 
+fn sync_hud_shortcut_hints(
+    hud: &mut HudPilotState,
+    shortcuts: &crate::shortcuts_store::ShortcutMap,
+) {
+    use crate::shortcuts_store::ShortcutActionId;
+    hud.shortcut_hints = crate::ui_model::HudShortcutHints {
+        start_recording: shortcuts
+            .binding_for(ShortcutActionId::StartRecording)
+            .format_keycap(),
+        stop_recording: shortcuts
+            .binding_for(ShortcutActionId::StopRecording)
+            .format_keycap(),
+        pause_resume: shortcuts
+            .binding_for(ShortcutActionId::PauseResumeRecording)
+            .format_keycap(),
+        add_marker: shortcuts
+            .binding_for(ShortcutActionId::AddMarker)
+            .format_keycap(),
+    };
+}
+
 fn sync_hud_popover(ctx: &mut EditorWindowCtx) {
+    sync_hud_shortcut_hints(&mut ctx.hud, &ctx.state.shortcuts);
     ctx.hud.sync_popover_layout(
         &ctx.state.rec_sources,
         ctx.state.rec_source_idx,
@@ -3642,6 +3668,7 @@ impl Win32PilotSession {
         hud.managed_install_channel = state.install_channel.platform_owns_updates();
         hud.countdown_sec = state.rec_countdown_sec;
         hud.camera_quality = state.rec_camera_quality.clone();
+        sync_hud_shortcut_hints(&mut hud, &state.shortcuts);
         sync_audio_settings_to_mixer(&state, &audio);
         if state.rec_source_chosen {
             if let Some(src) = state.rec_sources.get(state.rec_source_idx) {
@@ -5720,6 +5747,7 @@ impl Win32PilotSession {
                 }
             }
             if !self.ctx.hud.accessibility.prefers_opaque()
+                && !content_protection_disabled_by_env()
                 && self.ctx.hud.glass_theme == crate::win_design::HudGlassTheme::Adaptive
                 && self.ctx.hud_last_backdrop_sample.elapsed().as_millis() >= 500
             {
@@ -16650,7 +16678,11 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             if matches!(ctx.hud.open_popover, HudPopoverKind::DeviceSettings) {
                 ctx.hud.open_popover = HudPopoverKind::None;
             } else {
-                spawn_async_device_refresh(ctx);
+                if ctx.hud.recording {
+                    ctx.hud.settings_tab = crate::ui_model::HudSettingsTab::General;
+                } else {
+                    spawn_async_device_refresh(ctx);
+                }
                 ctx.hud.popover_scroll_y = 0.0;
                 ctx.hud.open_popover = HudPopoverKind::DeviceSettings;
             }
@@ -16776,7 +16808,11 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 sync_live_camera_stream(ctx);
             }
         },
-        HudHitAction::PopoverItem(pop_act) => match pop_act {
+        HudHitAction::PopoverItem(pop_act) => {
+            if ctx.hud.is_popover_action_locked(&pop_act) {
+                return;
+            }
+            match pop_act {
             HudPopoverAction::Close => {
                 ctx.hud.open_popover = HudPopoverKind::None;
                 sync_hud_popover(ctx);
@@ -16909,6 +16945,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 ctx.hud.glass_theme = ctx.hud.glass_theme.next();
                 if ctx.hud.glass_theme == crate::win_design::HudGlassTheme::Adaptive
                     && !ctx.hud.accessibility.prefers_opaque()
+                    && !content_protection_disabled_by_env()
                 {
                     let scale = (window_dpi(ctx.hud_hwnd) / 96.0).max(1.0);
                     ctx.hud.adaptive_dark_backdrop =
@@ -16929,7 +16966,13 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             HudPopoverAction::OpenGlobalHotkeys => unsafe {
                 ctx.hud.open_popover = HudPopoverKind::None;
                 sync_hud_popover(ctx);
+                ctx.state.shortcuts_draft = Some(ctx.state.shortcuts.clone());
+                ctx.state.shortcut_conflict_error = None;
+                ctx.state.shortcut_pending_swap = None;
+                ctx.state.capturing_shortcut = None;
                 ctx.state.dialog = ActiveDialog::Shortcuts;
+                ctx.state.dialog_scroll_y = 0.0;
+                ctx.state.clip_picker_open = false;
                 let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
                 let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
                 let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
@@ -16957,13 +17000,17 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 ctx.hud.open_popover = HudPopoverKind::None;
                 sync_hud_popover(ctx);
             }
-        },
+        }
+        }
     }
 }
 
 /// Sample 5 desktop pixels behind `bar_rect` to drive Adaptive Smart Glass polarity.
 /// Because `hud_hwnd` uses `WDA_EXCLUDEFROMCAPTURE`, `GetDC(None)` reads what sits behind the pill.
 fn sample_hud_backdrop_is_dark(bar_rect: crate::ui_model::RectF, scale: f32) -> bool {
+    if content_protection_disabled_by_env() {
+        return false;
+    }
     let hdc = unsafe { GetDC(None) };
     if hdc.0.is_null() {
         return false;
@@ -17154,7 +17201,9 @@ unsafe extern "system" fn hud_wnd_proc(
                 if was_drag {
                     ctx.hud.is_dragging = false;
                     let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-                    if !ctx.hud.accessibility.prefers_opaque() {
+                    if !ctx.hud.accessibility.prefers_opaque()
+                        && !content_protection_disabled_by_env()
+                    {
                         ctx.hud.adaptive_dark_backdrop =
                             sample_hud_backdrop_is_dark(ctx.hud.bar_rect, scale);
                     }

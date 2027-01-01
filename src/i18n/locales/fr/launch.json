@@ -22,6 +22,7 @@
 		"camera": "Caméra : vous enregistre sur un calque séparé, déplaçable dans l'éditeur",
 		"openStudio": "Ouvrir le Studio : l'éditeur de vos enregistrements",
 		"openNotes": "Ouvrir les notes : texte à lire pendant l'enregistrement",
+		"closeNotes": "Fermer les notes",
 		"openNotesPlaceholder": "Prenez des notes ici...",
 		"notesToolbar": {
 			"bold": "Gras",
@@ -160,5 +161,18 @@
 			"screenRequired": "L'enregistrement de l'écran est nécessaire pour enregistrer.",
 			"ready": "Tout est prêt."
 		}
+	},
+	"settings": {
+		"title": "Paramètres",
+		"tabDevices": "Périphériques",
+		"tabGeneral": "Général",
+		"theme": "Thème",
+		"themeAdaptive": "Adaptatif",
+		"themeSolidWhite": "Verre opaque",
+		"themeLiquidWhite": "Verre liquide",
+		"barLayout": "Disposition de la barre",
+		"layoutHorizontal": "Horizontale",
+		"layoutVertical": "Verticale",
+		"globalHotkeys": "Raccourcis globaux"
 	}
 }

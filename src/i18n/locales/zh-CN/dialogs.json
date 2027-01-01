@@ -96,6 +96,10 @@
 		"folderUnavailable": "无法访问录制文件夹 {{path}}。请重新连接其所在的驱动器，或在“录制”模式中选择其他文件夹。",
 		"captureInterrupted": "屏幕捕获在 {{duration}} 后意外停止。此前录制的部分已保存。",
 		"captureLost": "屏幕捕获意外停止，未录制到可用的内容。",
-		"audioLost": "部分音频无法录制，因此录制内容已在不含该音频的情况下保存。"
+		"audioLost": "部分音频无法录制，因此录制内容已在不含该音频的情况下保存。",
+		"restartTitle": "要删除本次录制并重新开始吗？",
+		"restartDetail": "到目前为止录制的所有内容都将被删除，并开始新的录制。此操作无法撤销。",
+		"restartConfirm": "是，重新开始",
+		"restartKeep": "否，保留本次录制"
 	}
 }

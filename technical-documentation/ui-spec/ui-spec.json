@@ -156,7 +156,8 @@
           "scope": "all",
           "visibility": [
             "when_recording"
-          ]
+          ],
+          "notes": "Pauses the take and asks before deleting it; No is the default"
         },
         {
           "id": "hud.cancel_btn",

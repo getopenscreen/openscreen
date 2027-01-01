@@ -1475,7 +1475,10 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private var pausedStartedAt: Date?
     private var totalPausedDuration: TimeInterval = 0
     private var lastContent: SCShareableContent?
-    private var isChoosingRestartSource = false
+    /// Restart is asking, or waiting for a source. The take has to stay paused until then.
+    public private(set) var isRestartPending = false
+    /// The Restart question, while it is open.
+    private weak var restartAlertWindow: NSWindow?
     private var pickerBridge: AnyObject?
     private var pendingPickerFilter: SCContentFilter?
     private var pendingSystemPickerCompletion: ((CaptureSourceDescriptor?) -> Void)?
@@ -2182,7 +2185,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     }
 
     public func togglePause() {
-        guard isRecording, !pauseToggleInFlight else { return }
+        guard isRecording, !pauseToggleInFlight, !isRestartPending else { return }
         pauseToggleInFlight = true
         defer { pauseToggleInFlight = false }
         heldPhysicalKeyCodes.removeAll()
@@ -2210,6 +2213,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         stopTimersAndCursorSampling()
         LiveKeystrokeOverlayController.shared.hide()
         DesktopIconsOverlayController.shared.hide()
+        dismissRestartAlert()
         isRecording = false
         isPaused = false
         appendToCurrentProjectOnStop = false
@@ -2282,20 +2286,30 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     }
 
     public func restartRecording() async {
-        guard isRecording, !isChoosingRestartSource, canStartRecording() else { return }
+        guard isRecording, !isRestartPending, canStartRecording() else { return }
+        // The current take waits while the user confirms and picks a source, and goes on if they
+        // keep it or pick none.
+        let wasPaused = isPaused
+        if !wasPaused { togglePause() }
+        isRestartPending = true
+        let confirmed = await askBeforeRestart()
+        isRestartPending = false
+        // The take may have ended while the alert was open.
+        guard isRecording else { return }
+        guard confirmed else {
+            if !wasPaused, isPaused { togglePause() }
+            return
+        }
         guard PermissionsManager.usesSystemPickerByDefault() else {
             pendingPickerFilter = nil
             await replaceTake()
             return
         }
-        // The current take waits while the user picks a source, and goes on if they pick none.
-        let wasPaused = isPaused
-        if !wasPaused { togglePause() }
-        isChoosingRestartSource = true
+        isRestartPending = true
         presentSystemContentPicker { [weak self] source in
             Task { @MainActor in
                 guard let self else { return }
-                self.isChoosingRestartSource = false
+                self.isRestartPending = false
                 if source != nil {
                     await self.replaceTake()
                 } else if !wasPaused, self.isPaused {
@@ -2303,6 +2317,62 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 }
             }
         }
+    }
+
+    /// Shows the Restart question from the run loop rather than from this main-queue job: the
+    /// main queue then keeps running while the alert is open, and a Stop shortcut ends the take
+    /// right away instead of waiting for the answer.
+    private func askBeforeRestart() async -> Bool {
+        await withCheckedContinuation { continuation in
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated {
+                    guard self.isRecording else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    let confirmed = Self.confirmRestart { alert in
+                        self.restartAlertWindow = alert.window
+                        NSApp.activate(ignoringOtherApps: true)
+                        return alert.runModal()
+                    }
+                    self.restartAlertWindow = nil
+                    continuation.resume(returning: confirmed)
+                }
+            }
+        }
+    }
+
+    /// Closes the Restart question when the take ends some other way. It then counts as "No".
+    private func dismissRestartAlert() {
+        guard let window = restartAlertWindow, NSApp.modalWindow === window else { return }
+        NSApp.abortModal()
+    }
+
+    /// Asks before Restart deletes the current take. Return keeps it.
+    static func confirmRestart(
+        i18n: LocalizationManager? = nil,
+        runAlert: (NSAlert) -> NSApplication.ModalResponse
+    ) -> Bool {
+        let i18n = i18n ?? .shared
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = i18n.string(
+            "dialogs.recording.restartTitle",
+            fallback: "Restart and delete this recording?"
+        )
+        alert.informativeText = i18n.string(
+            "dialogs.recording.restartDetail",
+            fallback: "Everything recorded so far will be deleted, and a new recording will start. This can't be undone."
+        )
+        // The first button is the default one.
+        alert.addButton(
+            withTitle: i18n.string("dialogs.recording.restartKeep", fallback: "No, keep this recording")
+        )
+        let restart = alert.addButton(
+            withTitle: i18n.string("dialogs.recording.restartConfirm", fallback: "Yes, restart")
+        )
+        restart.hasDestructiveAction = true
+        return runAlert(alert) == .alertSecondButtonReturn
     }
 
     /// Starts a new take, and deletes the current one only once the new one has an image.
@@ -2359,6 +2429,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     /// Ends the current take and saves its files, without opening it.
     private func finishTake() async -> CapturedSessionResult? {
         guard isRecording else { return nil }
+        dismissRestartAlert()
         stopTimersAndCursorSampling()
         LiveKeystrokeOverlayController.shared.hide()
         DesktopIconsOverlayController.shared.hide()

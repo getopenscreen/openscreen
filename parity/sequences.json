@@ -1977,6 +1977,12 @@
 					"expect": "Badge increments on active stamps only (ignoring paused/saving states), writes <video>.markers.json with pause-excluded timestamps, and auto-imports markers onto AxcutDocument"
 				},
 				{
+					"id": "cap-ux-restart-confirm",
+					"type": "click",
+					"description": "While recording, click HUD Restart (hud.restart_btn) and answer No, then click it again and answer Yes",
+					"expect": "Restart pauses the recording and asks first, with No as the default; No resumes the same recording with nothing lost, Yes deletes it and starts a new one"
+				},
+				{
 					"id": "cap-ux-marker-timeline-undo",
 					"type": "click",
 					"description": "In Editor timeline ruler, click a marker flag to jump playhead, then delete the marker and press Undo/Redo",

@@ -554,7 +554,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
                 }
             },
             .pauseResumeRecording: {
-                guard capture.isRecording, !capture.isSaving else { return }
+                guard capture.isRecording, !capture.isSaving, !capture.isRestartPending else { return }
                 capture.togglePause()
                 hotkeyNotice.show(
                     kind: capture.isPaused ? .paused : .resumed,

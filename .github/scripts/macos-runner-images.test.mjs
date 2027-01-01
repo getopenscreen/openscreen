@@ -28,7 +28,7 @@ function macRunnerLabels({ text }) {
 }
 
 describe("macOS runner images", () => {
-	it("pins no arm64 macOS image", () => {
+	it("allows only the ONNX Runtime artifact build to pin an arm64 macOS image", () => {
 		// The one that bit us: `macos-14` kept working until Homebrew stopped building bottles
 		// for it, at which point `brew install ffmpeg` fell back to compiling x265 from source
 		// and every pull request went red — including ones touching only `website/`. Homebrew
@@ -45,7 +45,11 @@ describe("macOS runner images", () => {
 				.filter((label) => /^macos-\d+(\.\d+)?(-arm64|-xlarge)?$/.test(label))
 				.map((label) => `${w.name}: ${label}`),
 		);
-		expect(pinned).toEqual([]);
+		// The separate artifact build uses Xcode 16 to target macOS 13 and pins macOS 15
+		// because macos-latest has had hosted runner capacity issues. Keep this exception
+		// specific to the workflow and runner label.
+		const unexpectedPins = pinned.filter((pin) => pin !== "build-onnxruntime-macos.yml: macos-15");
+		expect(unexpectedPins).toEqual([]);
 	});
 
 	it("allows a pinned Intel image, because no floating one exists", () => {

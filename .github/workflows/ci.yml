@@ -14,7 +14,7 @@ name: CI
 # those PRs change native code for platforms their author cannot build locally.
 on:
   pull_request:
-    branches: [main, feat/ai-edition, "release/**", "integration/**"]
+    branches: [main, feat/ai-edition, codex/rc3-native-integration, "release/**", "integration/**"]
   push:
     branches: [main, feat/ai-edition, "release/**", "integration/**"]
 

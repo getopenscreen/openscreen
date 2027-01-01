@@ -1016,11 +1016,7 @@ function checkVoiceEnhanceDsp(root, opts, rep) {
 				Math.abs(hpf - CANONICAL_VOICE_ENHANCE.hpfHz) < 1e-3 &&
 				Math.abs(boost - CANONICAL_VOICE_ENHANCE.boost) < 1e-3);
 		if (ok) {
-			rep.setCell(
-				contract,
-				t.plat,
-				delegatesCoreSsot ? "OK (core SSOT)" : `OK (${hpf}/${boost})`,
-			);
+			rep.setCell(contract, t.plat, delegatesCoreSsot ? "OK (core SSOT)" : `OK (${hpf}/${boost})`);
 		} else {
 			rep.setCell(contract, t.plat, `DRIFT (${hpf ?? "?"}/${boost ?? "?"})`);
 			rep.emit(

@@ -125,6 +125,15 @@ An instance started on another userData folder (`--user-data-dir`) writes to `<u
 
 ## Launch and HUD
 
+**macOS Dock cold launch ([#1897](https://github.com/getopenscreen/openscreen/issues/1897))**
+
+Keep the Dock visible at the bottom, enable Magnification, and pin OpenScreen. Quit OpenScreen completely before each attempt. Repeat both timings several times on the native candidate and the official 2.5.0 Apple Silicon comparison build.
+
+- [ ] Click the pinned icon once and keep the pointer over it until the recording bar appears. Without clicking again, move up to the middle or top of the display and sweep left and right. Confirm the Dock icons return to normal size and stay that size during the sweep.
+- [ ] Click the pinned icon once and immediately move the pointer off the Dock before the recording bar appears. Once it appears, sweep left and right well above the Dock and confirm the icons stay at normal size.
+
+Record the macOS and app builds and the number of reproductions out of attempts for each timing. If magnification sticks, record the normal and stuck icon widths in points, the pointer position, and the foreground application's bundle ID. Restore the original Dock settings and pin state after the checks.
+
 - [ ] Start the app and confirm one launch window, the HUD, appears without a startup crash (on macOS the permissions window may open beside it: see the macOS section).
 - [ ] Confirm the launch window remains usable after the first device enumeration completes.
 - [ ] Confirm the HUD is visible when content protection is disabled for the test session.

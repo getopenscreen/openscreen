@@ -1476,6 +1476,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private var totalPausedDuration: TimeInterval = 0
     private var lastContent: SCShareableContent?
     private var isChoosingRestartSource = false
+    /// The Restart question, while it is open.
+    private weak var restartAlertWindow: NSWindow?
     private var pickerBridge: AnyObject?
     private var pendingPickerFilter: SCContentFilter?
     private var pendingSystemPickerCompletion: ((CaptureSourceDescriptor?) -> Void)?
@@ -2210,6 +2212,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         stopTimersAndCursorSampling()
         LiveKeystrokeOverlayController.shared.hide()
         DesktopIconsOverlayController.shared.hide()
+        dismissRestartAlert()
         isRecording = false
         isPaused = false
         appendToCurrentProjectOnStop = false
@@ -2288,7 +2291,9 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         let take = lastOutputURL
         let wasPaused = isPaused
         if !wasPaused { togglePause() }
-        let confirmed = Self.confirmRestart()
+        isChoosingRestartSource = true
+        let confirmed = await askBeforeRestart()
+        isChoosingRestartSource = false
         // The take may have ended while the alert was open.
         guard isRecording, lastOutputURL == take else { return }
         guard confirmed else {
@@ -2314,10 +2319,39 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         }
     }
 
+    /// Shows the Restart question from the run loop rather than from this main-queue job: the
+    /// main queue then keeps running while the alert is open, and a Stop shortcut ends the take
+    /// right away instead of waiting for the answer.
+    private func askBeforeRestart() async -> Bool {
+        await withCheckedContinuation { continuation in
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated {
+                    guard self.isRecording else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    let confirmed = Self.confirmRestart { alert in
+                        self.restartAlertWindow = alert.window
+                        NSApp.activate(ignoringOtherApps: true)
+                        return alert.runModal()
+                    }
+                    self.restartAlertWindow = nil
+                    continuation.resume(returning: confirmed)
+                }
+            }
+        }
+    }
+
+    /// Closes the Restart question when the take ends some other way. It then counts as "No".
+    private func dismissRestartAlert() {
+        guard let window = restartAlertWindow, NSApp.modalWindow === window else { return }
+        NSApp.abortModal()
+    }
+
     /// Asks before Restart deletes the current take. Return keeps it.
     static func confirmRestart(
         i18n: LocalizationManager? = nil,
-        runAlert: ((NSAlert) -> NSApplication.ModalResponse)? = nil
+        runAlert: (NSAlert) -> NSApplication.ModalResponse
     ) -> Bool {
         let i18n = i18n ?? .shared
         let alert = NSAlert()
@@ -2338,14 +2372,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             withTitle: i18n.string("dialogs.recording.restartConfirm", fallback: "Yes, restart")
         )
         restart.hasDestructiveAction = true
-        let response: NSApplication.ModalResponse
-        if let runAlert {
-            response = runAlert(alert)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            response = alert.runModal()
-        }
-        return response == .alertSecondButtonReturn
+        return runAlert(alert) == .alertSecondButtonReturn
     }
 
     /// Starts a new take, and deletes the current one only once the new one has an image.
@@ -2402,6 +2429,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     /// Ends the current take and saves its files, without opening it.
     private func finishTake() async -> CapturedSessionResult? {
         guard isRecording else { return nil }
+        dismissRestartAlert()
         stopTimersAndCursorSampling()
         LiveKeystrokeOverlayController.shared.hide()
         DesktopIconsOverlayController.shared.hide()

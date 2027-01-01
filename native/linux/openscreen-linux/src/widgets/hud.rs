@@ -3047,7 +3047,10 @@ impl HudWindowWidget {
             })
         };
 
+        let restart_prompt: Rc<RefCell<Option<adw::AlertDialog>>> = Rc::default();
+
         let apply_recording_visuals = {
+            let prompt_ref = Rc::clone(&restart_prompt);
             let rec_btn_ref = record_btn.clone();
             let rec_icon_ref = rec_icon_box.clone();
             let rec_lbl_ref = record_label.clone();
@@ -3066,6 +3069,14 @@ impl HudWindowWidget {
             let allow_upd_check = !hud_install_channel.platform_owns_updates();
             let locked = pre_take_widgets.clone();
             Rc::new(move |recording: bool, paused: bool| {
+                if !recording {
+                    // The take ended some other way, so the question no longer applies. Taken
+                    // first, so that closing it does not count as an answer.
+                    let prompt = prompt_ref.borrow_mut().take();
+                    if let Some(prompt) = prompt {
+                        prompt.force_close();
+                    }
+                }
                 for w in &locked {
                     w.set_sensitive(!recording);
                     w.set_opacity(if recording { 0.5 } else { 1.0 });
@@ -4006,7 +4017,6 @@ impl HudWindowWidget {
         };
 
         // Wire Restart take: it deletes what is recorded so far, so it asks first.
-        let restart_prompt: Rc<RefCell<Option<adw::AlertDialog>>> = Rc::default();
         {
             let rt_ref = Rc::clone(&runtime);
             let pause_fn = Rc::clone(&toggle_pause_fn);
@@ -4771,6 +4781,15 @@ impl HudWindowWidget {
 
     /// Toggle pause/resume on an active recording (global `PauseResumeRecording` hotkey, PR #1809).
     /// Returns `Some(true)` if now paused, `Some(false)` if resumed, or `None` if not recording.
+    /// Whether the current take has its first image. Until then Restart does not ask.
+    pub fn is_capture_started(&self) -> bool {
+        self.runtime
+            .borrow()
+            .capture
+            .as_ref()
+            .is_some_and(PipeWireCaptureProcess::is_capture_started)
+    }
+
     pub fn toggle_pause_recording(&self) -> Option<bool> {
         (self.toggle_pause_fn)()
     }

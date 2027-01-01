@@ -428,6 +428,8 @@ struct CaptureSessionShared {
     paused: bool,
     paused_at_ms: Option<u64>,
     total_paused_ms: u64,
+    /// Finished pauses, as epoch milliseconds.
+    pauses: Vec<(u64, u64)>,
 }
 
 /// Configuration for synchronized V4L2/FFmpeg webcam recording alongside PipeWire screen capture.
@@ -536,6 +538,8 @@ pub fn build_webcam_capture_args(
     }
 
     args.extend(["-c:v".to_string(), encoder.to_string()]);
+    // A key frame every half second: `cut_pauses_from_webcam` can only resume on one.
+    args.extend(["-g".to_string(), (fps / 2).max(1).to_string()]);
     if encoder == "libx264" {
         args.extend([
             "-preset".to_string(),
@@ -976,9 +980,9 @@ impl PipeWireCaptureProcess {
             self.total_paused += p.elapsed();
             let mut st = self.shared.lock().expect("resume mutex");
             if let Some(at) = st.paused_at_ms.take() {
-                st.total_paused_ms = st
-                    .total_paused_ms
-                    .saturating_add(now_epoch_ms().saturating_sub(at));
+                let now = now_epoch_ms();
+                st.total_paused_ms = st.total_paused_ms.saturating_add(now.saturating_sub(at));
+                st.pauses.push((at, now));
             }
             st.paused = false;
         }
@@ -991,6 +995,22 @@ impl PipeWireCaptureProcess {
 
     pub fn is_paused(&self) -> bool {
         self.paused_started_at.is_some()
+    }
+
+    /// Every pause of this take, in seconds since the capture started. The last one has no end
+    /// if the take was stopped while paused.
+    fn pauses_in_capture_seconds(&self) -> Vec<(f64, f64)> {
+        let st = self.shared.lock().expect("pauses mutex");
+        let Some(start) = st.capture_started_ms else {
+            return Vec::new();
+        };
+        let seconds = |ms: u64| ms.saturating_sub(start) as f64 / 1000.0;
+        let mut pauses: Vec<_> =
+            st.pauses.iter().map(|&(from, to)| (seconds(from), seconds(to))).collect();
+        if let Some(from) = st.paused_at_ms {
+            pauses.push((seconds(from), f64::INFINITY));
+        }
+        pauses
     }
 
     /// Elapsed active recording duration excluding all paused intervals.
@@ -1167,6 +1187,14 @@ impl PipeWireCaptureProcess {
             .webcam_path
             .clone()
             .filter(|p| p.metadata().is_ok_and(|m| m.len() > 0));
+        if let Some(webcam) = finalized_webcam_path.as_deref() {
+            let pauses = self.pauses_in_capture_seconds();
+            if !pauses.is_empty() {
+                if let Err(err) = cut_pauses_from_webcam(webcam, &pauses) {
+                    eprintln!("[capture] webcam keeps its paused parts: {err:#}");
+                }
+            }
+        }
 
         Ok(FinishedRecording {
             screen_path: self.output_path.clone(),
@@ -1251,17 +1279,113 @@ pub struct ProbedVideoMeta {
     pub duration_sec: f64,
 }
 
+/// A part of the webcam file to keep: where it starts and ends there, and how long it lasts in
+/// the cut file. `None` runs to the end of the file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WebcamPart {
+    from: f64,
+    to: Option<f64>,
+    lasts: Option<f64>,
+}
+
+/// The parts of the webcam file around `pauses`. Copied video can only start on a key frame, so
+/// after a pause the last image before it holds until the next one, and the timing stays exact.
+fn webcam_parts_around(pauses: &[(f64, f64)], key_frames: &[f64]) -> Vec<WebcamPart> {
+    let mut parts: Vec<WebcamPart> = Vec::new();
+    let mut from = Some(0.0);
+    let mut part_starts_at = 0.0;
+    let mut removed = 0.0;
+    for (i, &(pause, resume)) in pauses.iter().enumerate() {
+        if let Some(from) = from {
+            // The first image is always kept, or the cut file would start late.
+            let to = if i == 0 { pause.max(0.001) } else { pause };
+            parts.push(WebcamPart { from, to: Some(to), lasts: None });
+        }
+        removed += resume - pause;
+        let next_pause = pauses.get(i + 1).map_or(f64::INFINITY, |p| p.0);
+        from = key_frames.iter().copied().find(|&k| k >= resume && k < next_pause);
+        if let (Some(from), Some(last)) = (from, parts.last_mut()) {
+            let starts_at = from - removed;
+            last.lasts = Some(starts_at - part_starts_at);
+            part_starts_at = starts_at;
+        }
+    }
+    if let Some(from) = from {
+        parts.push(WebcamPart { from, to: None, lasts: None });
+    }
+    parts
+}
+
+/// Removes `pauses` from the webcam file. The webcam recorder runs through them while the screen
+/// capture skips them, which would leave the camera behind the screen from the first pause on.
+/// The video is copied, not re-encoded, and the file is left as it was if anything fails.
+fn cut_pauses_from_webcam(webcam: &Path, pauses: &[(f64, f64)]) -> Result<()> {
+    let listing = Command::new(ffprobe_executable())
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
+        .arg(webcam)
+        .output()
+        .context("failed to run ffprobe")?;
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    let mut key_frames: Vec<f64> = listing
+        .lines()
+        .filter_map(|line| line.split_once(','))
+        .filter(|(_, flags)| flags.starts_with('K'))
+        .filter_map(|(time, _)| time.parse().ok())
+        .collect();
+    if key_frames.is_empty() {
+        bail!("no key frames in {}", webcam.display());
+    }
+    key_frames.sort_by(f64::total_cmp);
+
+    let source = webcam.to_string_lossy().replace('\'', r"'\''");
+    let mut list = String::from("ffconcat version 1.0\n");
+    for part in webcam_parts_around(pauses, &key_frames) {
+        list.push_str(&format!("file '{source}'\ninpoint {:.6}\n", part.from));
+        if let Some(to) = part.to {
+            list.push_str(&format!("outpoint {to:.6}\n"));
+        }
+        if let Some(lasts) = part.lasts {
+            list.push_str(&format!("duration {lasts:.6}\n"));
+        }
+    }
+    let list_path = webcam.with_extension("parts.txt");
+    let cut_path = webcam.with_extension("cut.part");
+    let cut = (|| {
+        std::fs::write(&list_path, list)?;
+        let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
+        let out = Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+            .arg(&list_path)
+            .args(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
+            .arg(&cut_path)
+            .stdin(Stdio::null())
+            .output()
+            .context("failed to run ffmpeg")?;
+        if !out.status.success() {
+            bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        std::fs::rename(&cut_path, webcam)?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&list_path);
+    let _ = std::fs::remove_file(&cut_path);
+    cut
+}
+
+fn ffprobe_executable() -> PathBuf {
+    resolve_ffmpeg_executable()
+        .and_then(|p| p.parent().map(|d| d.join("ffprobe")))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("ffprobe"))
+}
+
 /// Probe real MP4/MKV/WebM dimensions, FPS, and duration via `ffprobe`.
 pub fn probe_video_metadata(path: &Path) -> Option<ProbedVideoMeta> {
     if !path.is_file() {
         return None;
     }
-    let ffprobe = resolve_ffmpeg_executable()
-        .and_then(|p| p.parent().map(|d| d.join("ffprobe")))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("ffprobe"));
-
-    let out = Command::new(ffprobe)
+    let out = Command::new(ffprobe_executable())
         .args([
             "-v",
             "error",
@@ -2191,6 +2315,53 @@ Source #52
         assert!(no_preview
             .join(" ")
             .contains("-input_format mjpeg -video_size 1280x720 -framerate 30 -i /dev/video2"));
+    }
+
+    #[test]
+    fn webcam_parts_resume_on_key_frames_without_shifting() {
+        let keys: Vec<f64> = (0..14).map(|i| f64::from(i) * 0.5).collect();
+        let part = |from, to, lasts| WebcamPart { from, to, lasts };
+        // Image 4.5 belongs 2.2 s (the pause) earlier, at 2.3, so the first part lasts until then.
+        let parts = webcam_parts_around(&[(2.1, 4.3)], &keys);
+        assert_eq!(parts.len(), 2);
+        assert_eq!((parts[0].from, parts[0].to), (0.0, Some(2.1)));
+        assert!((parts[0].lasts.unwrap() - 2.3).abs() < 1e-9);
+        assert_eq!(parts[1], part(4.5, None, None));
+        // Stopped while paused: nothing after the pause.
+        assert_eq!(
+            webcam_parts_around(&[(2.1, f64::INFINITY)], &keys),
+            [part(0.0, Some(2.1), None)]
+        );
+        // No key frame between two pauses: the image holds across both.
+        let parts = webcam_parts_around(&[(1.0, 2.1), (2.2, 3.1)], &keys);
+        assert_eq!(parts.len(), 2);
+        assert!((parts[0].lasts.unwrap() - 1.5).abs() < 1e-9);
+        assert_eq!(parts[1].from, 3.5);
+    }
+
+    #[test]
+    fn pauses_are_cut_from_the_webcam_file() {
+        let Some(ffmpeg) = resolve_ffmpeg_executable() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("os_cam_'cut'_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cam = dir.join("recording-1-webcam.mp4");
+        let made = Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=64x64:r=30:d=7"])
+            .args(["-c:v", preferred_webcam_ffmpeg_encoder(), "-g", "15"])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&cam)
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        // 7 s with 2.2 s and 0.5 s paused.
+        cut_pauses_from_webcam(&cam, &[(2.1, 4.3), (5.2, 5.7)]).unwrap();
+        let cut = probe_video_metadata(&cam).unwrap().duration_sec;
+        assert!((cut - 4.3).abs() < 0.05, "{cut}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "temporary files are removed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

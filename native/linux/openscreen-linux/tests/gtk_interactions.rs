@@ -876,7 +876,7 @@ done
     };
 
     hud.record_btn.emit_clicked();
-    wait_for("first take", &|| takes().len() == 1 && hud.policy.borrow().recording);
+    wait_for("first take", &|| takes().len() == 1 && hud.is_capture_started());
     let first = takes().remove(0);
     let answer = |response: &str| {
         let prompt = hud.restart_prompt.borrow().clone().expect("Restart asks first");
@@ -911,13 +911,29 @@ done
     assert!(finished.borrow().is_empty());
 
     // No second take: the one already recorded is kept and opened.
-    wait_for("second take live", &|| hud.policy.borrow().recording);
+    wait_for("second take live", &|| {
+        hud.policy.borrow().recording && hud.is_capture_started()
+    });
     std::fs::write(root.join("refuse"), "").unwrap();
     hud.restart_btn.emit_clicked();
     answer("restart");
     wait_for("kept take opened", &|| !finished.borrow().is_empty());
     assert_eq!(*finished.borrow(), std::slice::from_ref(&second));
     assert!(second.exists());
+
+    // Stopping the recording some other way closes the question.
+    std::fs::remove_file(root.join("refuse")).unwrap();
+    hud.record_btn.emit_clicked();
+    wait_for("third take", &|| {
+        hud.policy.borrow().recording && hud.is_capture_started()
+    });
+    hud.restart_btn.emit_clicked();
+    let prompt = hud.restart_prompt.borrow().clone().expect("Restart asks first");
+    assert!(hud.stop_recording_now());
+    assert!(hud.restart_prompt.borrow().is_none());
+    prompt.emit_by_name::<()>("response", &[&"restart"]);
+    assert!(!hud.policy.borrow().recording, "a late answer starts nothing");
+    assert_eq!(finished.borrow().len(), 2);
 
     std::env::remove_var("OPENSCREEN_PIPEWIRE_HELPER");
     hud.window.close();

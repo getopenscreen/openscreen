@@ -48,6 +48,7 @@ pub mod presets_store;
 pub mod recordings_store;
 pub mod scene_assets;
 pub mod settings_store;
+pub mod sharing;
 pub mod shortcuts_store;
 pub mod silence_detect;
 pub mod style_types;

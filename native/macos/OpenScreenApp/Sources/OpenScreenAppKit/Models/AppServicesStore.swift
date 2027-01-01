@@ -599,6 +599,8 @@ public final class AppServicesStore: ObservableObject {
         }
     }
     @Published public var credentialsRevision: Int = 0
+    @Published public private(set) var shareStatus: ShareStatusDTO = ShareStatusDTO()
+    @Published public private(set) var shareRevoking: Bool = false
     /// Notified whenever shortcuts are saved/rebound/reset so global Carbon hotkeys re-register atomically.
     public var onGlobalShortcutsDidChange: ((ShortcutMapDTO) -> Bool)?
 
@@ -626,6 +628,10 @@ public final class AppServicesStore: ObservableObject {
         return (try? OpenScreenAppServices.defaultRecordingsDir(configDir: configDir))
             ?? FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first!
                 .appendingPathComponent("OpenScreen", isDirectory: true)
+    }
+
+    public var exportsDirectory: URL {
+        recordingsDirectory.appendingPathComponent("Exports", isDirectory: true)
     }
 
     public init(
@@ -674,6 +680,7 @@ public final class AppServicesStore: ObservableObject {
 
         refreshSttProbe()
         refreshRecordings()
+        refreshShareStatus()
         registerMcpLiveHostCallbacks()
         if settings.mcpSettings.enabled {
             applyMcpSettings()
@@ -1670,6 +1677,199 @@ public final class AppServicesStore: ObservableObject {
         }
     }
 
+    // MARK: - Zero-Server Sharing Vault & Status (`os_app_share_*`)
+
+    public func readShareVaultSnapshot(from store: SecretStoreProtocol? = nil) -> [String: String] {
+        let target = store ?? secretStore
+        var map: [String: String] = [:]
+        for key in OpenScreenShareVaultKeys.all {
+            if let val = try? target.getSecret(account: key), !val.isEmpty {
+                map[key] = val
+            }
+        }
+        return map
+    }
+
+    public private(set) var shareUnlinkGeneration: UInt64 = 0
+    public private(set) var lastShareUnlinkError: String?
+    public private(set) var lastShareVaultSyncError: String?
+    private var nextShareJobOrder: UInt64 = 0
+    private var latestAppliedShareJobOrderByProvider: [ShareProviderDTO: UInt64] = [:]
+    private var latestAppliedShareJobOrderGlobal: UInt64 = 0
+    private var pendingShareVaultUpdates: [String: String] = [:]
+    private var pendingShareVaultDeletes: Set<String> = []
+
+    /// Mint a monotonically increasing share-job order token alongside the current unlink
+    /// generation so unlink invalidation and per-provider job ordering stay strictly independent.
+    public func beginShareJobSession() -> (jobOrder: UInt64, unlinkGeneration: UInt64) {
+        nextShareJobOrder &+= 1
+        return (nextShareJobOrder, shareUnlinkGeneration)
+    }
+
+    @discardableResult
+    public func applyShareVaultDelta(
+        updatedVault: [String: String],
+        deletedVaultKeys: [String],
+        to store: SecretStoreProtocol? = nil,
+        expectedUnlinkGeneration: UInt64? = nil,
+        jobOrder: UInt64? = nil,
+        provider: ShareProviderDTO? = nil
+    ) -> Bool {
+        if let expected = expectedUnlinkGeneration, expected != shareUnlinkGeneration {
+            // An explicit unlink occurred after this share job started; never write stale
+            // tokens back into Keychain (CWE-613).
+            refreshShareStatus(from: store)
+            return true
+        }
+        if let order = jobOrder {
+            let latestOrder = provider.map { latestAppliedShareJobOrderByProvider[$0] ?? 0 }
+                ?? latestAppliedShareJobOrderGlobal
+            if order < latestOrder {
+                // A newer share job for the same provider already applied its credential delta;
+                // skip overwriting it with an older cancelled job's drained snapshot.
+                refreshShareStatus(from: store)
+                return true
+            }
+        }
+        let target = store ?? secretStore
+        // Merge any previously failed pending updates/deletes so transient Keychain errors
+        // can be retried cleanly without repeating a completed upload.
+        var mergedUpdates = pendingShareVaultUpdates
+        var mergedDeletes = pendingShareVaultDeletes
+        for key in deletedVaultKeys where updatedVault[key] == nil {
+            mergedUpdates.removeValue(forKey: key)
+            mergedDeletes.insert(key)
+        }
+        for (key, value) in updatedVault {
+            if value.isEmpty {
+                mergedUpdates.removeValue(forKey: key)
+                mergedDeletes.insert(key)
+            } else {
+                mergedDeletes.remove(key)
+                mergedUpdates[key] = value
+            }
+        }
+
+        var nextFailedUpdates: [String: String] = [:]
+        var nextFailedDeletes: Set<String> = []
+        var firstError: Error?
+
+        for key in mergedDeletes {
+            do {
+                try target.deleteSecret(account: key)
+            } catch {
+                nextFailedDeletes.insert(key)
+                if firstError == nil { firstError = error }
+            }
+        }
+        for (key, value) in mergedUpdates {
+            do {
+                try target.setSecret(account: key, value: value)
+            } catch {
+                nextFailedUpdates[key] = value
+                if firstError == nil { firstError = error }
+            }
+        }
+
+        pendingShareVaultUpdates = nextFailedUpdates
+        pendingShareVaultDeletes = nextFailedDeletes
+        if let order = jobOrder, (!updatedVault.isEmpty || !deletedVaultKeys.isEmpty) {
+            if let provider {
+                if order > (latestAppliedShareJobOrderByProvider[provider] ?? 0) {
+                    latestAppliedShareJobOrderByProvider[provider] = order
+                }
+            } else if order > latestAppliedShareJobOrderGlobal {
+                latestAppliedShareJobOrderGlobal = order
+            }
+        }
+        if let firstError {
+            lastShareVaultSyncError = "Could not save sharing credentials to Keychain: \(firstError.localizedDescription)"
+            lastStatusMessage = lastShareVaultSyncError
+        } else {
+            lastShareVaultSyncError = nil
+        }
+        refreshShareStatus(from: target)
+        credentialsRevision &+= 1
+        return firstError == nil
+    }
+
+    public func refreshShareStatus(from store: SecretStoreProtocol? = nil) {
+        let vault = readShareVaultSnapshot(from: store)
+        if let status = try? OpenScreenAppServices.shareStatus(configDir: configDir, vault: vault) {
+            shareStatus = status
+        }
+    }
+
+    @discardableResult
+    public func revokeGoogleShare(
+        from store: SecretStoreProtocol? = nil,
+        isFr: Bool = false
+    ) async -> ShareRevokeResultDTO? {
+        guard !shareRevoking else { return nil }
+        let target = store ?? secretStore
+        shareUnlinkGeneration &+= 1
+        pendingShareVaultUpdates.removeAll()
+        pendingShareVaultDeletes.removeAll()
+        lastShareUnlinkError = nil
+        lastShareVaultSyncError = nil
+        shareRevoking = true
+        defer { shareRevoking = false }
+
+        let vault = readShareVaultSnapshot(from: target)
+        // Purge local Keychain credentials immediately BEFORE awaiting remote revocation so
+        // quitting or offline errors never leave credentials behind.
+        var deleteErrors: [Error] = []
+        for key in OpenScreenShareVaultKeys.all {
+            do {
+                try target.deleteSecret(account: key)
+            } catch {
+                deleteErrors.append(error)
+            }
+        }
+        refreshShareStatus(from: target)
+        credentialsRevision &+= 1
+
+        let result = await Task.detached(priority: .userInitiated) {
+            try? OpenScreenAppServices.shareRevoke(vault: vault)
+        }.value
+
+        if let extraKeys = result?.deletedVaultKeys {
+            for key in Set(extraKeys).subtracting(OpenScreenShareVaultKeys.all) {
+                do {
+                    try target.deleteSecret(account: key)
+                } catch {
+                    deleteErrors.append(error)
+                }
+            }
+            refreshShareStatus(from: target)
+            credentialsRevision &+= 1
+        }
+        if let firstErr = deleteErrors.first {
+            let msg = isFr
+                ? "Impossible de supprimer certains identifiants du trousseau : \(firstErr.localizedDescription)"
+                : "Could not remove some credentials from Keychain: \(firstErr.localizedDescription)"
+            lastShareUnlinkError = msg
+            lastStatusMessage = msg
+        } else {
+            lastShareUnlinkError = nil
+            lastStatusMessage = isFr
+                ? "Liaison Google supprimée localement d’OpenScreen ; révocation distante demandée."
+                : "Google account unlinked locally from OpenScreen; remote revocation requested."
+        }
+        return result
+    }
+
+    @discardableResult
+    public func importGoogleOAuthJSON(from sourceURL: URL) throws -> String {
+        let clientId = try OpenScreenAppServices.shareImportOAuthJSON(
+            configDir: configDir,
+            sourcePath: sourceURL
+        )
+        refreshShareStatus()
+        credentialsRevision &+= 1
+        return clientId
+    }
+
     // MARK: - Recordings Manager & Diagnostics ZIP
 
     public func refreshRecordings() {
@@ -1754,6 +1954,25 @@ public enum NativeFileActions {
         services?.lastStatusMessage = ok
             ? i18n.string("editor.contextMenu.pathCopied", fallback: "Path copied")
             : i18n.string("editor.contextMenu.copyFailed", fallback: "Couldn't copy path")
+        return ok
+    }
+
+    @discardableResult
+    public static func copyFileObject(
+        _ url: URL,
+        pasteboard: NSPasteboard = .general,
+        isFr: Bool = false,
+        services: AppServicesStore? = nil
+    ) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            services?.lastStatusMessage = isFr ? "Fichier introuvable" : "File not found"
+            return false
+        }
+        pasteboard.clearContents()
+        let ok = pasteboard.writeObjects([url as NSURL])
+        services?.lastStatusMessage = ok
+            ? (isFr ? "Vidéo copiée — collez-la avec ⌘V" : "Video copied — paste with ⌘V")
+            : (isFr ? "Impossible de copier la vidéo" : "Could not copy video")
         return ok
     }
 

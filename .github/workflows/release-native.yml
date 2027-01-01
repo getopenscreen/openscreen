@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 3.0.0-rc.19 or 3.0.0)"
+        description: "Release version without leading v (e.g. 3.0.0-rc.20 or 3.0.0)"
         required: true
         type: string
       notarize_macos:
@@ -30,6 +30,9 @@ jobs:
     name: Windows x64 (NSIS + Portable ZIP)
     if: github.event_name == 'workflow_dispatch' || !startsWith(github.ref_name, 'codex/rc3-signed-mac')
     runs-on: windows-2022
+    # Match build-macos: read release-scoped credentials on signed/release builds while
+    # keeping explicit unsigned QA dispatches (`notarize_macos: false`) credential-free.
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.notarize_macos == false && 'native-qa' || 'release' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -57,6 +60,10 @@ jobs:
       - name: Build native Windows release binaries
         shell: pwsh
         working-directory: crates
+        env:
+          OPENSCREEN_GOOGLE_CLIENT_ID: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_ID }}
+          OPENSCREEN_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_SECRET }}
+          OPENSCREEN_ENABLE_YOUTUBE_SHARE: ${{ vars.OPENSCREEN_ENABLE_YOUTUBE_SHARE || '0' }}
         run: |
           $env:CARGO_ENCODED_RUSTFLAGS = @(
             '-C', 'target-feature=+crt-static',
@@ -70,7 +77,7 @@ jobs:
         run: |
           node scripts/package-windows-preview.mjs --output release/v3-win
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node scripts/package-windows-nsis.mjs --output release/v3-win --version "${{ inputs.version || '3.0.0-rc.19' }}"
+          node scripts/package-windows-nsis.mjs --output release/v3-win --version "${{ inputs.version || '3.0.0-rc.20' }}"
       - uses: actions/upload-artifact@v7
         with:
           name: v3-release-windows-x64
@@ -160,6 +167,10 @@ jobs:
           security find-identity -v -p codesigning "$KEYCHAIN_PATH"
           rm -f "$RUNNER_TEMP/certificate.p12"
       - name: Build Rust static library & CLI tools
+        env:
+          OPENSCREEN_GOOGLE_CLIENT_ID: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_ID }}
+          OPENSCREEN_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_SECRET }}
+          OPENSCREEN_ENABLE_YOUTUBE_SHARE: ${{ vars.OPENSCREEN_ENABLE_YOUTUBE_SHARE || '0' }}
         run: |
           cd crates
           cargo build --locked --release -p openscreen-cli --features compositor-bridge
@@ -178,7 +189,7 @@ jobs:
           fi
           bash native/macos/scripts/package-macos-native.sh \
             --skip-rust \
-            --version "${{ inputs.version || '3.0.0-rc.19' }}" \
+            --version "${{ inputs.version || '3.0.0-rc.20' }}" \
             --out-dir "${RUNNER_TEMP}/v3-mac" \
             "${EXTRA_ARGS[@]}"
       - name: Delete temporary signing keychain
@@ -201,6 +212,9 @@ jobs:
     name: Linux x86_64 (AppImage + DEB + tar.gz)
     if: github.event_name == 'workflow_dispatch' || !startsWith(github.ref_name, 'codex/rc3-signed-mac')
     runs-on: ubuntu-24.04
+    # Match build-macos: read release-scoped credentials on signed/release builds while
+    # keeping explicit unsigned QA dispatches (`notarize_macos: false`) credential-free.
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.notarize_macos == false && 'native-qa' || 'release' }}
     env:
       FFMPEG_DIR: ${{ github.workspace }}/crates/thirdparty/ffmpeg-linux64-lgpl-shared
       LD_LIBRARY_PATH: ${{ github.workspace }}/crates/thirdparty/ffmpeg-linux64-lgpl-shared/lib
@@ -238,6 +252,9 @@ jobs:
           chmod +x "${RUNNER_TEMP}/appimagetool"
       - env:
           APPIMAGETOOL: ${{ runner.temp }}/appimagetool
+          OPENSCREEN_GOOGLE_CLIENT_ID: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_ID }}
+          OPENSCREEN_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENSCREEN_GOOGLE_CLIENT_SECRET }}
+          OPENSCREEN_ENABLE_YOUTUBE_SHARE: ${{ vars.OPENSCREEN_ENABLE_YOUTUBE_SHARE || '0' }}
         run: bash native/linux/scripts/package-linux-native.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -269,11 +286,11 @@ jobs:
         run: |
           TAG="${{ inputs.tag_name }}"
           if [[ -z "$TAG" ]]; then
-            TAG="v${{ inputs.version || '3.0.0-rc.19' }}"
+            TAG="v${{ inputs.version || '3.0.0-rc.20' }}"
           fi
           node scripts/generate-v3-update-manifest.mjs \
             --dir release-bundle \
-            --version "${{ inputs.version || '3.0.0-rc.19' }}" \
+            --version "${{ inputs.version || '3.0.0-rc.20' }}" \
             --tag-name "$TAG" \
             --base-url "https://github.com/${{ github.repository }}/releases/download/${TAG}" \
             --release-url "https://github.com/${{ github.repository }}/releases/tag/${TAG}" \
@@ -281,6 +298,6 @@ jobs:
           cat release-bundle/latest-v3.json
       - uses: actions/upload-artifact@v7
         with:
-          name: v3-release-manifest-${{ inputs.version || '3.0.0-rc.19' }}
+          name: v3-release-manifest-${{ inputs.version || '3.0.0-rc.20' }}
           if-no-files-found: error
           path: release-bundle/latest-v3.json

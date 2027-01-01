@@ -135,8 +135,21 @@ final class UiSpecParityTests: XCTestCase {
         XCTAssertFalse(isolatedServices.exportCreditEnabled)
         isolatedServices.exportCreditEnabled = true
         XCTAssertTrue(isolatedServices.exportCreditEnabled)
-        let shareURL = try OpenScreenEngine.madeWithShareURL()
-        XCTAssertTrue(shareURL.contains("x.com"))
+        XCTAssertTrue(SettingsTab.allCases.contains(.sharing))
+        let shareStatus = try OpenScreenAppServices.shareStatus(configDir: tmpDir, vault: [:])
+        XCTAssertFalse(shareStatus.googleConnected)
+
+        let exportSheetSource = try String(
+            contentsOf: repoRootURL().appendingPathComponent(
+                "native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ExportSheet.swift"
+            ),
+            encoding: .utf8
+        )
+        let forbiddenShareXLabel = ["Share", "on", "X"].joined(separator: " ")
+        XCTAssertFalse(
+            exportSheetSource.contains(forbiddenShareXLabel),
+            "ExportSheet.swift must contain zero legacy X share button references"
+        )
 
         controller.mutateComposition { comp in
             comp.webcamBackgroundMode = "Transparent"
@@ -294,6 +307,7 @@ final class UiSpecParityTests: XCTestCase {
             "topbar.redo",
             "topbar.presets_menu",
             "presets.crud_full",
+            "topbar.settings",
             "topbar.update_btn",
             "topbar.export_btn",
             // 3. Media Tab
@@ -389,11 +403,13 @@ final class UiSpecParityTests: XCTestCase {
             "dlg.export.gif_options",
             "dlg.export.made_with_credit",
             "dlg.export.post_actions",
-            "dlg.export.share_on_x",
+            "dlg.export.copy_video",
+            "dlg.export.share_destinations",
             "dlg.settings.mcp",
             "dlg.settings.acp_harness",
             "dlg.settings.stt",
             "dlg.settings.voice",
+            "dlg.settings.sharing",
             "dlg.settings.hotkeys",
             "dlg.edit_clip.full",
             "dlg.recordings.full",

@@ -267,6 +267,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         ("topbar.undo", edit_layout.undo_btn),
         ("topbar.redo", edit_layout.redo_btn),
         ("topbar.presets_menu", edit_layout.presets_btn),
+        ("topbar.settings", edit_layout.settings_btn),
         ("topbar.export_btn", edit_layout.export_btn),
     ] {
         assert!(
@@ -278,11 +279,14 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     assert!(
         rect_visible_in(edit_layout.topbar_update_btn, w, h)
             && edit_layout.presets_btn.x + edit_layout.presets_btn.width
+                < edit_layout.settings_btn.x
+            && edit_layout.settings_btn.x + edit_layout.settings_btn.width
                 < edit_layout.topbar_update_btn.x
             && edit_layout.topbar_update_btn.x + edit_layout.topbar_update_btn.width
                 < edit_layout.export_btn.x,
-        "[{locale}] TopBar update pill must sit between Presets and Export: presets={:?}, upd={:?}, export={:?}",
+        "[{locale}] TopBar order must be Presets < Settings < Update < Export: presets={:?}, settings={:?}, upd={:?}, export={:?}",
         edit_layout.presets_btn,
+        edit_layout.settings_btn,
         edit_layout.topbar_update_btn,
         edit_layout.export_btn
     );
@@ -328,6 +332,21 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     );
 
     state.app_menu_open = false;
+    let closed_menu_layout = compute_editor_layout(&state, w, h);
+    let (set_cx, set_cy) = (
+        closed_menu_layout.settings_btn.x + closed_menu_layout.settings_btn.width * 0.5,
+        closed_menu_layout.settings_btn.y + closed_menu_layout.settings_btn.height * 0.5,
+    );
+    assert_eq!(
+        hit_test_editor_ui(&state, &closed_menu_layout, set_cx, set_cy),
+        Some(UiControlHit::OpenDialog(ActiveDialog::Settings)),
+        "[{locale}] TopBar settings gear must hit-test to OpenDialog(Settings)"
+    );
+    assert_eq!(
+        resolve_editor_cursor(&state, &closed_menu_layout, set_cx, set_cy),
+        NativeCursorKind::Hand,
+        "[{locale}] TopBar settings gear must show hand cursor"
+    );
     state.presets_menu_open = true;
     let presets_layout = compute_editor_layout(&state, w, h);
     if presets_layout.presets_menu_panel.is_some_and(rect_positive)
@@ -1192,6 +1211,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         (ActiveDialog::Settings, Some(SettingsTab::Mcp), "dlg.settings.mcp"),
         (ActiveDialog::Settings, Some(SettingsTab::AudioStt), "dlg.settings.stt"),
         (ActiveDialog::Settings, Some(SettingsTab::VoiceLipSync), "dlg.settings.voice"),
+        (ActiveDialog::Settings, Some(SettingsTab::Sharing), "dlg.settings.sharing"),
         (ActiveDialog::Settings, Some(SettingsTab::Hotkeys), "dlg.settings.hotkeys"),
         (ActiveDialog::ManageRecordings, None, "dlg.recordings.full"),
         (ActiveDialog::Shortcuts, None, "dlg.shortcuts.full"),
@@ -1280,6 +1300,48 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     }
     wired.insert("dlg.settings.acp_harness".into());
 
+    // Settings -> Sharing tab (`dlg.settings.sharing`) controls & hit-testing
+    state.dialog = ActiveDialog::Settings;
+    state.settings_tab = SettingsTab::Sharing;
+    state.share_google_connected = true;
+    state.share_google_drive_connected = true;
+    let sharing_lay = compute_editor_layout(&state, w, h);
+    let sharing_tab = sharing_lay
+        .dialog_controls
+        .iter()
+        .find(|c| c.id == "dlg.set.tab.sharing")
+        .expect("missing dlg.set.tab.sharing");
+    let sharing_disc = sharing_lay
+        .dialog_controls
+        .iter()
+        .find(|c| c.id == "dlg.set.share.disconnect")
+        .expect("missing dlg.set.share.disconnect");
+    let sharing_perms = sharing_lay
+        .dialog_controls
+        .iter()
+        .find(|c| c.id == "dlg.set.share.googlePerms")
+        .expect("missing dlg.set.share.googlePerms");
+    assert!(
+        rect_visible_in(sharing_tab.rect, w, h)
+            && rect_visible_in(sharing_disc.rect, w, h)
+            && rect_visible_in(sharing_perms.rect, w, h),
+        "[{locale}] Settings -> Sharing controls must be visible in bounds"
+    );
+    assert_eq!(
+        hit_test_editor_ui(
+            &state,
+            &sharing_lay,
+            sharing_disc.rect.x + sharing_disc.rect.width * 0.5,
+            sharing_disc.rect.y + sharing_disc.rect.height * 0.5,
+        ),
+        Some(UiControlHit::PanelControl(
+            InspectorControlAction::DisconnectGoogleShare
+        )),
+        "[{locale}] Settings -> Sharing unlink button must hit-test cleanly"
+    );
+    state.share_google_connected = false;
+    state.share_google_drive_connected = false;
+
     // Export GIF canonical FPS (15 / 20 / 25 / 30 — never legacy 10)
     state.dialog = ActiveDialog::Export;
     state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
@@ -1296,7 +1358,40 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     if gif_fps_ok {
         wired.insert("dlg.export.gif_options".into());
     }
-    // `#1702` Optional Made with OpenScreen credit toggle (OFF by default) + Share on X on Done card
+    // Direct Export & Share footer destinations (`dlg.export.share_destinations`)
+    assert!(
+        gif_layout.dialog_controls.iter().any(|c| c.id == "dlg.exportActionCopy" && rect_visible_in(c.rect, w, h))
+            && gif_layout.dialog_controls.iter().any(|c| c.id == "dlg.exportActionDrive" && rect_visible_in(c.rect, w, h))
+            && gif_layout.dialog_controls.iter().all(|c| c.id != "dlg.exportActionYouTube"),
+        "[{locale}] GIF Export footer must show Copy + Google Drive and hide YouTube"
+    );
+    state.apply_panel_action(InspectorControlAction::DialogSelectFormat("mp4"));
+    let mp4_layout = compute_editor_layout(&state, w, h);
+    let copy_footer = mp4_layout
+        .dialog_controls
+        .iter()
+        .find(|c| c.id == "dlg.exportActionCopy")
+        .expect("missing dlg.exportActionCopy");
+    let drive_footer = mp4_layout
+        .dialog_controls
+        .iter()
+        .find(|c| c.id == "dlg.exportActionDrive")
+        .expect("missing dlg.exportActionDrive");
+    assert!(
+        rect_visible_in(copy_footer.rect, w, h) && rect_visible_in(drive_footer.rect, w, h),
+        "[{locale}] MP4 Export footer Copy/Drive buttons out of bounds"
+    );
+    assert_eq!(
+        mp4_layout
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.exportActionYouTube" && rect_visible_in(c.rect, w, h)),
+        openscreen_app::sharing::is_youtube_share_enabled(),
+        "[{locale}] MP4 Export footer YouTube button must follow is_youtube_share_enabled()"
+    );
+    wired.insert("dlg.export.share_destinations".into());
+
+    // `#1702` Optional Made with OpenScreen credit toggle (OFF by default) + Copy video on Done card
     assert!(!state.export_credit, "Made with OpenScreen credit must be OFF by default");
     assert!(
         gif_layout
@@ -1313,16 +1408,20 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         done_layout
             .dialog_controls
             .iter()
-            .any(|c| c.id == "dlg.exportShareX" && rect_positive(c.rect))
+            .any(|c| c.id == "dlg.exportCopyFile" && rect_positive(c.rect))
             && done_layout
                 .dialog_controls
                 .iter()
-                .any(|c| c.id == "dlg.exportCopyPath" && rect_positive(c.rect)),
-        "[{locale}] Export Done card missing Share on X or Copy file path button"
+                .any(|c| c.id == "dlg.exportCopyPath" && rect_positive(c.rect))
+            && done_layout
+                .dialog_controls
+                .iter()
+                .all(|c| c.id != "dlg.exportShareX"),
+        "[{locale}] Export Done card must expose Copy video + Copy file path and never legacy X button"
     );
     state.export_phase = openscreen_win::ui_model::ExportPhase::Idle;
     state.export_saved_with_credit = false;
-    wired.insert("dlg.export.share_on_x".into());
+    wired.insert("dlg.export.copy_video".into());
 
     // Edit Clip full modal including multi-clip switcher when project has >1 clip
     if state.doc.timeline.clips.len() < 2 {

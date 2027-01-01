@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use openscreen_core::secrets::{
@@ -92,11 +92,12 @@ pub enum SecretVaultMode {
 
 /// Linux `SecretStore` backed by D-Bus `org.freedesktop.secrets` (GNOME Keyring / KWallet
 /// Secret Service) with an automatic `0600` XDG-config fallback for headless/non-keyring sessions.
+#[derive(Clone)]
 pub struct LinuxSecretServiceStore {
     service_name: String,
     fallback_path: PathBuf,
-    cache: Mutex<HashMap<String, SecretString>>,
-    mode: Mutex<SecretVaultMode>,
+    cache: Arc<Mutex<HashMap<String, SecretString>>>,
+    mode: Arc<Mutex<SecretVaultMode>>,
 }
 
 impl LinuxSecretServiceStore {
@@ -126,8 +127,8 @@ impl LinuxSecretServiceStore {
         Self {
             service_name: service_name.into(),
             fallback_path,
-            cache: Mutex::new(cache),
-            mode: Mutex::new(mode),
+            cache: Arc::new(Mutex::new(cache)),
+            mode: Arc::new(Mutex::new(mode)),
         }
     }
 
@@ -304,12 +305,18 @@ impl SecretStore for LinuxSecretServiceStore {
     }
 
     fn delete_secret(&self, account: &str) -> Result<()> {
-        if matches!(self.vault_mode(), SecretVaultMode::FreedesktopDbus) {
-            let _ = self.dbus_delete(account);
-        }
+        let dbus_err = if matches!(self.vault_mode(), SecretVaultMode::FreedesktopDbus) {
+            self.dbus_delete(account).err()
+        } else {
+            None
+        };
         let mut guard = self.cache.lock().expect("secret cache mutex");
         guard.remove(account);
-        self.persist_fallback_map(&guard)
+        let fallback_res = self.persist_fallback_map(&guard);
+        if let Some(err) = dbus_err {
+            return Err(err);
+        }
+        fallback_res
     }
 
     fn list_accounts(&self) -> Result<Vec<String>> {

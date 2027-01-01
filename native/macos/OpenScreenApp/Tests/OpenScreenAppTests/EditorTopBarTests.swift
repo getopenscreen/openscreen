@@ -53,4 +53,38 @@ final class EditorTopBarTests: XCTestCase {
         try click(rect.midX - width / 2 - 8)
         XCTAssertEqual(controller.mode, .media, "Media right edge")
     }
+
+    @MainActor
+    func testTopBarLayoutRemainsCollisionFreeWithPromotedSettingsGearButton() {
+        let widths: [CGFloat] = [960, 1024, 1100, 1280, 1440, 1920]
+        for isFrench in [false, true] {
+            let i18n = LocalizationManager(locale: isFrench ? "fr" : "en")
+            let baseTabW = EditorTopBar.modeTabWidth(i18n)
+            for width in widths {
+                for showChat in [false, true] {
+                    for hasUpdate in [false, true] {
+                        let layout = EditorTopBarLayout.compute(
+                            availableWidth: width,
+                            baseTabWidth: baseTabW,
+                            showChatButton: showChat,
+                            hasUpdatePill: hasUpdate,
+                            isFrench: isFrench,
+                            leadingInset: 90,
+                            trailingInset: 24
+                        )
+                        XCTAssertLessThanOrEqual(
+                            layout.estimatedLeftEndX,
+                            layout.estimatedCenterMinX,
+                            "Left/Center overlap at w=\(width) FR=\(isFrench) chat=\(showChat) upd=\(hasUpdate)"
+                        )
+                        XCTAssertLessThanOrEqual(
+                            layout.estimatedCenterMaxX,
+                            layout.estimatedRightStartX,
+                            "Center/Right overlap at w=\(width) FR=\(isFrench) chat=\(showChat) upd=\(hasUpdate)"
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

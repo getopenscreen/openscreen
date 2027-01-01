@@ -9,7 +9,8 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1718,6 +1719,8 @@ fn apply_native_cursor(kind: NativeCursorKind) {
 struct ExportJobState {
     running: bool,
     phase: ExportPhase,
+    destination: openscreen_app::sharing::ExportDestination,
+    fingerprint: Option<openscreen_app::sharing::ExportRenderFingerprint>,
     progress_frames: u64,
     total_frames: u64,
     started_at: Option<Instant>,
@@ -1730,6 +1733,202 @@ struct ExportJobState {
     last_output_path: Option<PathBuf>,
     finished_msg: Option<String>,
     error_msg: Option<String>,
+}
+
+#[derive(Default)]
+struct ShareJobState {
+    running: bool,
+    phase: crate::ui_model::SharePhase,
+    provider: Option<openscreen_app::sharing::ShareProvider>,
+    uploaded_bytes: u64,
+    total_bytes: u64,
+    finished_url: Option<String>,
+    error_msg: Option<String>,
+    cancelled: bool,
+}
+
+/// Put a real file object (`CF_HDROP`) onto the Windows clipboard so `Ctrl+V` pastes the actual
+/// MP4/GIF file directly into Slack, Discord, Teams, GitHub Issues, Mail, or Explorer.
+fn start_google_share_job(
+    ctx: &mut EditorWindowCtx,
+    provider: openscreen_app::sharing::ShareProvider,
+) {
+    use crate::ui_model::SharePhase;
+    let fr = ctx.state.locale.starts_with("fr");
+    if ctx.state.share_is_busy() {
+        return;
+    }
+    let Some(path) = ctx.state.export_last_output_path.clone() else {
+        ctx.state.status_banner = Some("No exported file to share".into());
+        return;
+    };
+    if openscreen_app::sharing::resolve_google_oauth_client(&ctx.state.settings_dir).is_none() {
+        let msg = if fr {
+            "Build dev : cliquez sur « Importer JSON OAuth… » pour charger votre fichier Desktop Google Cloud (pré-inclus en release)."
+                .to_string()
+        } else {
+            "Dev build: click \"Import OAuth JSON…\" to load your Google Cloud Desktop JSON (pre-bundled in official releases)."
+                .to_string()
+        };
+        ctx.state.share_phase = SharePhase::Error;
+        ctx.state.share_provider = Some(provider);
+        ctx.state.share_oauth_missing = true;
+        ctx.state.share_error_message = Some(msg.clone());
+        ctx.state.status_banner = Some(msg);
+        ctx.layout_dirty = true;
+        ctx.needs_render = true;
+        return;
+    }
+
+    let title = if ctx.state.doc.project.title.trim().is_empty() {
+        "OpenScreen Recording".to_string()
+    } else {
+        ctx.state.doc.project.title.clone()
+    };
+    let description = openscreen_app::sharing::build_youtube_description(&ctx.state.doc);
+    let req = openscreen_app::sharing::ShareRequest::for_file(provider, path, title, description);
+    let config_dir = ctx.state.settings_dir.clone();
+    let job_arc = Arc::clone(&ctx.share_job);
+    ctx.share_cancel.store(false, Ordering::Release);
+    let cancel_flag = Arc::clone(&ctx.share_cancel);
+
+    ctx.state.share_phase = SharePhase::Uploading;
+    ctx.state.share_provider = Some(provider);
+    ctx.state.share_oauth_missing = false;
+    ctx.state.share_uploaded_bytes = 0;
+    ctx.state.share_total_bytes = 0;
+    ctx.state.share_url = None;
+    ctx.state.share_error_message = None;
+    ctx.layout_dirty = true;
+    ctx.needs_render = true;
+
+    if let Ok(mut sj) = job_arc.lock() {
+        sj.running = true;
+        sj.phase = SharePhase::Uploading;
+        sj.provider = Some(provider);
+        sj.uploaded_bytes = 0;
+        sj.total_bytes = 0;
+        sj.finished_url = None;
+        sj.error_msg = None;
+        sj.cancelled = false;
+    }
+
+    std::thread::spawn(move || {
+        let vault = open_native_vault();
+        let endpoints = openscreen_app::sharing::ShareEndpoints::from_env();
+        let job_cb = Arc::clone(&job_arc);
+        let res = openscreen_app::sharing::publish_export(
+            &config_dir,
+            vault.as_ref(),
+            &req,
+            &endpoints,
+            openscreen_app::sharing::open_url_in_system_browser,
+            &cancel_flag,
+            move |prog| {
+                if let Ok(mut sj) = job_cb.lock() {
+                    match prog {
+                        openscreen_app::sharing::ShareProgress::Authorizing => {
+                            sj.phase = SharePhase::Authorizing;
+                        }
+                        openscreen_app::sharing::ShareProgress::Initiating
+                        | openscreen_app::sharing::ShareProgress::Finalizing => {
+                            sj.phase = SharePhase::Uploading;
+                        }
+                        openscreen_app::sharing::ShareProgress::Uploading {
+                            uploaded_bytes,
+                            total_bytes,
+                        } => {
+                            sj.phase = SharePhase::Uploading;
+                            sj.uploaded_bytes = uploaded_bytes;
+                            sj.total_bytes = total_bytes;
+                        }
+                    }
+                }
+            },
+        );
+        if let Ok(mut sj) = job_arc.lock() {
+            match res {
+                Ok(outcome) => {
+                    sj.finished_url = Some(outcome.url);
+                }
+                Err(_) if cancel_flag.load(Ordering::Acquire) => {
+                    sj.cancelled = true;
+                }
+                Err(err) => {
+                    sj.error_msg = Some(format!("{err:#}"));
+                }
+            }
+        }
+    });
+}
+
+fn copy_file_to_windows_clipboard(path: &Path) -> Result<()> {
+    use windows::Win32::Foundation::{GlobalFree, BOOL, HANDLE, POINT};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+    };
+    use windows::Win32::UI::Shell::DROPFILES;
+
+    const CF_HDROP_FORMAT: u32 = 15;
+
+    let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Strip extended-length `\\?\` prefix so Explorer/Slack/Chromium accept the path cleanly.
+    let raw = abs.to_string_lossy();
+    let clean: std::borrow::Cow<'_, str> = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(format!(r"\\{unc}"))
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(stripped)
+    } else {
+        std::borrow::Cow::Borrowed(raw.as_ref())
+    };
+    let mut wide: Vec<u16> = clean.encode_utf16().collect();
+    wide.push(0); // path NUL terminator
+    wide.push(0); // double-NUL end of file list
+
+    let header_size = std::mem::size_of::<DROPFILES>();
+    let total_bytes = header_size + wide.len() * std::mem::size_of::<u16>();
+
+    unsafe {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes)
+            .map_err(|e| anyhow::anyhow!("GlobalAlloc failed for clipboard file: {e}"))?;
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let _ = GlobalFree(hmem);
+            anyhow::bail!("GlobalLock failed for clipboard file");
+        }
+        let df = DROPFILES {
+            pFiles: header_size as u32,
+            pt: POINT { x: 0, y: 0 },
+            fNC: BOOL(0),
+            fWide: BOOL(1),
+        };
+        std::ptr::write(ptr.cast::<DROPFILES>(), df);
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr(),
+            ptr.cast::<u8>().add(header_size).cast::<u16>(),
+            wide.len(),
+        );
+        let _ = GlobalUnlock(hmem);
+
+        if let Err(err) = OpenClipboard(HWND::default()) {
+            let _ = GlobalFree(hmem);
+            anyhow::bail!("OpenClipboard failed: {err}");
+        }
+        let res = (|| -> Result<()> {
+            EmptyClipboard().map_err(|e| anyhow::anyhow!("EmptyClipboard failed: {e}"))?;
+            SetClipboardData(CF_HDROP_FORMAT, HANDLE(hmem.0))
+                .map_err(|e| anyhow::anyhow!("SetClipboardData(CF_HDROP) failed: {e}"))?;
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        if res.is_err() {
+            let _ = GlobalFree(hmem);
+        }
+        res
+    }
 }
 
 #[derive(Default)]
@@ -2026,6 +2225,7 @@ struct EditorWindowCtx {
     last_user_inspector_scroll: Option<Instant>,
     telemetry: PerfTelemetry,
     export_job: Arc<Mutex<ExportJobState>>,
+    share_job: Arc<Mutex<ShareJobState>>,
     export_preview: ExportPreviewCoordinator,
     stt_job: Arc<Mutex<SttJobState>>,
     ai_job: Arc<Mutex<AsyncAiJobState>>,
@@ -2049,6 +2249,8 @@ struct EditorWindowCtx {
     mcp_capture_shared: Arc<WinMcpCaptureShared>,
     whisper_child: Option<std::process::Child>,
     export_cancel: Arc<AtomicBool>,
+    share_cancel: Arc<AtomicBool>,
+    export_copy_feedback_until: Option<Instant>,
     #[cfg(feature = "compositor-bridge")]
     export_ctrl: Option<openscreen_compositor::export_control::ExportControl>,
     stt_cancel: Arc<AtomicBool>,
@@ -3945,6 +4147,7 @@ impl Win32PilotSession {
             last_user_inspector_scroll: None,
             telemetry,
             export_job: Arc::new(Mutex::new(ExportJobState::default())),
+            share_job: Arc::new(Mutex::new(ShareJobState::default())),
             export_preview: ExportPreviewCoordinator::default(),
             stt_job: Arc::new(Mutex::new(SttJobState::default())),
             ai_job: Arc::new(Mutex::new(AsyncAiJobState::default())),
@@ -3962,6 +4165,8 @@ impl Win32PilotSession {
             mcp_capture_shared,
             whisper_child: None,
             export_cancel: Arc::new(AtomicBool::new(false)),
+            share_cancel: Arc::new(AtomicBool::new(false)),
+            export_copy_feedback_until: None,
             #[cfg(feature = "compositor-bridge")]
             export_ctrl: None,
             stt_cancel: Arc::new(AtomicBool::new(false)),
@@ -4204,11 +4409,13 @@ impl Win32PilotSession {
         // Poll background video export job progress/completion (`EXP-1..EXP-12`, `EXP-P0-1`).
         let mut persist_after_export = false;
         let mut finish_export_pause = false;
+        let mut chain_after_export: Option<openscreen_app::sharing::ExportDestination> = None;
         if let Ok(mut job) = self.ctx.export_job.lock() {
             if job.cancelled {
                 job.running = false;
                 job.cancelled = false;
                 job.phase = ExportPhase::Idle;
+                job.fingerprint = None;
                 job.finished_msg = None;
                 job.error_msg = None;
                 #[cfg(feature = "compositor-bridge")]
@@ -4218,6 +4425,7 @@ impl Win32PilotSession {
                 self.ctx.state.export_running = false;
                 self.ctx.state.export_cancel_pending = false;
                 self.ctx.state.export_phase = ExportPhase::Idle;
+                self.ctx.state.export_pending_destination = None;
                 self.ctx.state.export_error_message = None;
                 self.ctx.state.status_banner = Some("Export cancelled".into());
                 finish_export_pause = true;
@@ -4226,6 +4434,7 @@ impl Win32PilotSession {
             } else if let Some(err_msg) = job.error_msg.take() {
                 job.running = false;
                 job.phase = ExportPhase::Error;
+                job.fingerprint = None;
                 #[cfg(feature = "compositor-bridge")]
                 {
                     self.ctx.export_ctrl = None;
@@ -4233,6 +4442,7 @@ impl Win32PilotSession {
                 self.ctx.state.export_running = false;
                 self.ctx.state.export_cancel_pending = false;
                 self.ctx.state.export_phase = ExportPhase::Error;
+                self.ctx.state.export_pending_destination = None;
                 self.ctx.state.export_error_message = Some(err_msg.clone());
                 self.ctx.state.status_banner = Some(err_msg.clone());
                 self.ctx.state.export_status_text = Some(err_msg);
@@ -4242,13 +4452,22 @@ impl Win32PilotSession {
             } else if let Some(done_msg) = job.finished_msg.take() {
                 job.running = false;
                 job.phase = ExportPhase::Done;
+                let completed_dest = job.destination;
+                let completed_fp = job.fingerprint.take();
                 #[cfg(feature = "compositor-bridge")]
                 {
                     self.ctx.export_ctrl = None;
                 }
+                let was_cancel_pending = self.ctx.state.export_cancel_pending;
                 self.ctx.state.export_running = false;
                 self.ctx.state.export_cancel_pending = false;
-                self.ctx.state.export_phase = ExportPhase::Done;
+                self.ctx.state.export_phase = if was_cancel_pending {
+                    ExportPhase::Idle
+                } else {
+                    ExportPhase::Done
+                };
+                self.ctx.state.export_pending_destination = None;
+                self.ctx.state.dialog_scroll_y = 0.0;
                 self.ctx.state.focused_input = None;
                 self.ctx.state.export_error_message = None;
                 self.ctx.state.export_elapsed_sec = job.elapsed_sec;
@@ -4256,21 +4475,44 @@ impl Win32PilotSession {
                 self.ctx.state.export_output_bytes = job.output_bytes;
                 self.ctx.state.export_used_cpu_compositor = job.used_cpu_fallback;
                 self.ctx.state.export_saved_with_credit = job.saved_with_credit;
+                self.ctx.state.export_last_fingerprint = completed_fp;
+                self.ctx.state.reset_share_state();
+                let share_vault = open_native_vault();
+                self.ctx.state.refresh_google_share_status(share_vault.as_ref());
                 if let Some(out_p) = job.last_output_path.take() {
+                    self.ctx.state.export_last_file_stamp =
+                        openscreen_app::sharing::file_identity_stamp(&out_p);
                     self.ctx.state.export_last_output_path = Some(out_p);
                 }
-                self.ctx.state.successful_exports =
-                    self.ctx.state.successful_exports.saturating_add(1);
-                self.ctx.state.export_star_prompt_visible =
-                    crate::settings_store::offers_star_prompt(
-                        self.ctx.state.successful_exports,
-                        self.ctx.state.star_prompt_dismissed,
-                        self.ctx.capture.is_some(),
-                    );
-                persist_after_export = true;
+                if !was_cancel_pending {
+                    self.ctx.state.successful_exports =
+                        self.ctx.state.successful_exports.saturating_add(1);
+                    self.ctx.state.export_star_prompt_visible =
+                        crate::settings_store::offers_star_prompt(
+                            self.ctx.state.successful_exports,
+                            self.ctx.state.star_prompt_dismissed,
+                            self.ctx.capture.is_some(),
+                        );
+                    persist_after_export = true;
+                }
                 finish_export_pause = true;
-                self.ctx.state.status_banner = Some(done_msg.clone());
-                self.ctx.state.export_status_text = Some(done_msg);
+                if !was_cancel_pending
+                    && completed_dest != openscreen_app::sharing::ExportDestination::LocalFile
+                {
+                    chain_after_export = Some(completed_dest);
+                }
+                if was_cancel_pending {
+                    self.ctx.state.status_banner = Some(
+                        self.ctx
+                            .state
+                            .tr("editor.exportDialog.cancelled", "Export cancelled")
+                            .to_string(),
+                    );
+                    self.ctx.state.export_status_text = None;
+                } else {
+                    self.ctx.state.status_banner = Some(done_msg.clone());
+                    self.ctx.state.export_status_text = Some(done_msg);
+                }
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             } else if job.running {
@@ -4303,6 +4545,125 @@ impl Win32PilotSession {
         }
         if persist_after_export {
             persist_editor_settings(&self.ctx.state);
+        }
+        if let Some(dest) = chain_after_export {
+            match dest {
+                openscreen_app::sharing::ExportDestination::CopyClipboard => {
+                    let fr = self.ctx.state.locale.starts_with("fr");
+                    if let Some(path) = self.ctx.state.export_last_output_path.clone() {
+                        match copy_file_to_windows_clipboard(&path) {
+                            Ok(()) => {
+                                self.ctx.state.export_copy_failed = false;
+                                self.ctx.state.export_copy_feedback =
+                                    Some(crate::ui_model::ExportCopyFeedback::VideoFile);
+                                self.ctx.export_copy_feedback_until =
+                                    Some(Instant::now() + std::time::Duration::from_millis(3200));
+                                self.ctx.state.status_banner = Some(if fr {
+                                    "Vidéo rendue et copiée — collez-la avec Ctrl+V".into()
+                                } else {
+                                    "Video rendered & copied — paste with Ctrl+V".into()
+                                });
+                            }
+                            Err(err) => {
+                                eprintln!("[win_shell] auto copy export file failed: {err:#}");
+                                self.ctx.state.export_copy_failed = true;
+                                self.ctx.state.export_copy_feedback = None;
+                                self.ctx.state.status_banner = Some(if fr {
+                                    "Fichier prêt, mais la copie dans le presse-papiers a échoué — cliquez sur Copier à nouveau".into()
+                                } else {
+                                    "File ready, but clipboard copy failed — click Copy again".into()
+                                });
+                            }
+                        }
+                        self.ctx.layout_dirty = true;
+                        self.ctx.needs_render = true;
+                    }
+                }
+                openscreen_app::sharing::ExportDestination::GoogleDrive => {
+                    start_google_share_job(
+                        &mut self.ctx,
+                        openscreen_app::sharing::ShareProvider::GoogleDrive,
+                    );
+                }
+                openscreen_app::sharing::ExportDestination::YouTubeUnlisted => {
+                    start_google_share_job(
+                        &mut self.ctx,
+                        openscreen_app::sharing::ShareProvider::YouTubeUnlisted,
+                    );
+                }
+                openscreen_app::sharing::ExportDestination::LocalFile => {}
+            }
+        }
+
+        // Poll background sharing / OAuth upload job.
+        if let Ok(mut sj) = self.ctx.share_job.lock() {
+            use crate::ui_model::SharePhase;
+            let fr = self.ctx.state.locale.starts_with("fr");
+            if sj.cancelled {
+                sj.running = false;
+                sj.cancelled = false;
+                sj.phase = SharePhase::Idle;
+                sj.finished_url = None;
+                sj.error_msg = None;
+                self.ctx.state.reset_share_state();
+                if self.ctx.state.export_phase == ExportPhase::Done
+                    && matches!(
+                        self.ctx.state.export_destination,
+                        openscreen_app::sharing::ExportDestination::GoogleDrive
+                            | openscreen_app::sharing::ExportDestination::YouTubeUnlisted
+                    )
+                {
+                    self.ctx.state.export_phase = ExportPhase::Idle;
+                }
+                self.ctx.state.status_banner = Some(if fr {
+                    "Partage annulé".into()
+                } else {
+                    "Share cancelled".into()
+                });
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+            } else if let Some(err_msg) = sj.error_msg.take() {
+                sj.running = false;
+                sj.phase = SharePhase::Error;
+                self.ctx.state.share_phase = SharePhase::Error;
+                self.ctx.state.share_error_message = Some(err_msg.clone());
+                self.ctx.state.status_banner = Some(err_msg);
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+            } else if let Some(url) = sj.finished_url.take() {
+                sj.running = false;
+                sj.phase = SharePhase::Done;
+                self.ctx.state.share_phase = SharePhase::Done;
+                self.ctx.state.share_url = Some(url.clone());
+                self.ctx.state.share_error_message = None;
+                let share_vault = open_native_vault();
+                self.ctx.state.refresh_google_share_status(share_vault.as_ref());
+                self.ctx.state.share_google_connected = true;
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let _ = cb.set_text(url.clone());
+                }
+                self.ctx.state.status_banner = Some(if fr {
+                    format!("Lien copié dans le presse-papiers : {url}")
+                } else {
+                    format!("Share link copied to clipboard: {url}")
+                });
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+            } else if sj.running
+                && (self.ctx.state.share_phase != sj.phase
+                    || self.ctx.state.share_uploaded_bytes != sj.uploaded_bytes
+                    || self.ctx.state.share_total_bytes != sj.total_bytes)
+            {
+                let phase_changed = self.ctx.state.share_phase != sj.phase;
+                self.ctx.state.share_phase = sj.phase;
+                self.ctx.state.share_provider = sj.provider;
+                self.ctx.state.share_uploaded_bytes = sj.uploaded_bytes;
+                self.ctx.state.share_total_bytes = sj.total_bytes;
+                if phase_changed {
+                    self.ctx.layout_dirty = true;
+                }
+                self.ctx.needs_render = true;
+            }
         }
 
         // Poll dedicated background STT job progress, transcripts & auto-transcribe queue (`STT-1..STT-8`).
@@ -5707,6 +6068,17 @@ impl Win32PilotSession {
         // Poll armed global Editor hover tooltip (`400 ms` delay, zero spin-loop)
         if self.ctx.state.poll_hover_tooltip(Instant::now()) {
             self.ctx.needs_render = true;
+        }
+        if self
+            .ctx
+            .export_copy_feedback_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.ctx.export_copy_feedback_until = None;
+            if self.ctx.state.export_copy_feedback.take().is_some() {
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+            }
         }
 
         // Animated wallpapers follow `programme_t` strictly during playback/scrub so Preview ==
@@ -8221,6 +8593,35 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                     }
                 }
+                // Standard `Ctrl+,` shortcut opens Settings from anywhere when no dialog or text input is active.
+                if !text_editing_active
+                    && ctrl
+                    && !alt
+                    && !shift
+                    && vk == 0xBC /* VK_OEM_COMMA */
+                    && ctx.state.dialog == ActiveDialog::None
+                {
+                    let probe = probe_stt_runtime(&ctx.state.settings_dir);
+                    ctx.state.stt_status = probe.summary;
+                    ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
+                    let vault = open_native_vault();
+                    ctx.state.refresh_credential_statuses(vault.as_ref());
+                    ctx.state.refresh_google_share_status(vault.as_ref());
+                    ctx.state.dialog = ActiveDialog::Settings;
+                    ctx.state.dialog_scroll_y = 0.0;
+                    ctx.state.clip_picker_open = false;
+                    ctx.state.app_menu_open = false;
+                    ctx.state.presets_menu_open = false;
+                    if ctx.state.settings_tab == SettingsTab::VoiceLipSync {
+                        spawn_async_device_refresh(ctx);
+                    } else if ctx.state.settings_tab == SettingsTab::Llm {
+                        spawn_acp_recheck(ctx);
+                    }
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                    return LRESULT(0);
+                }
                 // Power-user shortcut `Ctrl+I` in Transcript pane opens an empty inline insertion span
                 // at the active caret (`#295`); bare typing opens it automatically via `WM_CHAR`.
                 if !text_editing_active
@@ -8609,8 +9010,20 @@ unsafe extern "system" fn editor_wnd_proc(
                     } else if ctx.state.focused_input == Some(InputFocusTarget::TranscriptWordEdit) {
                         ctx.state.focused_input = None;
                         ctx.input_all_selected = false;
-                    } else if ctx.state.dialog == ActiveDialog::Export && ctx.state.export_is_busy() {
-                        // Never close an in-flight export modal via Escape (`EXP-5`).
+                    } else if ctx.state.dialog == ActiveDialog::Export
+                        && (ctx.state.export_is_busy() || ctx.state.share_is_busy())
+                    {
+                        // Never close an in-flight export or share upload via Escape (`EXP-5`).
+                        return LRESULT(0);
+                    } else if ctx.state.dialog == ActiveDialog::Export
+                        && ctx.state.export_phase != ExportPhase::Idle
+                    {
+                        // Dismissing the layered Done/Error overlay returns directly to Export & Share.
+                        ctx.state
+                            .apply_panel_action(InspectorControlAction::DialogEditExportSettings);
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                        ctx.uia_deferred = true;
                         return LRESULT(0);
                     } else if ctx.state.dialog == ActiveDialog::UnsavedChanges {
                         ctx.state.pending_unsaved_action = None;
@@ -10956,6 +11369,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.dialog = ActiveDialog::Settings;
                     ctx.state.dialog_scroll_y = 0.0;
                     ctx.state.clip_picker_open = false;
+                    let vault = open_native_vault();
+                    ctx.state.refresh_credential_statuses(vault.as_ref());
+                    ctx.state.refresh_google_share_status(vault.as_ref());
                     spawn_fetch_elevenlabs_voices(ctx, false);
                     if ctx.state.settings_tab == SettingsTab::VoiceLipSync {
                         spawn_async_device_refresh(ctx);
@@ -11239,12 +11655,20 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             if dlg == ActiveDialog::Export && ctx.state.doc.timeline.clips.is_empty() {
                 return;
             }
-            if ctx.state.dialog == ActiveDialog::Export && ctx.state.export_is_busy() && dlg == ActiveDialog::None {
+            if ctx.state.dialog == ActiveDialog::Export
+                && (ctx.state.export_is_busy() || ctx.state.share_is_busy())
+                && dlg == ActiveDialog::None
+            {
                 return;
             }
-            if dlg == ActiveDialog::Export && ctx.state.dialog != ActiveDialog::Export && !ctx.state.export_is_busy() {
+            if dlg == ActiveDialog::Export
+                && ctx.state.dialog != ActiveDialog::Export
+                && !ctx.state.export_is_busy()
+            {
                 ctx.state.reset_export_modal_state();
                 ctx.state.export_used_cpu_compositor = ctx.gpu.used_warp_fallback;
+                let share_vault = open_native_vault();
+                ctx.state.refresh_google_share_status(share_vault.as_ref());
             }
             if dlg == ActiveDialog::Settings {
                 let probe = probe_stt_runtime(&ctx.state.settings_dir);
@@ -11252,6 +11676,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
                 let vault = open_native_vault();
                 ctx.state.refresh_credential_statuses(vault.as_ref());
+                ctx.state.refresh_google_share_status(vault.as_ref());
                 // Smart contextual default tab when opening AI Settings from Chat/Audio/Transcript/Captions.
                 if ctx.state.chat_open && ctx.state.focused_input == Some(InputFocusTarget::ChatInput) {
                     ctx.state.settings_tab = SettingsTab::Llm;
@@ -11387,33 +11812,125 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.needs_render = true;
                     }
                 }
-                InspectorControlAction::DialogConfirmExport => {
-                    if ctx.state.export_is_busy() {
+                InspectorControlAction::DialogConfirmExport
+                | InspectorControlAction::DialogExportToDestination(_) => {
+                    if ctx.state.export_is_busy() || ctx.state.share_is_busy() {
                         return;
                     }
                     ctx.state.focused_input = None;
+                    let dest = match act {
+                        InspectorControlAction::DialogExportToDestination(d) => d,
+                        _ => openscreen_app::sharing::ExportDestination::LocalFile,
+                    };
+                    ctx.state.export_destination = dest;
+                    if dest.requires_mp4() && ctx.state.export_format == "gif" {
+                        ctx.state.export_format = "mp4".to_string();
+                        if ![24_u32, 30, 60].contains(&ctx.state.export_fps) {
+                            ctx.state.export_fps = 60;
+                        }
+                        if ctx.state.export_quality == "480p" {
+                            ctx.state.export_quality = "1080p".to_string();
+                        }
+                    }
+                    if dest != openscreen_app::sharing::ExportDestination::LocalFile
+                        && ctx.state.can_reuse_current_export()
+                    {
+                        // Smart cache hit: existing rendered file matches current doc & settings!
+                        // Skip re-rendering and deliver directly from View 3 (`Done`).
+                        ctx.state.export_phase = ExportPhase::Done;
+                        ctx.state.export_pending_destination = None;
+                        ctx.state.dialog_scroll_y = 0.0;
+                        ctx.state.reset_share_state();
+                        match dest {
+                            openscreen_app::sharing::ExportDestination::CopyClipboard => {
+                                let fr = ctx.state.locale.starts_with("fr");
+                                if let Some(path) = ctx.state.export_last_output_path.clone() {
+                                    match copy_file_to_windows_clipboard(&path) {
+                                        Ok(()) => {
+                                            ctx.state.export_copy_failed = false;
+                                            ctx.state.export_copy_feedback =
+                                                Some(crate::ui_model::ExportCopyFeedback::VideoFile);
+                                            ctx.export_copy_feedback_until = Some(
+                                                Instant::now() + std::time::Duration::from_millis(3200),
+                                            );
+                                            ctx.state.status_banner = Some(if fr {
+                                                "Vidéo copiée — collez-la avec Ctrl+V".into()
+                                            } else {
+                                                "Video copied — paste with Ctrl+V".into()
+                                            });
+                                        }
+                                        Err(err) => {
+                                            eprintln!("[win_shell] cached copy export file failed: {err:#}");
+                                            ctx.state.export_copy_failed = true;
+                                            ctx.state.export_copy_feedback = None;
+                                            ctx.state.status_banner = Some(if fr {
+                                                "Fichier prêt, mais la copie dans le presse-papiers a échoué — cliquez sur Copier à nouveau".into()
+                                            } else {
+                                                "File ready, but clipboard copy failed — click Copy again".into()
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            openscreen_app::sharing::ExportDestination::GoogleDrive => {
+                                start_google_share_job(
+                                    ctx,
+                                    openscreen_app::sharing::ShareProvider::GoogleDrive,
+                                );
+                            }
+                            openscreen_app::sharing::ExportDestination::YouTubeUnlisted => {
+                                start_google_share_job(
+                                    ctx,
+                                    openscreen_app::sharing::ShareProvider::YouTubeUnlisted,
+                                );
+                            }
+                            openscreen_app::sharing::ExportDestination::LocalFile => {}
+                        }
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                        return;
+                    }
+
                     let fmt = ctx.state.export_format.clone();
+                    #[cfg(feature = "compositor-bridge")]
+                    let fingerprint = ctx.state.current_export_fingerprint();
                     let default_name = openscreen_core::export::sanitize_export_filename(
                         &ctx.state.doc.project.title,
                         &fmt,
                     );
-                    ctx.state.export_phase = ExportPhase::Configuring;
-                    ctx.state.export_error_message = None;
-                    ctx.state.export_star_prompt_visible = false;
                     let target = ctx.state.default_export_out.clone().or_else(|| {
-                        let filter_lbl = if fmt == "gif" { "Animated GIF" } else { "MP4 Video" };
-                        rfd::FileDialog::new()
-                            .add_filter(filter_lbl, &[fmt.as_str()])
-                            .set_file_name(&default_name)
-                            .save_file()
+                        if dest.uses_save_dialog() {
+                            let filter_lbl =
+                                if fmt == "gif" { "Animated GIF" } else { "MP4 Video" };
+                            rfd::FileDialog::new()
+                                .add_filter(filter_lbl, &[fmt.as_str()])
+                                .set_file_name(&default_name)
+                                .save_file()
+                        } else {
+                            let exports_root = std::env::var_os("USERPROFILE")
+                                .map(|h| PathBuf::from(h).join("Videos").join("OpenScreen").join("Exports"))
+                                .unwrap_or_else(|| ctx.state.settings_dir.join("exports"));
+                            Some(openscreen_app::sharing::default_quick_export_path(
+                                &exports_root,
+                                &ctx.state.doc.project.title,
+                                &fmt,
+                            ))
+                        }
                     });
                     // Keep Export modal OPEN throughout (`EXP-1..EXP-12`).
                     let Some(out_path) = target else {
                         ctx.state.export_phase = ExportPhase::Idle;
+                        ctx.state.export_pending_destination = None;
                         ctx.layout_dirty = true;
                         ctx.needs_render = true;
                         return;
                     };
+                    ctx.state.export_phase = ExportPhase::Configuring;
+                    ctx.state.export_pending_destination = Some(dest);
+                    ctx.state.export_error_message = None;
+                    ctx.state.export_star_prompt_visible = false;
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
                     #[cfg(feature = "compositor-bridge")]
                     {
                         let (w, h) = if fmt == "gif" {
@@ -11472,6 +11989,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         if let Ok(mut job) = job_arc.lock() {
                             job.running = true;
                             job.phase = ExportPhase::Rendering;
+                            job.destination = dest;
+                            job.fingerprint = Some(fingerprint);
                             job.progress_frames = 0;
                             job.total_frames = total_frames;
                             job.started_at = Some(Instant::now());
@@ -11587,11 +12106,17 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         let s = path.to_string_lossy().into_owned();
                         if let Ok(mut cb) = arboard::Clipboard::new() {
                             if cb.set_text(s).is_ok() {
+                                ctx.state.export_copy_feedback =
+                                    Some(crate::ui_model::ExportCopyFeedback::FilePath);
+                                ctx.export_copy_feedback_until =
+                                    Some(Instant::now() + std::time::Duration::from_millis(2800));
                                 ctx.state.status_banner = Some(
                                     ctx.state
                                         .tr("editor.contextMenu.pathCopied", "Path copied")
                                         .to_string(),
                                 );
+                                ctx.layout_dirty = true;
+                                ctx.needs_render = true;
                             } else {
                                 ctx.state.status_banner = Some(
                                     ctx.state
@@ -11602,14 +12127,174 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         }
                     }
                 }
+                InspectorControlAction::CopyExportFile => {
+                    let fr = ctx.state.locale.starts_with("fr");
+                    if let Some(path) = ctx.state.export_last_output_path.clone() {
+                        match copy_file_to_windows_clipboard(&path) {
+                            Ok(()) => {
+                                ctx.state.export_copy_failed = false;
+                                ctx.state.export_copy_feedback =
+                                    Some(crate::ui_model::ExportCopyFeedback::VideoFile);
+                                ctx.export_copy_feedback_until =
+                                    Some(Instant::now() + std::time::Duration::from_millis(3200));
+                                ctx.state.status_banner = Some(if fr {
+                                    "Vidéo copiée — collez-la avec Ctrl+V dans Slack, Discord, GitHub ou Mail"
+                                        .into()
+                                } else {
+                                    "Video copied — paste with Ctrl+V into Slack, Discord, GitHub, or Mail"
+                                        .into()
+                                });
+                                ctx.layout_dirty = true;
+                                ctx.needs_render = true;
+                            }
+                            Err(err) => {
+                                eprintln!("[win_shell] copy export file failed: {err:#}");
+                                ctx.state.status_banner = Some(if fr {
+                                    format!("Impossible de copier le fichier : {err}")
+                                } else {
+                                    format!("Could not copy video file: {err}")
+                                });
+                            }
+                        }
+                    }
+                }
+                InspectorControlAction::ShareExportToProvider(provider) => {
+                    start_google_share_job(ctx, provider);
+                }
+                InspectorControlAction::ImportGoogleOAuthJson => {
+                    use crate::ui_model::SharePhase;
+                    let fr = ctx.state.locale.starts_with("fr");
+                    let title = if fr {
+                        "Sélectionner le fichier JSON OAuth Desktop Google Cloud"
+                    } else {
+                        "Select Google Cloud Desktop OAuth JSON file"
+                    };
+                    if let Some(picked) = rfd::FileDialog::new()
+                        .set_title(title)
+                        .add_filter("Google OAuth JSON", &["json"])
+                        .pick_file()
+                    {
+                        match fs::read_to_string(&picked).and_then(|raw| {
+                            openscreen_app::sharing::parse_google_oauth_client_json(&raw)
+                                .map(|_| raw)
+                                .map_err(|e| {
+                                    std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        e.to_string(),
+                                    )
+                                })
+                        }) {
+                            Ok(raw) => {
+                                let dest = ctx
+                                    .state
+                                    .settings_dir
+                                    .join(openscreen_app::sharing::GOOGLE_OAUTH_CLIENT_FILE);
+                                if let Some(parent) = dest.parent() {
+                                    let _ = fs::create_dir_all(parent);
+                                }
+                                if let Err(err) = fs::write(&dest, raw) {
+                                    ctx.state.share_phase = SharePhase::Error;
+                                    ctx.state.share_error_message =
+                                        Some(format!("Failed to save {}: {err}", dest.display()));
+                                } else {
+                                    ctx.state.share_oauth_missing = false;
+                                    ctx.state.share_error_message = None;
+                                    if let Some(prov) = ctx.state.share_provider {
+                                        start_google_share_job(ctx, prov);
+                                    } else {
+                                        ctx.state.share_phase = SharePhase::Idle;
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                ctx.state.share_phase = SharePhase::Error;
+                                ctx.state.share_oauth_missing = true;
+                                ctx.state.share_error_message = Some(if fr {
+                                    format!("JSON OAuth invalide : {err}")
+                                } else {
+                                    format!("Invalid Google OAuth JSON: {err}")
+                                });
+                            }
+                        }
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                    }
+                }
+                InspectorControlAction::CancelShareUpload => {
+                    ctx.share_cancel.store(true, Ordering::Release);
+                    let fr = ctx.state.locale.starts_with("fr");
+                    ctx.state.status_banner = Some(if fr {
+                        "Annulation du partage…".into()
+                    } else {
+                        "Cancelling share…".into()
+                    });
+                }
+                InspectorControlAction::CopySharedUrl => {
+                    let fr = ctx.state.locale.starts_with("fr");
+                    if let Some(url) = ctx.state.share_url.clone() {
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            if cb.set_text(url).is_ok() {
+                                ctx.state.export_copy_feedback =
+                                    Some(crate::ui_model::ExportCopyFeedback::ShareUrl);
+                                ctx.export_copy_feedback_until =
+                                    Some(Instant::now() + std::time::Duration::from_millis(2800));
+                                ctx.state.status_banner = Some(if fr {
+                                    "Lien copié dans le presse-papiers".into()
+                                } else {
+                                    "Share link copied".into()
+                                });
+                                ctx.layout_dirty = true;
+                                ctx.needs_render = true;
+                            }
+                        }
+                    }
+                }
+                InspectorControlAction::OpenSharedUrl => {
+                    if let Some(url) = ctx.state.share_url.clone() {
+                        open_url_in_browser(hwnd, &url);
+                    }
+                }
+                InspectorControlAction::DisconnectGoogleShare => {
+                    let vault = open_native_vault();
+                    let revokable_tokens =
+                        openscreen_app::sharing::take_revokable_google_tokens(vault.as_ref());
+                    let disconnect_res =
+                        openscreen_app::sharing::disconnect_google_account(vault.as_ref());
+                    if !revokable_tokens.is_empty() {
+                        std::thread::spawn(move || {
+                            let endpoints = openscreen_app::sharing::ShareEndpoints::from_env();
+                            for tok in revokable_tokens {
+                                let _ = openscreen_app::sharing::revoke_google_token(&endpoints, &tok);
+                            }
+                        });
+                    }
+                    ctx.state.reset_share_state();
+                    ctx.state.refresh_google_share_status(vault.as_ref());
+                    let fr = ctx.state.locale.starts_with("fr");
+                    ctx.state.status_banner = Some(match disconnect_res {
+                        Ok(()) => {
+                            if fr {
+                                "Liaison Google supprimée localement d'OpenScreen ; révocation distante demandée".into()
+                            } else {
+                                "Google account unlinked locally from OpenScreen; remote revocation requested".into()
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[win_shell] disconnect google share failed: {err:#}");
+                            if fr {
+                                format!("Impossible de supprimer certains identifiants locaux : {err:#}")
+                            } else {
+                                format!("Could not remove some local credentials: {err:#}")
+                            }
+                        }
+                    });
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                }
                 InspectorControlAction::ToggleExportCredit => {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::ToggleExportCredit);
                     persist_editor_settings(&ctx.state);
-                }
-                InspectorControlAction::ShareExportOnX => {
-                    let url = openscreen_core::export::made_with_share_url();
-                    open_url_in_browser(hwnd, &url);
                 }
                 InspectorControlAction::OpenExportFile => {
                     if let Some(path) = &ctx.state.export_last_output_path {
@@ -12181,6 +12866,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::DialogSettingsTab(tab) => {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::DialogSettingsTab(tab));
+                    if tab == SettingsTab::Sharing {
+                        let vault = open_native_vault();
+                        ctx.state.refresh_google_share_status(vault.as_ref());
+                    }
                     if tab == SettingsTab::VoiceLipSync {
                         refresh_voice_settings(ctx);
                     } else if ctx.state.avatar_capture_recording {

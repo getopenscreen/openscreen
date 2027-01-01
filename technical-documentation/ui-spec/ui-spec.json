@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "3.0.0-rc.19",
+  "version": "3.0.0-rc.20",
   "surfaces": [
     {
       "id": "hud",
@@ -481,12 +481,13 @@
         {
           "id": "menu.ai_settings",
           "group": "Wordmark Menu",
-          "label": "AI Settings",
+          "label": "Settings…",
           "kind": "button",
           "scope": "all",
           "visibility": [
             "always"
-          ]
+          ],
+          "notes": "Opens unified Settings dialog (Ctrl+, / Cmd+,); retains canonical ID menu.ai_settings"
         },
         {
           "id": "menu.theme_toggle",
@@ -631,6 +632,17 @@
           "visibility": [
             "when_edit_mode"
           ]
+        },
+        {
+          "id": "topbar.settings",
+          "group": "Right",
+          "label": "Settings gear button (Ctrl+, / Cmd+,)",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "notes": "Opens unified Settings modal directly; paired with Settings… top wordmark menu item and Ctrl+, / Cmd+, shortcut"
         },
         {
           "id": "topbar.update_btn",
@@ -1667,7 +1679,7 @@
     {
       "id": "modals",
       "title": "Modals & Secondary Windows",
-      "description": "Export dialog, AI Settings (4 tabs), Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.",
+      "description": "Export & Share dialog, Settings (6 tabs), Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.",
       "controls": [
         {
           "id": "dlg.export.mp4_options",
@@ -1724,20 +1736,36 @@
           ]
         },
         {
-          "id": "dlg.export.share_on_x",
+          "id": "dlg.export.copy_video",
           "group": "Export",
-          "label": "Share on X button on Export completion card",
-          "i18nKey": "editor.exportDialog.shareOnX",
+          "label": "Copy video to OS clipboard (Ctrl+V / Cmd+V)",
           "kind": "button",
           "scope": "all",
           "visibility": [
             "always"
           ],
-          "notes": "Shown on export completion card when exported with Made with OpenScreen credit enabled"
+          "notes": "Universal OS file-list clipboard copy replacing Share on X; pastes directly into Slack, Discord, Mail, Finder/Explorer"
+        },
+        {
+          "id": "dlg.export.share_destinations",
+          "group": "Export",
+          "label": "Direct Export & Share footer buttons (Copy, Google Drive, feature-gated YouTube Unlisted) + unified floating progress/result overlay + ExportRenderFingerprint smart-cache",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "Copy",
+            "Google Drive",
+            "YouTube (Unlisted)",
+            "Export MP4/GIF"
+          ],
+          "notes": "Zero-server sharing destinations reusing cached renders when ExportRenderFingerprint matches; YouTube button hidden whenever !is_youtube_share_enabled() || is_gif"
         },
         {
           "id": "dlg.settings.mcp",
-          "group": "AI Settings",
+          "group": "Settings",
           "label": "MCP tab: Enable, Allow edits, Port+Apply, Reveal/Copy/Regen token, Copy Claude/Codex",
           "kind": "text_input",
           "scope": "all",
@@ -1747,7 +1775,7 @@
         },
         {
           "id": "dlg.settings.acp_harness",
-          "group": "AI Settings",
+          "group": "Settings",
           "label": "ACP Harness tab: 6 harnesses (OpenCode + fal.ai toggle + managed install, Claude Code, Codex, Antigravity, DeepSeek, Custom + Registry), Check again, Connect/Disconnect, Allow OpenScreen edits",
           "kind": "list",
           "scope": "all",
@@ -1757,7 +1785,7 @@
         },
         {
           "id": "dlg.settings.stt",
-          "group": "AI Settings",
+          "group": "Settings",
           "label": "Transcription tab: Auto-transcribe, Whisper model list (Download/Activate/Delete), Language, Vocabulary",
           "kind": "list",
           "scope": "all",
@@ -1767,7 +1795,7 @@
         },
         {
           "id": "dlg.settings.voice",
-          "group": "AI Settings",
+          "group": "Settings",
           "label": "Voice, Lip-Sync & Translation tab: 10s inline video/voice reference capture, fal.ai key (Save/Clear, shared with OpenCode & caption translation), Voice model, Video model, Resolution (480p/720p/1080p), Sync mode, Reset clone",
           "kind": "dropdown",
           "scope": "all",
@@ -1782,7 +1810,7 @@
         },
         {
           "id": "dlg.settings.hotkeys",
-          "group": "AI Settings",
+          "group": "Settings",
           "label": "Hotkeys / Shortcuts tab: Start, Pause/Resume, Stop, Add Marker, Toggle HUD + conflict detection & Reset to Defaults",
           "kind": "list",
           "scope": "all",
@@ -1790,6 +1818,17 @@
             "always"
           ],
           "notes": "PR #1809 unified global recording hotkeys settings section"
+        },
+        {
+          "id": "dlg.settings.sharing",
+          "group": "Settings",
+          "label": "Sharing tab: linked services (Google Drive / YouTube), OS credential vault note, Unlink & revoke, Google security permissions link",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "notes": "Manages isolated OS SecretStore credentials with local purge and best-effort remote POST /revoke"
         },
         {
           "id": "dlg.edit_clip.full",

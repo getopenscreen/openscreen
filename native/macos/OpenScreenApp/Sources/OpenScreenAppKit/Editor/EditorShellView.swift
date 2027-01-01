@@ -715,9 +715,19 @@ public struct EditorShellView: View {
                     Color.black.opacity(0.58)
                         .ignoresSafeArea()
                         .onTapGesture {
-                            if !(activeModal == .export && NativeExportCoordinator.isAnyExportActive) {
-                                activeModal = .none
+                            if activeModal == .export {
+                                if NativeExportCoordinator.isAnyExportOrShareBusy {
+                                    return
+                                }
+                                if NativeExportCoordinator.isAnyOverlayPresented {
+                                    NotificationCenter.default.post(
+                                        name: .openScreenDismissExportOverlay,
+                                        object: nil
+                                    )
+                                    return
+                                }
                             }
+                            activeModal = .none
                         }
 
                     modalSheetContent
@@ -886,8 +896,17 @@ public struct EditorShellView: View {
                 case .passThrough:
                     return event
                 case .closeModal:
-                    if activeModal == .export && NativeExportCoordinator.isAnyExportActive {
-                        return nil
+                    if activeModal == .export {
+                        if NativeExportCoordinator.isAnyExportOrShareBusy {
+                            return nil
+                        }
+                        if NativeExportCoordinator.isAnyOverlayPresented {
+                            NotificationCenter.default.post(
+                                name: .openScreenDismissExportOverlay,
+                                object: nil
+                            )
+                            return nil
+                        }
                     }
                     activeModal = .none
                     return nil
@@ -929,6 +948,20 @@ public struct EditorShellView: View {
                 default:
                     break
                 }
+            }
+
+            // Cmd+, opens Settings from anywhere in the Editor when no modal is open;
+            // consume it while any modal or active export/share is open so the native App Menu
+            // cannot tear down an active export sheet.
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               event.charactersIgnoringModifiers == ",",
+               !services.isCapturingShortcut {
+                if activeModal == .none && !NativeExportCoordinator.isAnyExportOrShareBusy {
+                    openMenu = .none
+                    aiSettingsInitialTab = .acpHarness
+                    activeModal = .aiSettings
+                }
+                return nil
             }
 
             let responder = event.window?.firstResponder ?? NSApp.keyWindow?.firstResponder
@@ -2914,9 +2947,12 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         initialEditClipRotation: Int? = nil
     ) {
         if let existing = window {
-            if initialModal != .none || initialMenu != .none || initialInspectorScrollBottom || initialCaptionsOpen
+            // Never replace the editor's hosting view while an export render or share upload is
+            // active; doing so would tear down ExportSheetView and cancel the user's in-flight job.
+            if !NativeExportCoordinator.isAnyExportOrShareBusy,
+               (initialModal != .none || initialMenu != .none || initialInspectorScrollBottom || initialCaptionsOpen
                 || initialSettingsTab != .acpHarness || initialExportFormat != .mp4
-                || initialEditClipRatio != nil || initialEditClipRotation != nil {
+                || initialEditClipRatio != nil || initialEditClipRotation != nil) {
                 let targetSize = existing.contentView?.bounds.size ?? NSSize(width: 1438, height: 898)
                 existing.contentView = makeEditorContentView(
                     size: targetSize,

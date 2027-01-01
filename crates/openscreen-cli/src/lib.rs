@@ -79,7 +79,7 @@ pub fn default_projects_dir() -> PathBuf {
 pub fn print_help(out: &mut dyn Write) -> Result<()> {
     writeln!(
         out,
-        "openscreen-cli {}\n\nUSAGE:\n  openscreen-cli <COMMAND> [OPTIONS]\n\nCOMMANDS:\n  info <project-file> [--json]\n  validate <project-file> [--json]\n  migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]\n  migrate-keys --user-data <dir> [--handoff <file>] [--dry-run] [--json]\n  scene <project-file> [--width <W>] [--height <H>] [--fps <F>] [--out <file>]\n  export <project-file> --out <new.mp4|new.gif> [--width <W>] [--height <H>] [--fps <F>] [--quality balanced|high] [--mute-recording]\n  projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json] [<title>]\n  mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits] [--no-live]\n  eval [--scenario <id|all>] [--cassette <file>] [--json]",
+        "openscreen-cli {}\n\nUSAGE:\n  openscreen-cli <COMMAND> [OPTIONS]\n\nCOMMANDS:\n  info <project-file> [--json]\n  validate <project-file> [--json]\n  migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]\n  migrate-keys --user-data <dir> [--handoff <file>] [--dry-run] [--json]\n  scene <project-file> [--width <W>] [--height <H>] [--fps <F>] [--out <file>]\n  export <project-file> --out <new.mp4|new.gif> [--width <W>] [--height <H>] [--fps <F>] [--quality balanced|high] [--mute-recording]\n  share <video-file> --to <google-drive|youtube> [--title <title>] [--project <file>] [--config-dir <dir>] [--json]\n  share --history [--config-dir <dir>] [--json]\n  projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json] [<title>]\n  mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits] [--no-live]\n  eval [--scenario <id|all>] [--cassette <file>] [--json]",
         env!("CARGO_PKG_VERSION")
     )?;
     Ok(())
@@ -111,6 +111,7 @@ pub fn run_cli(
         "migrate-keys" => cmd_migrate_keys(&args[1..], out),
         "scene" => cmd_scene(&args[1..], out),
         "export" => cmd_export(&args[1..], out),
+        "share" => cmd_share(&args[1..], out),
         "projects" => cmd_projects(&args[1..], out),
         "mcp" => cmd_mcp(&args[1..], err_out),
         "eval" => cmd_eval(&args[1..], out),
@@ -713,6 +714,157 @@ pub fn cmd_mcp(args: &[String], err_out: &mut dyn Write) -> Result<i32> {
     Ok(0)
 }
 
+fn cmd_share(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    use openscreen_app::sharing::{
+        build_youtube_description, load_share_history, open_url_in_system_browser, publish_export,
+        ShareEndpoints, ShareProgress, ShareProvider, ShareRequest,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        writeln!(
+            out,
+            "openscreen-cli share {}\n\nUSAGE:\n  openscreen-cli share <video-file> --to <google-drive|youtube> [--title <title>] [--project <file>] [--config-dir <dir>] [--json]\n  openscreen-cli share --history [--config-dir <dir>] [--json]",
+            env!("CARGO_PKG_VERSION")
+        )?;
+        return Ok(0);
+    }
+
+    let mut file_path: Option<PathBuf> = None;
+    let mut provider: Option<ShareProvider> = None;
+    let mut title: Option<String> = None;
+    let mut project_path: Option<PathBuf> = None;
+    let mut config_dir: Option<PathBuf> = None;
+    let mut history_mode = false;
+    let mut json_mode = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--to" => {
+                let raw = take_flag_value(args, &mut i, "--to")?;
+                provider = Some(
+                    ShareProvider::from_id(&raw).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "unknown share target `{raw}`; expected `google-drive` or `youtube`"
+                        )
+                    })?,
+                );
+            }
+            "--title" => {
+                title = Some(take_flag_value(args, &mut i, "--title")?);
+            }
+            "--project" => {
+                project_path = Some(PathBuf::from(take_flag_value(args, &mut i, "--project")?));
+            }
+            "--config-dir" => {
+                config_dir = Some(PathBuf::from(take_flag_value(
+                    args,
+                    &mut i,
+                    "--config-dir",
+                )?));
+            }
+            "--history" => history_mode = true,
+            "--json" => json_mode = true,
+            flag if flag.starts_with('-') => bail!("unknown flag `{flag}` for `share`"),
+            pos => {
+                if file_path.is_none() {
+                    file_path = Some(PathBuf::from(pos));
+                } else {
+                    bail!("unexpected positional argument `{pos}` for `share`");
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let cfg_dir = config_dir.unwrap_or_else(openscreen_app::settings_store::default_app_config_dir);
+    if history_mode {
+        let entries = load_share_history(&cfg_dir);
+        if json_mode {
+            writeln!(out, "{}", serde_json::to_string_pretty(&entries)?)?;
+        } else if entries.is_empty() {
+            writeln!(out, "No shared links recorded yet.")?;
+        } else {
+            for e in entries {
+                writeln!(out, "[{}] {} — {}", e.provider.id(), e.title, e.url)?;
+            }
+        }
+        return Ok(0);
+    }
+
+    let file = file_path.ok_or_else(|| {
+        anyhow::anyhow!("usage: openscreen-cli share <video-file> --to <google-drive|youtube>")
+    })?;
+    let target = provider.unwrap_or(ShareProvider::GoogleDrive);
+    let doc = match project_path {
+        Some(ref p) => {
+            let raw = fs::read_to_string(p)
+                .with_context(|| format!("failed to read project file {}", p.display()))?;
+            Some(parse_document_file(&raw)?)
+        }
+        None => None,
+    };
+    let resolved_title = title.unwrap_or_else(|| {
+        doc.as_ref()
+            .map(|d| d.project.title.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                file.file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| "OpenScreen Recording".to_string())
+    });
+    let description = doc
+        .as_ref()
+        .map(build_youtube_description)
+        .unwrap_or_default();
+
+    let req = ShareRequest::for_file(target, file, resolved_title, description);
+    let store = InMemorySecretStore::new();
+    let cancel = AtomicBool::new(false);
+    let endpoints = ShareEndpoints::from_env();
+    let outcome = publish_export(
+        &cfg_dir,
+        &store,
+        &req,
+        &endpoints,
+        open_url_in_system_browser,
+        &cancel,
+        |prog| {
+            if !json_mode {
+                match prog {
+                    ShareProgress::Authorizing => {
+                        let _ = writeln!(out, "Waiting for Google sign-in in your browser…");
+                    }
+                    ShareProgress::Initiating => {
+                        let _ = writeln!(out, "Starting upload to {}…", target.display_name(false));
+                    }
+                    ShareProgress::Uploading {
+                        uploaded_bytes,
+                        total_bytes,
+                    } if total_bytes > 0 => {
+                        let pct = (uploaded_bytes as f64 / total_bytes as f64) * 100.0;
+                        let _ = writeln!(out, "Uploading… {pct:.0}%");
+                    }
+                    ShareProgress::Finalizing => {
+                        let _ = writeln!(out, "Finalizing share link…");
+                    }
+                    _ => {}
+                }
+            }
+        },
+    )?;
+
+    if json_mode {
+        writeln!(out, "{}", serde_json::to_string_pretty(&outcome)?)?;
+    } else {
+        writeln!(out, "Shared ({}): {}", outcome.provider.id(), outcome.url)?;
+    }
+    Ok(0)
+}
+
 fn cmd_migrate_keys(args: &[String], out: &mut dyn Write) -> Result<i32> {
     let mut user_data_dir: Option<PathBuf> = None;
     let mut handoff_path: Option<PathBuf> = None;
@@ -1171,6 +1323,55 @@ mod tests {
         .unwrap();
         let resp2: Value = serde_json::from_slice(&out2).unwrap();
         assert_eq!(resp2["result"]["isError"], false);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_share_history_and_target_validation() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-cli-share-test-{}",
+            openscreen_core::store::next_unique_id("s")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_cli(
+            &[
+                "share".into(),
+                "--history".into(),
+                "--config-dir".into(),
+                dir.to_string_lossy().into_owned(),
+                "--json".into(),
+            ],
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed, json!([]));
+
+        let mut help_out = Vec::new();
+        let help_code =
+            run_cli(&["share".into(), "--help".into()], &mut help_out, &mut Vec::new()).unwrap();
+        assert_eq!(help_code, 0);
+        assert!(String::from_utf8(help_out)
+            .unwrap()
+            .contains("--to <google-drive|youtube>"));
+
+        let bad = run_cli(
+            &[
+                "share".into(),
+                "video.mp4".into(),
+                "--to".into(),
+                "invalid".into(),
+            ],
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        assert!(bad.is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

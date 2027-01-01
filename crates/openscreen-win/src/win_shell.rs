@@ -17180,14 +17180,20 @@ fn restart_wgc_recording(ctx: &mut EditorWindowCtx) {
 }
 
 fn restart_recording_dialog_copy(hud: &HudPilotState) -> (String, String) {
-    let question = hud.tr("dialogs.recording.restartTitle", "Restart and delete this recording?");
+    let question = hud.tr(
+        "dialogs.recording.restartTitle",
+        "Restart and delete this recording?",
+    );
     let detail = hud.tr(
         "dialogs.recording.restartDetail",
         "Everything recorded so far will be deleted, and a new recording will start. This can't be undone.",
     );
     let yes = hud.tr("dialogs.recording.restartConfirm", "Yes, restart");
     let no = hud.tr("dialogs.recording.restartKeep", "No, keep this recording");
-    ("OpenScreen".to_string(), format!("{question}\n\n{detail}\n\n• {yes}\n• {no}"))
+    (
+        "OpenScreen".to_string(),
+        format!("{question}\n\n{detail}\n\n• {yes}\n• {no}"),
+    )
 }
 
 fn confirm_restart_recording(owner: HWND, title: &str, body: &str) -> bool {

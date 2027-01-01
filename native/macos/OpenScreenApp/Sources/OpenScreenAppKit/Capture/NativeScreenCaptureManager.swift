@@ -1476,7 +1476,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private var totalPausedDuration: TimeInterval = 0
     private var lastContent: SCShareableContent?
     /// Restart is asking, or waiting for a source. The take has to stay paused until then.
-    public private(set) var isChoosingRestartSource = false
+    public private(set) var isRestartPending = false
     /// The Restart question, while it is open.
     private weak var restartAlertWindow: NSWindow?
     private var pickerBridge: AnyObject?
@@ -2185,7 +2185,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     }
 
     public func togglePause() {
-        guard isRecording, !pauseToggleInFlight, !isChoosingRestartSource else { return }
+        guard isRecording, !pauseToggleInFlight, !isRestartPending else { return }
         pauseToggleInFlight = true
         defer { pauseToggleInFlight = false }
         heldPhysicalKeyCodes.removeAll()
@@ -2286,17 +2286,16 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     }
 
     public func restartRecording() async {
-        guard isRecording, !isChoosingRestartSource, canStartRecording() else { return }
+        guard isRecording, !isRestartPending, canStartRecording() else { return }
         // The current take waits while the user confirms and picks a source, and goes on if they
         // keep it or pick none.
-        let take = lastOutputURL
         let wasPaused = isPaused
         if !wasPaused { togglePause() }
-        isChoosingRestartSource = true
+        isRestartPending = true
         let confirmed = await askBeforeRestart()
-        isChoosingRestartSource = false
+        isRestartPending = false
         // The take may have ended while the alert was open.
-        guard isRecording, lastOutputURL == take else { return }
+        guard isRecording else { return }
         guard confirmed else {
             if !wasPaused, isPaused { togglePause() }
             return
@@ -2306,11 +2305,11 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             await replaceTake()
             return
         }
-        isChoosingRestartSource = true
+        isRestartPending = true
         presentSystemContentPicker { [weak self] source in
             Task { @MainActor in
                 guard let self else { return }
-                self.isChoosingRestartSource = false
+                self.isRestartPending = false
                 if source != nil {
                     await self.replaceTake()
                 } else if !wasPaused, self.isPaused {

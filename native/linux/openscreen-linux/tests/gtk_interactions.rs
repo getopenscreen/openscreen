@@ -876,10 +876,16 @@ done
     };
 
     hud.record_btn.emit_clicked();
-    wait_for("first take", &|| takes().len() == 1 && hud.is_capture_started());
+    wait_for("first take", &|| {
+        takes().len() == 1 && hud.is_capture_started()
+    });
     let first = takes().remove(0);
     let answer = |response: &str| {
-        let prompt = hud.restart_prompt.borrow().clone().expect("Restart asks first");
+        let prompt = hud
+            .restart_prompt
+            .borrow()
+            .clone()
+            .expect("Restart asks first");
         prompt.emit_by_name::<()>("response", &[&response]);
         prompt.force_close();
     };
@@ -892,7 +898,10 @@ done
     assert_eq!(*hud.restart_prompt.borrow(), prompt);
     assert!(is_paused(), "the recording waits for the answer");
     assert_eq!(hud.toggle_pause_recording(), None);
-    assert!(is_paused(), "the pause shortcut does not resume it behind the question");
+    assert!(
+        is_paused(),
+        "the pause shortcut does not resume it behind the question"
+    );
     answer("keep");
     assert!(!is_paused(), "the recording goes on");
     assert!(first.exists() && hud.policy.borrow().recording);
@@ -930,11 +939,18 @@ done
         hud.policy.borrow().recording && hud.is_capture_started()
     });
     hud.restart_btn.emit_clicked();
-    let prompt = hud.restart_prompt.borrow().clone().expect("Restart asks first");
+    let prompt = hud
+        .restart_prompt
+        .borrow()
+        .clone()
+        .expect("Restart asks first");
     assert!(hud.stop_recording_now());
     assert!(hud.restart_prompt.borrow().is_none());
     prompt.emit_by_name::<()>("response", &[&"restart"]);
-    assert!(!hud.policy.borrow().recording, "a late answer starts nothing");
+    assert!(
+        !hud.policy.borrow().recording,
+        "a late answer starts nothing"
+    );
     assert_eq!(finished.borrow().len(), 2);
 
     std::env::remove_var("OPENSCREEN_PIPEWIRE_HELPER");

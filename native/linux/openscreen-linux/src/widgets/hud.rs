@@ -4020,54 +4020,42 @@ impl HudWindowWidget {
         {
             let rt_ref = Rc::clone(&runtime);
             let pause_fn = Rc::clone(&toggle_pause_fn);
+            let catalog = Rc::clone(&hud_catalog);
             let prompt_ref = Rc::clone(&restart_prompt);
             let win_ref = window.clone();
             restart_btn.connect_clicked(move |_| {
                 if prompt_ref.borrow().is_some() {
                     return;
                 }
-                let (take, was_paused, catalog) = {
-                    let st = rt_ref.borrow();
-                    let Some(cap) = st.capture.as_ref().filter(|c| c.is_capture_started()) else {
-                        drop(st);
-                        // Nothing is recorded yet, so there is nothing to lose.
-                        restart_take();
-                        return;
-                    };
-                    (
-                        cap.output_path().to_path_buf(),
-                        cap.is_paused(),
-                        LocaleCatalog::load_default(&st.locale),
-                    )
+                let was_paused = rt_ref
+                    .borrow()
+                    .capture
+                    .as_ref()
+                    .filter(|cap| cap.is_capture_started())
+                    .map(PipeWireCaptureProcess::is_paused);
+                let Some(was_paused) = was_paused else {
+                    // Nothing is recorded yet, so there is nothing to lose.
+                    restart_take();
+                    return;
                 };
                 // The take waits while the user decides, so the dialog is not recorded, and goes
                 // on if they keep it.
                 if !was_paused {
                     let _ = pause_fn();
                 }
-                let dlg = build_recording_restart_dialog(&catalog);
+                let dlg = build_recording_restart_dialog(&catalog.borrow());
                 *prompt_ref.borrow_mut() = Some(dlg.clone());
-                let rt_ref = Rc::clone(&rt_ref);
                 let pause_fn = Rc::clone(&pause_fn);
                 let prompt_ref = Rc::clone(&prompt_ref);
                 let restart_take = Rc::clone(&restart_take);
                 dlg.connect_response(None, move |_, response| {
+                    // Already taken if the recording ended while the dialog was open.
                     if prompt_ref.borrow_mut().take().is_none() {
                         return;
                     }
-                    // A shortcut or the tray may have ended this take while the dialog was open.
-                    let paused = rt_ref
-                        .borrow()
-                        .capture
-                        .as_ref()
-                        .filter(|cap| cap.output_path() == take)
-                        .map(PipeWireCaptureProcess::is_paused);
-                    let Some(paused) = paused else {
-                        return;
-                    };
                     if response == "restart" {
                         restart_take();
-                    } else if !was_paused && paused {
+                    } else if !was_paused {
                         let _ = pause_fn();
                     }
                 });
@@ -4779,8 +4767,6 @@ impl HudWindowWidget {
         (self.stop_recording_fn)()
     }
 
-    /// Toggle pause/resume on an active recording (global `PauseResumeRecording` hotkey, PR #1809).
-    /// Returns `Some(true)` if now paused, `Some(false)` if resumed, or `None` if not recording.
     /// Whether the current take has its first image. Until then Restart does not ask.
     pub fn is_capture_started(&self) -> bool {
         self.runtime
@@ -4790,6 +4776,8 @@ impl HudWindowWidget {
             .is_some_and(PipeWireCaptureProcess::is_capture_started)
     }
 
+    /// Toggle pause/resume on an active recording (global `PauseResumeRecording` hotkey, PR #1809).
+    /// Returns `Some(true)` if now paused, `Some(false)` if resumed, or `None` if not recording.
     /// Does nothing while Restart asks: the take has to stay paused behind the question.
     pub fn toggle_pause_recording(&self) -> Option<bool> {
         if self.restart_prompt.borrow().is_some() {

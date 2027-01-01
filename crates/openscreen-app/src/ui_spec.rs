@@ -260,7 +260,7 @@ pub fn canonical_ui_spec() -> UiSpecDocument {
                 ctrl("hud.record_btn", "Bar", "Record", Some("hud.record"), Button, All, &[WhenIdle], &[], None),
                 ctrl("hud.stop_btn", "Bar", "Stop recording", Some("hud.stop"), Button, All, &[WhenRecording], &[], None),
                 ctrl("hud.pause_btn", "Bar", "Pause / Resume", Some("hud.pause"), Button, All, &[WhenRecording], &[], None),
-                ctrl("hud.restart_btn", "Bar", "Restart take", Some("hud.restart"), Button, All, &[WhenRecording], &[], None),
+                ctrl("hud.restart_btn", "Bar", "Restart take", Some("hud.restart"), Button, All, &[WhenRecording], &[], Some("Pauses the take and asks before deleting it; No is the default")),
                 ctrl("hud.cancel_btn", "Bar", "Cancel take", Some("hud.cancel"), Button, All, &[WhenRecording], &[], None),
                 ctrl("hud.marker_btn", "Bar", "Add timeline marker", Some("launch.tooltips.addTimelineMarker"), Button, All, &[WhenRecording], &[], Some("PR #1575 mid-recording flag button with count badge")),
                 ctrl("hud.studio_btn", "Bar", "Open Studio", Some("hud.openStudio"), Button, All, &[WhenIdle], &[], None),

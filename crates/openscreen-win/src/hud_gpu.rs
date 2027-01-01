@@ -388,8 +388,8 @@ impl ZeroCopyGpuPipeline {
                 11.5,
                 src_col.with_alpha(src_col.a * 0.65),
             );
-            // Green indicator dot when a specific Window is selected
-            if hud.source_chosen && !hud.source_label.eq_ignore_ascii_case("Screen") {
+            // Green indicator dot only when a Window source is selected (not Display 1 / Screen).
+            if hud.source_chosen && hud.source_is_window {
                 let ring_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
                 let dot_c = D2D_POINT_2F { x: dot_x, y: src_r.y + 6.5 };
                 self.d2d_context.FillEllipse(

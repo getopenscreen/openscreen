@@ -2724,6 +2724,12 @@ fn sync_hud_shortcut_hints(
 
 fn sync_hud_popover(ctx: &mut EditorWindowCtx) {
     sync_hud_shortcut_hints(&mut ctx.hud, &ctx.state.shortcuts);
+    ctx.hud.source_is_window = ctx.state.rec_source_chosen
+        && ctx
+            .state
+            .rec_sources
+            .get(ctx.state.rec_source_idx)
+            .is_some_and(|s| s.source_type == "window");
     ctx.hud.sync_popover_layout(
         &ctx.state.rec_sources,
         ctx.state.rec_source_idx,
@@ -3875,9 +3881,11 @@ impl Win32PilotSession {
         if state.rec_source_chosen {
             if let Some(src) = state.rec_sources.get(state.rec_source_idx) {
                 hud.source_label = format_hud_source_label(&src.label);
+                hud.source_is_window = src.source_type == "window";
             }
         } else {
             hud.source_label = default_hud_source_label(&hud.active_locale);
+            hud.source_is_window = false;
         }
         hud.recompute_layout();
         let hud_px_x = (hud.bounds.x * init_scale).round() as i32;
@@ -5583,14 +5591,19 @@ impl Win32PilotSession {
             && matches!(self.ctx.hud.open_popover, HudPopoverKind::DeviceSettings);
         let editor_vis = unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool();
 
-        // Persistent event-driven WASAPI VU meter bound to the exact SELECTED microphone device
+        // Persistent event-driven WASAPI VU meter bound to the exact SELECTED microphone device.
+        // Stays active for a visible HUD with mic enabled (not just Settings open), while yielding
+        // cleanly during countdown/startup/active capture handoff to `wgc-capture.exe`.
         let want_mic_meter = self.ctx.capture.is_none()
+            && !self.ctx.capture_starting
+            && self.ctx.rec_countdown_pending.is_none()
             && self.ctx.narration_mic.is_none()
             && !self.ctx.hud.saving
             && ((editor_vis
                 && self.ctx.state.mode == EditorWorkspaceMode::Rec
                 && self.ctx.state.rec_mic)
-                || (hud_dev_open && !self.ctx.state.rec_mic_devices.is_empty()));
+                || ((hud_dev_open || (hud_vis && self.ctx.hud.mic_enabled))
+                    && !self.ctx.state.rec_mic_devices.is_empty()));
         if want_mic_meter {
             let selected_ep = self
                 .ctx
@@ -5609,16 +5622,20 @@ impl Win32PilotSession {
                 {
                     self.ctx.needs_render = true;
                 }
-                if hud_dev_open {
+                if hud_vis && (hud_dev_open || self.ctx.hud.mic_enabled) {
                     self.ctx.hud_needs_paint = true;
                 }
             }
         } else {
             self.ctx.mic_ctrl.set_desired(None);
             if self.ctx.narration_mic.is_none()
-                && self.ctx.state.rec_mic_level > 0.0 {
+                && (self.ctx.state.rec_mic_level > 0.0 || self.ctx.hud.mic_level > 0.0)
+            {
                 self.ctx.state.rec_mic_level = 0.0;
                 self.ctx.hud.mic_level = 0.0;
+                if hud_vis {
+                    self.ctx.hud_needs_paint = true;
+                }
             }
         }
 
@@ -7048,6 +7065,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             ctx.state.rec_source_idx = idx;
                             ctx.state.rec_source_chosen = true;
                             ctx.hud.source_chosen = true;
+                            ctx.hud.source_is_window = src.source_type == "window";
                             ctx.hud.source_label = format_hud_source_label(&src.label);
                             ctx.hud.recompute_layout();
                         }
@@ -13303,6 +13321,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         .apply_panel_action(InspectorControlAction::SelectRecordSourceById(id));
                     ctx.hud.source_chosen = ctx.state.rec_source_chosen;
                     if let Some(src) = ctx.state.rec_sources.get(ctx.state.rec_source_idx) {
+                        ctx.hud.source_is_window = src.source_type == "window";
                         ctx.hud.source_label = format_hud_source_label(&src.label);
                         ctx.hud.recompute_layout();
                         ctx.hud_needs_paint = true;
@@ -17535,6 +17554,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                     ctx.state.rec_source_idx = idx;
                     ctx.state.rec_source_chosen = true;
                     ctx.hud.source_chosen = true;
+                    ctx.hud.source_is_window = src.source_type == "window";
                     ctx.hud.source_label = format_hud_source_label(&src.label);
                     ctx.hud.recompute_layout();
                 }

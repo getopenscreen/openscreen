@@ -459,13 +459,19 @@ pub const LOUDNESS_MAX_BOOST_DB: f64 = 12.0;
 /// below audibility. 18 dB leaves headroom for a hot source targeting the -23 LUFS
 /// broadcast preset, while still flooring the cut.
 pub const LOUDNESS_MAX_ATTENUATION_DB: f64 = 18.0;
+/// Largest sample magnitude the loudness meter trusts: +12 dBFS. The headroom preserves
+/// valid over-range mixes (`mix_aligned_tracks` deliberately keeps samples above full
+/// scale for normalization), while bounding an implausible corrupt burst (for example
+/// +52 dBFS) so it cannot dominate integrated loudness.
+const LOUDNESS_METER_MAX_SAMPLE: f32 = 4.0;
 
-/// A sample safe to feed the K-weighting filter: over-range float audio clips at
-/// 0 dBFS, as an ordinary player clips it, and a non-finite sample becomes silence
-/// instead of poisoning the IIR filter state for the rest of the file.
+/// A sample safe to feed the K-weighting filter: finite samples are bounded at
+/// `LOUDNESS_METER_MAX_SAMPLE` (+12 dBFS), preserving valid over-range mixes, and a
+/// non-finite sample becomes silence instead of poisoning the IIR filter state for
+/// the rest of the file.
 fn sanitised_sample(sample: f32) -> f64 {
-    if sample.is_finite() {
-        f64::from(sample.clamp(-1.0, 1.0))
+	if sample.is_finite() {
+		f64::from(sample.clamp(-LOUDNESS_METER_MAX_SAMPLE, LOUDNESS_METER_MAX_SAMPLE))
     } else {
         0.0
     }
@@ -3566,26 +3572,70 @@ mod tests {
     }
 
     #[test]
-    fn an_over_range_or_non_finite_spike_does_not_dominate_the_whole_file() {
-        // A normal take with a 20 ms burst of extreme float samples in one channel,
-        // as in issue #1890, plus non-finite samples: the burst clips at 0 dBFS and
-        // the non-finite samples read as silence, so the measured loudness stays
-        // near the take's own level instead of poisoning the filter.
-        let mut pcm = tone_segments(&[(-23.0, 10.0)]);
-        let start = 48000 * 5;
-        for sample in &mut pcm[0][start..start + 960] {
-            *sample = 433.49;
-        }
-        pcm[1][start] = f32::NAN;
-        pcm[1][start + 1] = f32::INFINITY;
-        let measured = loudness_of(&pcm).expect("the take has a loudness");
-        assert!(measured.is_finite());
-        assert!(
-            measured < -16.0,
-            "spike pushed loudness to {measured:.2} LUFS"
-        );
-        assert!(loudness_gain_for(Some(measured)) > -18.0);
-    }
+	fn a_finite_over_range_spike_does_not_dominate_the_whole_file() {
+		// A normal take with a 20 ms burst of extreme finite float samples in one
+		// channel, as in issue #1890: the burst is bounded at +12 dBFS, so the
+		// measured loudness stays below the -16 LUFS target instead of poisoning
+		// the whole file.
+		let mut pcm = tone_segments(&[(-23.0, 10.0)]);
+		let start = 48000 * 5;
+		for sample in &mut pcm[0][start..start + 960] {
+			*sample = 433.49;
+		}
+		let measured = loudness_of(&pcm).expect("the take has a loudness");
+		assert!(measured.is_finite());
+		assert!(
+			measured < -16.0,
+			"spike pushed loudness to {measured:.2} LUFS"
+		);
+		assert!(loudness_gain_for(Some(measured)) > -18.0);
+	}
+
+	#[test]
+	fn non_finite_samples_before_the_first_block_do_not_poison_the_meter() {
+		// Non-finite samples arrive before any complete 400 ms measurement block:
+		// they read as silence instead of poisoning the IIR filter state, so the
+		// audible signal that follows still measures at its own level.
+		let clean = tone_segments(&[(-23.0, 10.0)]);
+		let expected = loudness_of(&clean).expect("the clean take has a loudness");
+		let mut pcm = clean;
+		pcm[0][0] = f32::NAN;
+		pcm[0][1] = f32::INFINITY;
+		pcm[1][0] = f32::NEG_INFINITY;
+		pcm[1][1] = f32::NAN;
+		let measured = loudness_of(&pcm).expect("the take has a loudness");
+		assert!(measured.is_finite());
+		assert!(
+			(measured - expected).abs() < 0.5,
+			"measured {measured:.2} LUFS, clean {expected:.2} LUFS"
+		);
+	}
+
+	#[test]
+	fn a_valid_over_range_mix_is_not_clipped_at_full_scale() {
+		// `mix_aligned_tracks` deliberately keeps peaks above full scale for
+		// normalization: a 1.6-amplitude tone (within the +12 dBFS bound) must
+		// measure louder than the same tone clipped at 1.0, by roughly the
+		// 2.5 dB their mean squares differ by.
+		let mut over_range = tone_segments(&[(0.0, 5.0)]);
+		for sample in over_range.iter_mut().flatten() {
+			*sample *= 1.6;
+		}
+		let mut clipped = over_range.clone();
+		for sample in clipped.iter_mut().flatten() {
+			*sample = sample.clamp(-1.0, 1.0);
+		}
+		let over = loudness_of(&over_range).expect("the over-range mix has a loudness");
+		let at_full_scale = loudness_of(&clipped).expect("the clipped mix has a loudness");
+		assert!(
+			over > at_full_scale + 2.0,
+			"over-range {over:.2} LUFS, clipped {at_full_scale:.2} LUFS"
+		);
+		assert!(
+			over < at_full_scale + 3.0,
+			"over-range {over:.2} LUFS, clipped {at_full_scale:.2} LUFS"
+		);
+	}
 
     #[test]
     fn normalization_presets_share_measurement_and_keep_silence_and_boost_limits() {

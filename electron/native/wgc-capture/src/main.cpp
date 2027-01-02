@@ -1770,6 +1770,11 @@ int wmain(int argc, wchar_t* argv[]) {
         firstFrameArrived = firstFrameWritten.load();
     }
     if (!firstFrameArrived) {
+        // The parent can terminate us while startup cleanup is still running.
+        std::cerr << (control.stopRequested.load()
+                          ? "ERROR: Capture stopped before writing the first frame"
+                          : "ERROR: Timed out waiting for first WGC frame")
+                  << std::endl;
         control.requestStop();
         if (stdinThread.joinable()) {
             stdinThread.detach();
@@ -1785,7 +1790,6 @@ int wmain(int argc, wchar_t* argv[]) {
             audioMixer->stop();
         }
         session.stop();
-        std::cerr << "ERROR: Timed out waiting for first WGC frame" << std::endl;
         return 1;
     }
 
